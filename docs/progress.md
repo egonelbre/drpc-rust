@@ -21,7 +21,7 @@ Completed slices:
 - Codec fuzz targets seeded from Go vectors; local smoke campaigns completed.
 - Hostile-peer and lifecycle-input fuzzing with virtual-time shutdown assertions
   and independent wall-clock per-input limits; ASan RSS artifact replayed.
-- A 200,000-call stress run across 100 connections, including repeated cancellation
+- A 1,000,000-call stress run across 100 connections, including repeated cancellation
   and reuse, completed locally. Scheduled CI repeats it on all supported platforms.
 - Separate timing and allocation benchmarks against the pinned Go reference;
   zero writer-framing allocations and a warmed retained-allocation budget.
@@ -40,7 +40,7 @@ Completed slices:
 - Allocation-free status rejection/terminal no-op and pre-sized metadata writes.
 - 72 direct Go-stream state fixtures covering every half-close combination,
   known/reserved/unknown kinds and both control bits; public Rust outcomes match.
-- Isolated TCP resource soak: 1,100 connections including warm-up, cancellation,
+- Isolated TCP resource soak: 10,100 connections including warm-up, cancellation,
   reuse and abrupt disconnect; local descriptor/RSS/allocation budgets pass.
 - Optional pool readiness includes queued calls and cancellation cleanup, with
   Loom acquisition/release models and paused-runtime waiter/drop regressions.
@@ -102,20 +102,31 @@ Completed slices:
   typed protobuf/JSON behavior matches 36 Go fixtures. JSON output is bounded in
   both serialization passes and has a one-allocation string encoding baseline.
 
-Still to complete or broaden:
+Remaining implementation and audit work:
 
-- Exhaustive semantic state/event coverage and independently checked model traces.
-  Lifecycle-input fuzzing does not establish transition correctness.
-- Additional fault/fairness, shutdown/drop, deadline and cancellation matrix cases;
-  longer soak runs, OS resource stability and copy measurements.
-- Broader pipeline/copy measurements and consumer latency budgets; the recorded
-  alternating-stream and example build costs are not universal throughput claims.
-- Final public-interface and release-documentation audit.
-- CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
-  The configuration exists; local passing tests do not prove remote jobs passed.
-- M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Pool/stats/migration concurrency
-  and fuzz coverage can continue expanding.
+- Complete the lifecycle model and requirement-by-requirement trace audit.
+  Commands, active-stream packets, cancellation policy, safe interruption,
+  completion barriers, write outcomes and handler results now have exhaustive
+  decision tables. Initial admission, stream-ID routing, timer expiry and
+  supervisor events still need their corresponding coverage audited or added.
+  These tables do not replace independent Go traces and public-interface tests.
+- Finish the public-interface and release-documentation audit, including optional
+  dependency isolation. M6 pool, stats, migration and HTTP baseline implementations
+  and Go fixtures now exist; their implementation is no longer a pending milestone.
+
+Remaining verification gates:
+
+- Complete the fault/fairness, shutdown/drop, deadline and cancellation matrix
+  audit. Recent tests cover graceful shutdown, deadline queueing and reuse, and
+  abort notification ordering, but do not certify every planned interleaving.
+- Run longer soaks and verify OS resource stability beyond the local macOS runs.
+- Broaden pipeline/copy measurements and record consumer latency budgets. Current
+  allocation and alternating-stream measurements do not establish universal
+  throughput or end-to-end copy counts.
+- Execute Linux/macOS/Windows, MSRV, scheduled fuzz/stress and Go-main drift CI
+  jobs. Configuration and local macOS passes do not prove remote job results.
+- Audit remaining pool/stats/migration/HTTP concurrency and fuzz requirements
+  against their implementation and existing fixtures.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.
