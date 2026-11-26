@@ -279,7 +279,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 if active.state.terminal.get().is_none() {
                     let terminal = match result {
                         Ok(Ok(())) => (Kind::CloseSend, Bytes::new()),
-                        Ok(Err(status)) => (Kind::Error, status.encode()),
+                        Ok(Err(status)) => {
+                            if status
+                                .message
+                                .len()
+                                .checked_add(8)
+                                .is_none_or(|len| len > self.options.max_message_size)
+                            {
+                                return Err(Error::Configuration("handler status limit exceeded"));
+                            }
+                            (Kind::Error, status.encode())
+                        }
                         Err(_) => {
                             active.fatal = true;
                             (Kind::Error, Status::new(0, "handler panicked").encode())

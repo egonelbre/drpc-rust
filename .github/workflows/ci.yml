@@ -36,7 +36,7 @@ jobs:
         with:
           toolchain: '1.100.0'
       - run: cargo +1.100.0 test --workspace --locked
-      - run: cargo +1.100.0 check -p drpc --no-default-features --locked
+      - run: cargo +1.100.0 test -p drpc --no-default-features --locked
   audit:
     runs-on: ubuntu-latest
     steps:

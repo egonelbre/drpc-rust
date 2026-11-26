@@ -1386,6 +1386,7 @@ async fn idle_transport_shutdown_is_attempted_and_bounded() {
     }
 }
 
+#[cfg(feature = "server")]
 #[tokio::test]
 async fn aborted_server_future_drops_transport_and_handler() {
     struct HandlerGuard(Cancellation);
@@ -1433,6 +1434,7 @@ async fn aborted_server_future_drops_transport_and_handler() {
     assert!(client.open("/again", CallOptions::default()).await.is_err());
 }
 
+#[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
 async fn inactivity_timeout_excludes_active_calls_and_restarts_after_finish() {
     let (io, peer) = tokio::io::duplex(128);
@@ -1495,6 +1497,7 @@ async fn last_client_owner_drop_aborts_idle_transport() {
     .expect("last owner leaked its transport");
 }
 
+#[cfg(feature = "server")]
 #[tokio::test]
 async fn server_rejects_invalid_timer_duration_without_panicking() {
     let (io, _peer) = tokio::io::duplex(64);
@@ -1511,4 +1514,91 @@ async fn server_rejects_invalid_timer_duration_without_panicking() {
     )
     .await;
     assert!(matches!(result, Err(Error::Configuration(_))));
+}
+
+#[tokio::test]
+async fn oversized_status_is_rejected_live_but_is_a_terminal_noop() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (io, peer) = tokio::io::duplex(256);
+        let client = Client::attach(
+            io,
+            ConnectionOptions {
+                max_message_size: 64,
+                max_frame_size: 64,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
+        peer.recv().await;
+        let status = Status::new(12, Bytes::from_static(&[42; 64]));
+        assert!(matches!(
+            stream.send_error(status.clone()).await,
+            Err(Error::Configuration(_))
+        ));
+        stream
+            .send(Bytes::from_static(b"still live"))
+            .await
+            .unwrap();
+        assert_eq!(peer.recv().await.data, "still live");
+        stream.close_send().await.unwrap();
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+        assert!(stream.recv().await.unwrap().is_none());
+        stream.finish().await.unwrap();
+        stream
+            .send_error(status)
+            .await
+            .expect("terminal status must be a successful no-op");
+        let (response, ()) = tokio::join!(
+            client.unary(
+                "/echo",
+                CallOptions::default(),
+                Bytes::from_static(b"reused")
+            ),
+            peer.echo(2)
+        );
+        assert_eq!(response.unwrap(), "reused");
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("status regression timed out");
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn oversized_handler_status_tears_down_without_emitting_a_status() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let mut mux = Mux::new();
+        mux.register("/error", |_, _| async {
+            Err(Status::new(12, Bytes::from_static(&[42; 64])))
+        })
+        .unwrap();
+        let (io, peer) = tokio::io::duplex(256);
+        let server = tokio::spawn(serve_connection(
+            io,
+            Arc::new(mux),
+            ServerOptions {
+                connection: ConnectionOptions {
+                    max_frame_size: 64,
+                    max_message_size: 64,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ));
+        let mut peer = Peer::new(peer);
+        peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/error"))
+            .await;
+        assert!(matches!(
+            server.await.unwrap(),
+            Err(Error::Configuration(_))
+        ));
+        let mut wire = Vec::new();
+        peer.io.read_to_end(&mut wire).await.unwrap();
+        assert!(wire.is_empty(), "oversized status reached the wire");
+    })
+    .await
+    .expect("status regression timed out");
 }

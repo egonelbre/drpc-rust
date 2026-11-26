@@ -477,6 +477,17 @@ impl SendHalf {
     /// Terminate with a serialized status; already-terminal streams return success.
     /// After enqueue, dropping this future does not interrupt delivery.
     pub async fn send_error(&mut self, status: Status) -> Result<(), Error> {
+        if self.lease.state.terminal.get().is_some() {
+            return Ok(());
+        }
+        if status
+            .message
+            .len()
+            .checked_add(8)
+            .is_none_or(|len| len > self.max_message)
+        {
+            return Err(Error::Configuration("message limit exceeded"));
+        }
         self.command(Kind::Error, status.encode()).await
     }
     /// Request explicit cancellation through an out-of-band signal.

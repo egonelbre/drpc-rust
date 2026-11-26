@@ -42,7 +42,11 @@ fn main() {
     runtime.block_on(async {
         let (a, b) = tokio::io::duplex(8192);
         let server = tokio::spawn(serve_connection(b, raw_router(), ServerOptions::default()));
-        let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+        let client = Client::attach(a, ConnectionOptions {
+            max_frame_size: 1024,
+            max_message_size: 1024,
+            ..Default::default()
+        }).unwrap();
         let input = Bytes::from_static(&PAYLOAD[..1024]);
         for _ in 0..100 {
             client.unary("/echo", CallOptions::default(), input.clone()).await.unwrap();
@@ -61,6 +65,23 @@ fn main() {
             stats.allocations / 1000, stats.bytes_allocated / 1000
         );
         assert!(retained <= 65536, "retained memory exceeds warmed-call budget");
+
+        let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
+        let oversized = drpc::Status::new(12, Bytes::from_static(&PAYLOAD));
+        for _ in 0..4 { tokio::task::yield_now().await; }
+        let region = Region::new(GLOBAL);
+        assert!(matches!(stream.send_error(oversized.clone()).await, Err(drpc::Error::Configuration(_))));
+        assert_eq!(region.change().allocations, 0);
+        assert_eq!(region.change().reallocations, 0);
+        stream.close_send().await.unwrap();
+        assert!(stream.recv().await.unwrap().is_none());
+        stream.finish().await.unwrap();
+        for _ in 0..4 { tokio::task::yield_now().await; }
+        let region = Region::new(GLOBAL);
+        stream.send_error(oversized).await.unwrap();
+        assert_eq!(region.change().allocations, 0);
+        assert_eq!(region.change().reallocations, 0);
+        println!("status: oversized rejection and terminal no-op allocate nothing");
         client.shutdown().await.unwrap();
         server.await.unwrap().unwrap();
     });
