@@ -599,3 +599,13 @@ finding: checking cleanup after reuse could let a newer Invoke mask an ignored
 Cancel packet. Temporarily ignoring Cancel fails at the pre-reuse watchdog; the
 source was restored. All 30 repeated runs, required-Go workspace tests, Clippy
 and both final reviews pass. No production path or allocation changed.
+
+
+Generated server-stream early-stop traces now run in both live Go/Rust
+directions. Test metadata holds the handler after its first reply until
+cancellation, excluding normal completion as an explanation for success. Rust
+drops the generated receiver without EOF/finish; Go cancels the child context and
+checks context.Canceled. Both issue a successful unary call on the same
+connection afterwards. All 30 repeated bidirectional runs, required-Go workspace
+tests, Clippy and both reviews pass. The separate process handshake remains the
+proof of peer Cancel processing before reuse. Production paths are unchanged.

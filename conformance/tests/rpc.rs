@@ -86,6 +86,15 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
                 bidi.finish().await.unwrap();
             }
         }
+        let mut options = CallOptions::default();
+        options.metadata.insert(Bytes::from_static(b"pause-after-first"), Bytes::from_static(b"true"));
+        let paused = typed.clone().with_options(options);
+        let mut early = paused.server_stream(&input).await.unwrap();
+        assert_eq!(early.recv().await.unwrap().unwrap(), input);
+        // The Go handler remains active until cancellation. Drop the owned
+        // generated receive stream without consuming EOF or waiting for finish.
+        drop(early);
+        assert_eq!(typed.unary(&input).await.unwrap(), input);
         client.shutdown().await.unwrap();
     }).await.expect("Go/Rust RPC conformance timed out");
     child.kill().await.unwrap();

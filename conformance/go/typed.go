@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"drpc-rust-conformance/generated"
+	"errors"
 	"io"
 	"storj.io/drpc"
 	"storj.io/drpc/drpcmetadata"
@@ -32,6 +33,10 @@ func (typedEcho) ServerStream(in *generated.Payload, stream generated.DRPCEcho_S
 	for i := 0; i < count; i++ {
 		if err := stream.Send(in); err != nil {
 			return err
+		}
+		if i == 0 && metadata["pause-after-first"] == "true" {
+			<-stream.Context().Done()
+			return stream.Context().Err()
 		}
 	}
 	return nil
@@ -186,4 +191,31 @@ func typedClient(ctx context.Context, conn drpc.Conn) {
 			_ = bidi.Close()
 		}
 	}
+	// This handler cannot complete normally after the first reply. Stop the
+	// generated receive stream early, then use the same connection again.
+	earlyCtx, stopEarly := context.WithCancel(drpcmetadata.Add(ctx, "pause-after-first", "true"))
+	early, err := client.ServerStream(earlyCtx, input)
+	if err != nil {
+		panic(err)
+	}
+	out, err = early.Recv()
+	if err != nil {
+		panic(err)
+	}
+	if !bytes.Equal(out.Body, input.Body) {
+		panic("early stream response mismatch")
+	}
+	stopEarly()
+	if _, err = early.Recv(); !errors.Is(err, context.Canceled) {
+		panic("early stream was not cancelled")
+	}
+	_ = early.Close()
+	out, err = client.Unary(ctx, input)
+	if err != nil {
+		panic(err)
+	}
+	if !bytes.Equal(out.Body, input.Body) {
+		panic("early-stop reuse mismatch")
+	}
+
 }

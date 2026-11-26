@@ -3,6 +3,7 @@ use drpc::{Ctx, Status};
 /// Echo fixture covering all four generated RPC shapes.
 /// Server streaming defaults to three replies; test metadata `response-count`
 /// can select zero, one or seventeen replies without changing the proto schema.
+/// `pause-after-first=true` holds the handler until cancellation after one reply.
 pub struct EchoService;
 impl Echo for EchoService {
     async fn unary(&self, _ctx: Ctx, input: Payload) -> Result<Payload, Status> {
@@ -24,8 +25,17 @@ impl Echo for EchoService {
             Some(b"17") => 17,
             _ => 3,
         };
-        for _ in 0..count {
+        for index in 0..count {
             output.send(&input).await?;
+            if index == 0
+                && ctx
+                    .metadata
+                    .get(b"pause-after-first".as_slice())
+                    .is_some_and(|value| value.as_ref() == b"true")
+            {
+                ctx.cancellation.cancelled().await;
+                return Ok(());
+            }
         }
         Ok(())
     }

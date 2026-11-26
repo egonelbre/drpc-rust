@@ -53,8 +53,8 @@ every interleaving is proven or every supported-platform gate has run.
 1. Finish the requirement-by-requirement review of the remaining plan details.
    This table is an index to inspected evidence, not a substitute for checking
    individual event classes, public async methods and fixture scope. Concrete
-   remaining cross-language traces include generated early server results and
-   early client stop. Existing raw
+   remaining cross-language traces include generated early server results.
+   Generated server-stream early client stop now has live cases in both directions. Existing raw
    state fixtures and Rust-only lifecycle tests do not prove those exact traces.
    The architecture's transport-inspection method conflicts with its deferred
    context-helper scope and sole I/O owner rule; clarification is pending about
