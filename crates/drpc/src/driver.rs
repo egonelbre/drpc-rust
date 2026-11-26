@@ -134,42 +134,8 @@ impl Active {
                 self.remote_stop = true;
             }
             Effect::Protocol(message) => return Err(Error::Protocol(message)),
-            Effect::Admit
-            | Effect::RejectCancelled
-            | Effect::RejectDeadline
-            | Effect::RouteCurrent
-            | Effect::RouteAccept
-            | Effect::RouteInterrupt => {
-                return Err(Error::Protocol("routing effect for active packet"));
-            }
-            #[cfg(feature = "server")]
-            Effect::Handler { .. }
-            | Effect::AcceptMetadata
-            | Effect::AcceptInvoke
-            | Effect::RejectInvoke => {
-                return Err(Error::Protocol(
-                    "server admission or handler effect for packet",
-                ));
-            }
-            Effect::Ignore
-            | Effect::Send
-            | Effect::SendClosed
-            | Effect::Deliver
-            | Effect::HardCancel
-            | Effect::CancelBeforeInvoke
-            | Effect::CancelTerminal
-            | Effect::CancelBusy
-            | Effect::SoftCancel
-            | Effect::DiscardRemote
-            | Effect::WriteCancel
-            | Effect::Finish
-            | Effect::InvokeReady
-            | Effect::MetadataReady
-            | Effect::CancelComplete
-            | Effect::SendComplete
-            | Effect::SendCancelled
-            | Effect::SendInterrupted
-            | Effect::SendFailed => {}
+            Effect::Ignore | Effect::Send | Effect::SendClosed | Effect::Deliver => {}
+            _ => return Err(Error::Protocol("invalid packet transition effect")),
         }
         Ok(effect)
     }
@@ -337,29 +303,55 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         Poll::Pending
     }
     fn tick(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
-        if let Some(e) = self.control.reason.get() {
-            return Err(e.clone());
+        let reason = self.control.reason.get();
+        let draining = self.shutdown_deadline.is_some();
+        match transition::transition(
+            transition::State::default(),
+            StreamEvent::Supervise {
+                stopped: reason.is_some(),
+                draining,
+                requested: reason.is_none()
+                    && !draining
+                    && self.draining.as_mut().poll(cx).is_ready(),
+            },
+        ) {
+            Effect::StopExisting => return Err(reason.cloned().unwrap_or(Error::Closed)),
+            Effect::StartDrain => {
+                self.shutdown_deadline =
+                    Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
+                self.opens.close();
+                while let Ok(open) = self.opens.try_recv() {
+                    let _ = open.reply.send(Err(Error::Shutdown));
+                }
+            }
+            Effect::Ignore => {}
+            _ => return Err(Error::Protocol("invalid supervisor decision")),
         }
-        if self.shutdown_deadline.is_none() && self.draining.as_mut().poll(cx).is_ready() {
-            self.shutdown_deadline =
-                Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
-            self.opens.close();
-            while let Ok(open) = self.opens.try_recv() {
-                let _ = open.reply.send(Err(Error::Shutdown));
+        if let Some(timer) = &mut self.shutdown_deadline {
+            let active = self.active.is_some();
+            // Preserve lazy polling: an idle drain needs no timer registration.
+            let expired = active && timer.as_mut().poll(cx).is_ready();
+            if transition::transition(
+                transition::State::default(),
+                StreamEvent::DrainTimer { active, expired },
+            ) == Effect::StopShutdown
+            {
+                return Err(Error::Shutdown);
             }
         }
-        if let Some(timer) = &mut self.shutdown_deadline
-            && (self.active.is_none() || timer.as_mut().poll(cx).is_ready())
-        {
-            return Err(Error::Shutdown);
-        }
         #[cfg(feature = "server")]
-        if self.active.is_none()
-            && let Some(server) = &mut self.server
+        if let Some(server) = &mut self.server
             && let Some(idle) = &mut server.idle
-            && idle.as_mut().poll(cx).is_ready()
         {
-            return Err(Error::Deadline);
+            let active = self.active.is_some();
+            let expired = !active && idle.as_mut().poll(cx).is_ready();
+            if transition::transition(
+                transition::State::default(),
+                StreamEvent::IdleTimer { active, expired },
+            ) == Effect::StopIdle
+            {
+                return Err(Error::Deadline);
+            }
         }
         let Some(active) = self.active.as_mut() else {
             return Ok(());
@@ -408,9 +400,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 }
             }
         }
-        if let Some(timer) = &mut active.cancel_deadline
-            && timer.as_mut().poll(cx).is_ready()
-        {
+        let expired = active
+            .cancel_deadline
+            .as_mut()
+            .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
+        if active.decision(StreamEvent::CancelTimer { expired }) == Effect::CancelTimedOut {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
             return Err(active.cancel_reason.clone().unwrap_or(Error::Cancelled));
         }

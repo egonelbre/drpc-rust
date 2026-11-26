@@ -23,6 +23,23 @@ pub(crate) enum HandlerResult {
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
+    Supervise {
+        stopped: bool,
+        draining: bool,
+        requested: bool,
+    },
+    DrainTimer {
+        active: bool,
+        expired: bool,
+    },
+    #[cfg(feature = "server")]
+    IdleTimer {
+        active: bool,
+        expired: bool,
+    },
+    CancelTimer {
+        expired: bool,
+    },
     Admit {
         abandoned: bool,
         cancelled: bool,
@@ -73,6 +90,12 @@ pub(crate) enum Event {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Effect {
     Ignore,
+    StopExisting,
+    StartDrain,
+    StopShutdown,
+    #[cfg(feature = "server")]
+    StopIdle,
+    CancelTimedOut,
     Send,
     SendClosed,
     CloseSend,
@@ -121,6 +144,41 @@ pub(crate) enum Effect {
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
     match event {
+        Event::Supervise {
+            stopped,
+            draining,
+            requested,
+        } => {
+            if stopped {
+                StopExisting
+            } else if requested && !draining {
+                StartDrain
+            } else {
+                Ignore
+            }
+        }
+        Event::DrainTimer { active, expired } => {
+            if !active || expired {
+                StopShutdown
+            } else {
+                Ignore
+            }
+        }
+        #[cfg(feature = "server")]
+        Event::IdleTimer { active, expired } => {
+            if !active && expired {
+                StopIdle
+            } else {
+                Ignore
+            }
+        }
+        Event::CancelTimer { expired } => {
+            if expired {
+                CancelTimedOut
+            } else {
+                Ignore
+            }
+        }
         Event::Admit {
             abandoned,
             cancelled,
@@ -294,6 +352,64 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[test]
+    fn supervision_and_timers_in_every_half_state() {
+        // Supervisor bits: stopped, draining, requested. A stored reason wins;
+        // an already-running grace period is never restarted.
+        let supervisor = [
+            Ignore,
+            StopExisting,
+            Ignore,
+            StopExisting,
+            StartDrain,
+            StopExisting,
+            Ignore,
+            StopExisting,
+        ];
+        // Timer bits: active, expired. Drain ends as soon as there is no call;
+        // inactivity expiry must not terminate an active call.
+        let drain = [StopShutdown, Ignore, StopShutdown, StopShutdown];
+        #[cfg(feature = "server")]
+        let idle = [Ignore, Ignore, StopIdle, Ignore];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for (row, expected) in supervisor.into_iter().enumerate() {
+                assert_eq!(
+                    transition(
+                        state,
+                        Event::Supervise {
+                            stopped: row & 1 != 0,
+                            draining: row & 2 != 0,
+                            requested: row & 4 != 0,
+                        }
+                    ),
+                    expected,
+                    "supervisor state={bits} row={row}"
+                );
+            }
+            for row in 0..4 {
+                let active = row & 1 != 0;
+                let expired = row & 2 != 0;
+                assert_eq!(
+                    transition(state, Event::DrainTimer { active, expired }),
+                    drain[row]
+                );
+                #[cfg(feature = "server")]
+                assert_eq!(
+                    transition(state, Event::IdleTimer { active, expired }),
+                    idle[row]
+                );
+            }
+            for (expired, expected) in [(false, Ignore), (true, CancelTimedOut)] {
+                assert_eq!(transition(state, Event::CancelTimer { expired }), expected);
+            }
+        }
+    }
 
     #[cfg(feature = "server")]
     #[test]

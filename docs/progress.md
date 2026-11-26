@@ -107,8 +107,9 @@ Remaining implementation and audit work:
 - Complete the lifecycle model and requirement-by-requirement trace audit.
   Commands, active-stream packets, cancellation policy, safe interruption,
   completion barriers, write outcomes, handler results and stream-ID routing now
-  have exhaustive decision tables, as does client/server admission. Timer expiry
-  and supervisor events still need their corresponding coverage audited or added.
+  have exhaustive decision tables, as do client/server admission, timer expiry
+  and supervisor decisions. First-terminal publication and transport-failure
+  teardown still need their corresponding coverage audited or added.
   These tables do not replace independent Go traces and public-interface tests.
 - Finish the public-interface and release-documentation audit. Optional dependency
   isolation now has an isolated-consumer check below. M6 pool, stats, migration
@@ -352,3 +353,14 @@ Successful unary counts remain 59 allocations/14,495 bytes. The full required-Go
 suite, Clippy and both reviews pass.
 Client-only tests also pass. A 31-second flush-fault fuzz campaign completed
 234,030 inputs without a finding.
+
+
+Supervisor and timer decisions now have 144 independent combinations in the
+central transition function. Lazy timer polling and stored-reason precedence are
+preserved. A paused-time regression synchronizes driver progress before advancing
+time and proves repeated shutdown waiters do not extend the original grace.
+The required-Go workspace suite, client-only tests, Clippy and both reviews pass.
+A 31-second flush-fault campaign completed 224,238 inputs without a finding.
+Writer framing remains at zero allocations/reallocations for 10,000 split 64 KiB
+packets; successful unary remains 59 allocations/14,495 bytes per call, and
+already-cancelled/expired opens remain allocation-free.

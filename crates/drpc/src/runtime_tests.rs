@@ -2918,3 +2918,71 @@ async fn newer_invoke_waits_for_interrupted_handler_cleanup() {
     .await
     .expect("replacement Invoke leaked or overtook the old handler");
 }
+
+#[tokio::test(start_paused = true)]
+async fn repeated_shutdown_waiters_do_not_extend_the_original_grace() {
+    use std::future::Future;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                shutdown_grace: Duration::from_millis(50),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let mut stream = client
+            .open("/wedged", CallOptions::default())
+            .await
+            .unwrap();
+        peer.recv().await;
+        gate.allow(0);
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(1),
+                stream.send(Bytes::from_static(b"pending"))
+            )
+            .await
+            .is_err()
+        );
+        gate.blocked.notified().await;
+        let mut shutdown = Box::pin(client.shutdown());
+        std::future::poll_fn(|cx| {
+            assert!(shutdown.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        // The next write attempt follows the driver's tick, proving it has
+        // registered the original grace timer before virtual time advances.
+        gate.blocked.notified().await;
+        for _ in 0..4 {
+            tokio::time::advance(Duration::from_millis(10)).await;
+            let mut another = Box::pin(client.shutdown());
+            std::future::poll_fn(|cx| {
+                assert!(another.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            drop(another);
+            assert!(!gate.dropped.load(Ordering::SeqCst));
+        }
+        tokio::time::advance(Duration::from_millis(10)).await;
+        // Allow timer-wheel rounding, but not a grace restarted by any waiter.
+        tokio::time::timeout(Duration::from_millis(2), shutdown)
+            .await
+            .expect("repeated shutdown extended grace")
+            .unwrap();
+        assert!(matches!(stream.finish().await, Err(Error::Shutdown)));
+        assert!(gate.dropped.load(Ordering::SeqCst));
+        assert!(client.is_closed());
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("repeated shutdown failed to tear down a wedged write");
+}

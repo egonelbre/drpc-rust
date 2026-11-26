@@ -127,10 +127,16 @@ starts a handler or the draining rejection, and other kinds are protocol errors.
 Public queue tests cover pre-existing, queued and capacity-waiting rejection,
 including both cancellation and deadline becoming ready before the next poll.
 
-This is not yet an exhaustive lifecycle model. Cancellation timer expiry and
-supervisor shutdown remain in
-the driver and are covered by scenario and fault-schedule tests. In particular,
-a terminal decision does not imply that a pending flush has finished.
+Supervisor and timer decisions add 144 combinations covering stored stop reasons,
+drain requests, active calls, shutdown expiry, server idle expiry and cancellation
+expiry across half/terminal states. The driver preserves lazy timer registration:
+idle timers are polled only without an active call, and idle drainage completes
+without polling its timer. A paused-time regression verifies that repeated
+shutdown waiters cannot restart the original grace period.
+
+This is not yet an exhaustive lifecycle model. First-terminal publication and
+transport-failure teardown still require a requirement-by-requirement audit.
+A terminal decision does not imply that a pending flush has finished.
 
 On hard teardown, transport ownership ends before call-finished notifications,
 pool permit release and command replies. This also holds when supervisor abort
