@@ -341,6 +341,9 @@ impl Client {
     }
     /// Drain the active RPC within the configured grace and await transport drop.
     /// This operation is idempotent; dropping its future does not undo shutdown.
+    /// Idle transport shutdown is best effort within the remaining grace: errors
+    /// and expiry still drop the transport. Success does not confirm peer receipt
+    /// of a TLS close notification or any application message.
     pub async fn shutdown(&self) -> Result<(), Error> {
         self.owner.control.draining.cancel();
         self.owner.control.finished.cancelled().await;

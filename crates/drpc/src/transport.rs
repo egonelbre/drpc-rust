@@ -65,6 +65,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
     fn fail(&mut self, e: Error) -> Error {
         self.failed.get_or_insert(e).clone()
     }
+    pub(crate) fn poll_shutdown(&mut self, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
     pub(crate) fn poll_write(
         &mut self,
         cx: &mut Context<'_>,

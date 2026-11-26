@@ -171,6 +171,23 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let result = poll_fn(|cx| self.poll(cx)).await;
         let reason = result.err().unwrap_or(Error::Closed);
         let _ = self.control.reason.set(reason);
+        // Idle, orderly closure gives wrappers such as TLS a chance to send
+        // close_notify. Do not extend an existing shutdown deadline, and never
+        // flush a failed or cancelled active stream through this path.
+        if self.active.is_none()
+            && matches!(
+                self.control.reason.get(),
+                Some(Error::Closed | Error::Shutdown)
+            )
+            && let Some(transport) = &mut self.transport
+        {
+            let deadline = self.shutdown_deadline.as_ref().map_or_else(
+                || Instant::now() + self.options.shutdown_grace,
+                |timer| timer.deadline(),
+            );
+            let _ =
+                tokio::time::timeout_at(deadline, poll_fn(|cx| transport.poll_shutdown(cx))).await;
+        }
         drop(self.transport.take());
         #[cfg(feature = "server")]
         if let Some(active) = &mut self.active

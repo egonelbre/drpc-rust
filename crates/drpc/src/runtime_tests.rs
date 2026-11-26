@@ -1307,3 +1307,75 @@ async fn observer_distinguishes_busy_and_interrupted_soft_cancel() {
         );
     }
 }
+
+struct ShutdownProbe {
+    io: DuplexStream,
+    called: Arc<AtomicBool>,
+    dropped: Arc<AtomicBool>,
+    stall: bool,
+}
+impl Drop for ShutdownProbe {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+impl AsyncRead for ShutdownProbe {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for ShutdownProbe {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.called.store(true, Ordering::SeqCst);
+        if self.stall {
+            Poll::Pending
+        } else {
+            Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn idle_transport_shutdown_is_attempted_and_bounded() {
+    for stall in [false, true] {
+        let (io, _peer) = tokio::io::duplex(64);
+        let called = Arc::new(AtomicBool::new(false));
+        let dropped = Arc::new(AtomicBool::new(false));
+        let grace = Duration::from_millis(10);
+        let client = Client::attach(
+            ShutdownProbe {
+                io,
+                called: called.clone(),
+                dropped: dropped.clone(),
+                stall,
+            },
+            ConnectionOptions {
+                shutdown_grace: grace,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let started = tokio::time::Instant::now();
+        tokio::time::timeout(Duration::from_secs(1), client.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(called.load(Ordering::SeqCst));
+        assert!(dropped.load(Ordering::SeqCst));
+        assert!(started.elapsed() <= grace + Duration::from_millis(1));
+    }
+}
