@@ -154,6 +154,32 @@ async fn exchange_stream(client: &Client, input: &Bytes, verify: bool) {
     stream.finish().await.unwrap();
 }
 
+async fn exchange_pipeline(client: &Client, input: &Bytes, verify: bool) {
+    let (mut send, mut recv) = client
+        .open("/echo", CallOptions::default())
+        .await
+        .unwrap()
+        .split();
+    let sending = async {
+        for _ in 0..16 {
+            send.send(input.clone()).await.unwrap();
+        }
+        send.close_send().await.unwrap();
+    };
+    let receiving = async {
+        for _ in 0..16 {
+            let response = recv.recv().await.unwrap().unwrap();
+            if verify {
+                assert_eq!(&response, input);
+            }
+            black_box(response);
+        }
+        assert!(recv.recv().await.unwrap().is_none());
+        recv.finish().await.unwrap();
+    };
+    tokio::join!(sending, receiving);
+}
+
 fn stream_benchmarks(
     c: &mut Criterion,
     runtime: &tokio::runtime::Runtime,
@@ -168,6 +194,23 @@ fn stream_benchmarks(
         group.throughput(Throughput::Bytes(size as u64 * 16 * 2));
         group.bench_with_input(BenchmarkId::from_parameter(size), &input, |b, input| {
             b.iter(|| runtime.block_on(exchange_stream(client, input, false)))
+        });
+    }
+    group.finish();
+    let mut group = c.benchmark_group(format!("pipeline_{transport}_16_messages"));
+    for size in [64, 4096, 65536, 1048576] {
+        let input = Bytes::from(vec![42; size]);
+        runtime.block_on(async {
+            tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                exchange_pipeline(client, &input, true),
+            )
+            .await
+            .expect("pipelined streaming warmup stalled");
+        });
+        group.throughput(Throughput::Bytes(size as u64 * 16 * 2));
+        group.bench_with_input(BenchmarkId::from_parameter(size), &input, |b, input| {
+            b.iter(|| runtime.block_on(exchange_pipeline(client, input, false)))
         });
     }
     group.finish();

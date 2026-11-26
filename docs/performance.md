@@ -91,6 +91,42 @@ Criterion streaming throughput counts application bytes in both directions
 (`16 × payload × 2`), excluding headers. The earlier scheduler/transport caveats
 apply to all comparisons.
 
+## Pipelined streaming baseline
+
+The pipelined workload opens one stream, sends 16 prepared messages while
+receiving concurrently, then waits for half-close and completion. Rust joins
+owned send/receive halves in the calling task; Go creates a sender goroutine and
+completion channel per stream. Those costs are included. Each case checks payload
+contents in an untimed warmup and requires exactly 16 responses followed by EOF.
+The Rust warmup has a ten-second watchdog. This measures bounded echo traffic,
+not an unbounded queue or a transport-only bandwidth limit.
+
+Local macOS arm64 measurements on 2026-11-26, Rust 1.100.0 and Go 1.27.1,
+with Rust and Go run sequentially and no overlapping benchmark process:
+
+| Message size | Rust duplex | Go pipe | Rust TCP | Go TCP |
+|---|---:|---:|---:|---:|
+| 64 B | 268 µs | 54.0 µs | 330 µs | 144 µs |
+| 4 KiB | 282 µs | 80.8 µs | 356 µs | 187 µs |
+| 64 KiB | 713 µs | 351 µs | 823 µs | 566 µs |
+| 1 MiB | 8.02 ms | 3.24 ms | 10.5 ms | 5.49 ms |
+
+Reproduce the short Rust run and matching pinned Go cases with:
+
+```
+cargo bench -p drpc-conformance --bench protocol -- pipeline --sample-size 20 --warm-up-time 0.2 --measurement-time 1
+./scripts/prepare-go.sh
+target/conformance/go-oracle bench pipeline
+```
+
+Criterion throughput counts both directions (`16 × payload × 2`), excluding
+wire headers. Rust retains its current-thread runtime and 8 KiB duplex buffer;
+Go pipe remains synchronous. TCP uses TCP_NODELAY. Go uses `testing.Benchmark`'s
+adaptive iteration count. These short observations are not latency budgets or
+claims that pipeline scheduling is universally faster. Use default-duration
+Criterion runs before assessing a regression. End-to-end copy counts remain
+unmeasured; allocator bytes are not a substitute for copy counts.
+
 ## Generated tutorial build cost
 
 Building `drpc-hello` in release mode into an empty target directory took 7.28

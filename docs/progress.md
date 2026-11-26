@@ -121,9 +121,9 @@ Remaining verification gates:
   audit. Recent tests cover graceful shutdown, deadline queueing and reuse, and
   abort notification ordering, but do not certify every planned interleaving.
 - Run longer soaks and verify OS resource stability beyond the local macOS runs.
-- Broaden pipeline/copy measurements and record consumer latency budgets. Current
-  allocation and alternating-stream measurements do not establish universal
-  throughput or end-to-end copy counts.
+- Measure end-to-end copy counts and record consumer latency budgets. Unary,
+  alternating-stream and pipelined-stream timing now have local measurements;
+  allocation counts do not establish copy counts or universal throughput.
 - Execute Linux/macOS/Windows, MSRV, scheduled fuzz/stress and Go-main drift CI
   jobs. Configuration and local macOS passes do not prove remote job results.
 - Audit remaining pool/stats/migration/HTTP concurrency and fuzz requirements
@@ -304,3 +304,13 @@ Cargo 1.100's native multi-package verification error (`no hash listed` for the
 unpublished drpc sibling) without publishing or skipping the archive build.
 The local archive check, full required-Go suite, Clippy and both reviews pass.
 Remote platform package checks remain unverified; this is not release certification.
+
+
+Performance coverage now includes pipelined 16-message echo over Rust duplex/Go
+pipe and TCP at 64 B, 4 KiB, 64 KiB and 1 MiB. Sending and receiving run concurrently,
+with untimed payload checks and counted responses/EOF. All eight Rust and eight
+Go cases completed in sequential, nonoverlapping runs. Timings and reproduction
+commands are recorded in docs/performance.md with scheduler, transport and
+per-stream goroutine costs explicit. These are measurements, not release budgets.
+The required-Go workspace suite and Clippy pass; both reviews found no actionable
+issue. No production transport behavior or allocation path changed in this slice.

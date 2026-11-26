@@ -22,6 +22,7 @@ type rpcBenchmark struct {
 	size     int
 	messages int
 	cancel   bool
+	pipeline bool
 }
 
 func (test rpcBenchmark) run(conn *drpcconn.Conn, input, output *[]byte, verify bool) {
@@ -52,9 +53,25 @@ func (test rpcBenchmark) run(conn *drpcconn.Conn, input, output *[]byte, verify 
 	if err != nil {
 		panic(err)
 	}
+	var sent chan error
+	if test.pipeline {
+		sent = make(chan error, 1)
+		go func() {
+			for i := 0; i < test.messages; i++ {
+				if err := stream.MsgSend(input, rawEncoding{}); err != nil {
+					_ = conn.Close()
+					sent <- err
+					return
+				}
+			}
+			sent <- stream.CloseSend()
+		}()
+	}
 	for i := 0; i < test.messages; i++ {
-		if err := stream.MsgSend(input, rawEncoding{}); err != nil {
-			panic(err)
+		if !test.pipeline {
+			if err := stream.MsgSend(input, rawEncoding{}); err != nil {
+				panic(err)
+			}
 		}
 		if err := stream.MsgRecv(output, rawEncoding{}); err != nil {
 			panic(err)
@@ -63,7 +80,11 @@ func (test rpcBenchmark) run(conn *drpcconn.Conn, input, output *[]byte, verify 
 			panic("stream payload mismatch")
 		}
 	}
-	if err := stream.CloseSend(); err != nil {
+	if test.pipeline {
+		if err := <-sent; err != nil {
+			panic(err)
+		}
+	} else if err := stream.CloseSend(); err != nil {
 		panic(err)
 	}
 	if err := stream.MsgRecv(output, rawEncoding{}); err != io.EOF {
@@ -77,7 +98,10 @@ func (test rpcBenchmark) run(conn *drpcconn.Conn, input, output *[]byte, verify 
 func benchRPC() {
 	cases := []rpcBenchmark{{name: "unary_1k", size: 1024}, {name: "cancel_then_unary_1k", size: 1024, cancel: true}}
 	for _, size := range []int{64, 4096, 65536, 1048576} {
-		cases = append(cases, rpcBenchmark{name: fmt.Sprintf("stream_16_messages_%d", size), size: size, messages: 16})
+		cases = append(cases,
+			rpcBenchmark{name: fmt.Sprintf("stream_16_messages_%d", size), size: size, messages: 16},
+			rpcBenchmark{name: fmt.Sprintf("pipeline_16_messages_%d", size), size: size, messages: 16, pipeline: true},
+		)
 	}
 	for _, tcp := range []bool{false, true} {
 		for _, test := range cases {
