@@ -1,0 +1,6 @@
+{"fail":false,"kind":5,"finished_before":false,"send":{"kind":"ok","code":0},"finished_after":true}
+{"fail":false,"kind":3,"finished_before":false,"send":{"kind":"ok","code":0},"finished_after":true}
+{"fail":false,"kind":4,"finished_before":false,"send":{"kind":"cancelled","code":0},"finished_after":true}
+{"fail":true,"kind":5,"finished_before":false,"send":{"kind":"transport","code":0},"finished_after":true}
+{"fail":true,"kind":3,"finished_before":false,"send":{"kind":"transport","code":0},"finished_after":true}
+{"fail":true,"kind":4,"finished_before":false,"send":{"kind":"cancelled","code":0},"finished_after":true}

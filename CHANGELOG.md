@@ -37,3 +37,13 @@ The peer still receives the original status unchanged. Update exhaustive matches
 on `Error` to handle the new `ErrorSent` variant, and update code that inspects
 local `finish()` or `recv()` after sending an error. A receive side that already
 reached EOF continues to return EOF; `finish()` reports `ErrorSent` independently.
+
+## Pre-release correction: pending transport flushes
+
+Remote terminal packets no longer let `finish()` complete or release a connection
+while its transport flush is pending. An interrupted message's written prefix
+also flushes before reuse. Callers may observe a longer wait from `finish()` on
+buffered transports; configured deadlines, cancellation and shutdown still bound
+teardown. Sends already flushing when remote Close/Error arrives can succeed;
+remote Cancel returns cancellation even if that flush then fails. A failed flush
+always closes the connection. No public signatures changed.

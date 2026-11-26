@@ -23,6 +23,8 @@ use tokio_util::sync::{PollSender, WaitForCancellationFutureOwned};
 type CancelWait = Pin<Box<WaitForCancellationFutureOwned>>;
 struct Pending {
     kind: Kind,
+    // True only when a remote terminal event discarded an unsent suffix.
+    interrupted: bool,
     reply: Option<oneshot::Sender<Result<(), Error>>>,
 }
 #[cfg(feature = "server")]
@@ -364,7 +366,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let boundary = self
             .transport
             .as_ref()
-            .is_some_and(Transport::at_frame_boundary);
+            .is_some_and(Transport::can_discard_packet);
         if boundary
             && (active.remote_stop
                 || (cancel.is_some()
@@ -373,16 +375,20 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         .as_ref()
                         .is_none_or(|p| p.kind != Kind::Cancel)))
         {
+            if cancel.is_none()
+                && let Some(pending) = active.pending.as_mut()
+            {
+                pending.interrupted = true;
+            }
             self.transport
                 .as_mut()
                 .ok_or(Error::Closed)?
-                .discard_at_boundary()?;
-            if let Some(pending) = active.pending.take()
+                .discard_at_boundary(cancel.is_none())?;
+            if let Some(reason) = cancel.as_ref()
+                && let Some(pending) = active.pending.take()
                 && let Some(reply) = pending.reply
             {
-                let _ = reply.send(Err(cancel
-                    .clone()
-                    .unwrap_or_else(|| active.state.send_error())));
+                let _ = reply.send(Err(reason.clone()));
             }
             if let Some(reason) = cancel {
                 let packet = active.packet(Kind::Cancel, Bytes::new())?;
@@ -392,6 +398,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .start(packet)?;
                 active.pending = Some(Pending {
                     kind: Kind::Cancel,
+                    interrupted: false,
                     reply: None,
                 });
                 active.state.send_closed.store(true, Ordering::Release);
@@ -573,7 +580,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.terminate(Err(Error::ErrorSent));
             }
             let packet = active.packet(kind, data)?;
-            active.pending = Some(Pending { kind, reply: None });
+            active.pending = Some(Pending {
+                kind,
+                interrupted: false,
+                reply: None,
+            });
             self.transport()?.start(packet)?;
             return Poll::Ready(Ok(()));
         }
@@ -610,6 +621,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let packet = active.packet(command.kind, command.data)?;
         active.pending = Some(Pending {
             kind: command.kind,
+            interrupted: false,
             reply: Some(command.reply),
         });
         self.transport()?.start(packet)?;
@@ -644,7 +656,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         }
                     }
                     if let Some(reply) = pending.reply {
-                        let _ = reply.send(Ok(()));
+                        let result = if active.remote_stop
+                            && matches!(active.state.terminal.get(), Some(Err(Error::Cancelled)))
+                        {
+                            Err(Error::Cancelled)
+                        } else if pending.interrupted {
+                            Err(active.state.send_error())
+                        } else {
+                            Ok(())
+                        };
+                        let _ = reply.send(result);
                     }
                 }
                 Poll::Ready(Ok(()))
@@ -885,7 +906,14 @@ impl<T> Drop for Driver<T> {
             if let Some(pending) = active.pending
                 && let Some(reply) = pending.reply
             {
-                let _ = reply.send(Err(reason.clone()));
+                let send_reason = if active.remote_stop
+                    && matches!(active.state.terminal.get(), Some(Err(Error::Cancelled)))
+                {
+                    Error::Cancelled
+                } else {
+                    reason.clone()
+                };
+                let _ = reply.send(Err(send_reason));
             }
         }
         self.opens.close();

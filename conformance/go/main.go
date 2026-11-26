@@ -109,6 +109,10 @@ func execute(q Request) (r Response) {
 	return
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "states-flush" {
+		flushStateVectors()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "states-terminal" {
 		terminalStateVectors()
 		return

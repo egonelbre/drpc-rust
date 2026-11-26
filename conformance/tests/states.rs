@@ -359,3 +359,34 @@ async fn verify_oracle(mode: &str, expected: &[u8]) {
         );
     }
 }
+
+#[tokio::test]
+async fn pinned_go_keeps_inflight_flush_owned() {
+    verify_oracle(
+        "states-flush",
+        include_bytes!("../vectors/states-flush.jsonl"),
+    )
+    .await;
+    // These outcomes also drive the independent public-interface traces in
+    // drpc's remote_terminal_during_flush_preserves_the_send_outcome test.
+    let records: Vec<serde_json::Value> = include_str!("../vectors/states-flush.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(records.len(), 6);
+    for (record, kind) in records.iter().zip([5, 3, 4, 5, 3, 4]) {
+        assert_eq!(record["kind"], kind);
+        assert_eq!(record["finished_before"], false);
+        assert_eq!(record["finished_after"], true);
+        assert_eq!(
+            record["send"]["kind"],
+            if kind == 4 {
+                "cancelled"
+            } else if record["fail"] == true {
+                "transport"
+            } else {
+                "ok"
+            }
+        );
+    }
+}

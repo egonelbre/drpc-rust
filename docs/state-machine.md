@@ -63,3 +63,13 @@ supervisor has an out-of-band cancellation signal and abort handle; it never
 queues teardown behind a full command channel. Last-owner drop and a dropped
 serve_connection future abort deterministically. Repeated shutdown shares the
 same completion. The server draining status is code 0, `server shutting down`.
+
+A completed packet may still own an asynchronous transport flush. Remote terminal
+packets cannot release that flush or the connection permit. If interruption drops
+an unsent message suffix, its already-written prefix must flush before reuse.
+An already-running flush that succeeds may complete its send successfully after
+remote Close/Error; remote Cancel returns cancellation. The stream's terminal
+result remains separate from that send result. Flush failure destroys the
+connection while preserving the first stream terminal reason. Remote cancellation
+also takes precedence over a flush failure in the pending send result; that does
+not make the failed transport reusable.

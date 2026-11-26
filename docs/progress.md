@@ -129,3 +129,14 @@ coverage for writes in flight or transport failures.
 The full required-Go workspace suite and Clippy pass after this correction.
 All 288 live/terminal traces passed ten consecutive local runs; a 31-second
 lifecycle fuzz run completed 72,118 inputs without a finding.
+
+True pending-flush regressions now cover local/remote terminal events, flush
+failure, discarded message prefixes, cancellation timeout and retained send
+futures. They found premature connection release on remote termination and
+incorrect pending-send outcomes. Six pinned-Go flush traces verify success/error
+and cancellation precedence. The required-Go workspace suite and Clippy pass;
+the flush regressions passed ten consecutive local runs. Allocation measurements
+remain 59 allocations/14,495 bytes per unary call and zero for framing. A
+31-second lifecycle fuzz run completed 73,184 inputs without a finding.
+The final 31-second connection-driver fuzz run completed 453,455 inputs without
+a finding; these short runs supplement rather than replace the long-soak gates.

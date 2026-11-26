@@ -125,3 +125,10 @@ packet kind and unknown kind 63 with both control bits. Public Rust tests assert
 first-result retention, unchanged peer status, terminal no-ops, and connection
 reuse. Go's internal local terminal errors are classified by their exact text;
 they have no exported sentinel and must not be mistaken for peer status codes.
+
+`states-flush` records Go's remote Close/Error/Cancel outcomes while a buffered
+packet's RawFlush is blocked in the underlying writer. Channels determine event
+ordering. Regenerate `vectors/states-flush.jsonl` with the pinned oracle's
+`states-flush` command. Rust's public stream tests independently gate poll_flush,
+verify those send outcomes, and cover flush failure, interrupted prefixes,
+connection reuse and cancel-flush timeout.
