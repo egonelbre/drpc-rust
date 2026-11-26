@@ -453,3 +453,11 @@ locally 20 times; an injected Cargo exit42 stopped the extracted workflow shell
 after one invocation. YAML parsing, shell syntax, the required-Go workspace suite
 and both reviews pass. This adds a reproducible flakiness gate; it does not claim
 the hosted jobs ran or that repetition proves all interleavings safe.
+
+
+Fuzz smoke CI now retains corpus/artifacts after ordinary target failures, with
+ten-second per-input timeouts on all ten targets and a twenty-minute job cap.
+Scheduled HTTP request input length now matches the harness's 4 KiB limit. YAML
+parsing and structural checks pass; a representative frame command with the new
+timeout completed 221,843 executions in two seconds. Both reviews pass. Actual
+hosted artifact upload remains unverified and depends on reaching that step.

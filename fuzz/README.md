@@ -165,3 +165,11 @@ semantic fixtures. Both processes exited successfully. The campaigns overlapped
 briefly with each other and test builds, so their execution rates are not
 performance measurements. Reproduce by running the commands above with
 `-max_total_time=180` and the respective maximum input sizes.
+
+
+The pull-request smoke job caps each input at ten seconds and the whole job at
+20 minutes. It uploads `fuzz/artifacts` and `fuzz/corpus` even after failure, as
+the scheduled jobs already do, so a discovered input is available for replay.
+The scheduled HTTP request target uses its actual 4 KiB accepted input limit;
+larger inputs are rejected by the harness before exercising request handling.
+Artifact configuration is not evidence that a hosted run or upload succeeded.
