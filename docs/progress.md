@@ -578,3 +578,13 @@ unary now checks 0, 5, 128 KiB and 4 MiB, matching the reverse direction's sizes
 All 20 repeated bidirectional runs, required-Go workspace tests, Clippy and both
 reviews pass. Burst messages are small; this is not a substitute for bounded
 slow-consumer/full-duplex tests.
+
+
+All ten local long fuzz campaigns completed with zero exit codes and 1,201
+seconds each. There were no sanitizer, input-timeout or process-memory failures.
+`fuzz-verification.md` records per-target executions and peak RSS (110-152 MiB),
+exact limits, source/toolchain scope and the retained log checksum manifest.
+These reused accumulated corpora and overlap on the host, so counts are neither
+unique cases nor throughput comparisons. The new fresh HTTP seeds were replayed
+separately; no campaign was restarted or silently relabeled. Hosted Linux fuzz
+and cross-platform release checks remain outstanding.

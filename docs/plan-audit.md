@@ -38,7 +38,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M4: deterministic output, rustfmt snapshots, collisions and deny-warnings | Generator determinism test, four snapshots, collision proto and conformance modules | Covered locally |
 | M5: docs, tutorial, TLS, semver and migration notes | Strict rustdoc gate, runnable hello/TLS examples, `CHANGELOG.md`; independent consumer and package checks | Covered locally; release decisions below remain |
 | M5: no unsafe implementation and dependency review | Workspace forbid lint; source scan; refreshed cargo-deny and cargo-machete on 2026-11-27 | Covered locally at this baseline |
-| M5: fuzzing and preservation of findings | Ten targets, deterministic seeds, local campaigns and mutation checks; CI uploads configured | Local evidence; scheduled/hosted runs pending |
+| M5: fuzzing and preservation of findings | Ten targets, all deterministic seeds, ten local 20-minute campaigns (`fuzz-verification.md`) and mutation checks; CI uploads configured | Local evidence; scheduled/hosted runs pending |
 | M5: stress, resource stability and repetition | Million-call and 10,100-connection macOS/Linux arm64 runs; 20 local core/adapter repetitions | Covered locally; hosted three-OS repetition pending |
 | M5: allocation/copy and timing audit | Framing allocation gates, raw-send storage identity, receive-copy inventory, Rust/Go unary and streaming benches | Partial: end-to-end copy totals and consumer latency budgets absent |
 | M6: pool semantics and cleanup | Go cache/logical-client fixtures, readiness accounting/Loom, paused TTL/drop tests and lifecycle fuzz | Covered locally; no universal concurrency proof |
@@ -64,12 +64,10 @@ every interleaving is proven or every supported-platform gate has run.
    changes are not automatically covered by that run. Linux x86-64 remains
    unverified. The checkout's `origin` URL is blank; no hosted repository was
    supplied in response to the pending clarification.
-3. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
-   31- and 181-second campaigns do not establish the configured 20-minute runs.
-4. Set consumer-specific latency budgets and complete end-to-end copy accounting
+3. Set consumer-specific latency budgets and complete end-to-end copy accounting
    where tooling permits. Current allocation and retained-memory gates remain
    enforceable; measured timing alone does not define a consumer budget.
-5. Obtain the plan's Go-maintainer protocol review and real-consumer interface
+4. Obtain the plan's Go-maintainer protocol review and real-consumer interface
    sign-off. Neither is established by agent reviews or a locally built example.
    Decide release ownership/security contact and the intended generated-interface
    freeze before publishing. No publication is requested or performed here.

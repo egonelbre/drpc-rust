@@ -183,3 +183,8 @@ the scheduled jobs already do, so a discovered input is available for replay.
 The scheduled HTTP request target uses its actual 4 KiB accepted input limit;
 larger inputs are rejected by the harness before exercising request handling.
 Artifact configuration is not evidence that a hosted run or upload succeeded.
+
+
+All ten local 20-minute campaigns completed on 2026-11-27. See
+[`docs/fuzz-verification.md`](../docs/fuzz-verification.md) for counts, limits,
+source scope and the retained log checksum manifest. Hosted runs remain pending.
