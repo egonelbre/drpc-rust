@@ -134,11 +134,23 @@ impl Active {
                 self.remote_stop = true;
             }
             Effect::Protocol(message) => return Err(Error::Protocol(message)),
-            Effect::RouteCurrent | Effect::RouteAccept | Effect::RouteInterrupt => {
+            Effect::Admit
+            | Effect::RejectCancelled
+            | Effect::RejectDeadline
+            | Effect::RouteCurrent
+            | Effect::RouteAccept
+            | Effect::RouteInterrupt => {
                 return Err(Error::Protocol("routing effect for active packet"));
             }
             #[cfg(feature = "server")]
-            Effect::Handler { .. } => return Err(Error::Protocol("handler effect for packet")),
+            Effect::Handler { .. }
+            | Effect::AcceptMetadata
+            | Effect::AcceptInvoke
+            | Effect::RejectInvoke => {
+                return Err(Error::Protocol(
+                    "server admission or handler effect for packet",
+                ));
+            }
             Effect::Ignore
             | Effect::Send
             | Effect::SendClosed
@@ -561,16 +573,25 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(None) => return Poll::Ready(Err(Error::Closed)),
                 Poll::Ready(Some(open)) => open,
             };
-            if open.reply.is_closed() || open.state.cancel.is_cancelled() {
-                return Poll::Ready(Ok(()));
-            }
-            if open.options.cancellation.is_cancelled() {
-                let _ = open.reply.send(Err(Error::Cancelled));
-                return Poll::Ready(Ok(()));
-            }
-            if open.options.deadline.is_some_and(|d| d <= Instant::now()) {
-                let _ = open.reply.send(Err(Error::Deadline));
-                return Poll::Ready(Ok(()));
+            match transition::transition(
+                transition::State::default(),
+                StreamEvent::Admit {
+                    abandoned: open.reply.is_closed() || open.state.cancel.is_cancelled(),
+                    cancelled: open.options.cancellation.is_cancelled(),
+                    expired: open.options.deadline.is_some_and(|d| d <= Instant::now()),
+                },
+            ) {
+                Effect::Ignore => return Poll::Ready(Ok(())),
+                Effect::RejectCancelled => {
+                    let _ = open.reply.send(Err(Error::Cancelled));
+                    return Poll::Ready(Ok(()));
+                }
+                Effect::RejectDeadline => {
+                    let _ = open.reply.send(Err(Error::Deadline));
+                    return Poll::Ready(Ok(()));
+                }
+                Effect::Admit => {}
+                _ => return Poll::Ready(Err(Error::Protocol("invalid admission decision"))),
             }
             let metadata = match metadata::encode_bounded(
                 &open.options.metadata,
@@ -865,16 +886,25 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     }
     #[cfg(feature = "server")]
     fn accept(&mut self, packet: Packet) -> Result<(), Error> {
+        let admission = transition::transition(
+            transition::State::default(),
+            StreamEvent::Accept {
+                kind: packet.kind,
+                draining: self.shutdown_deadline.is_some(),
+            },
+        );
         let server = self.server.as_mut().ok_or(Error::Closed)?;
-        if packet.kind == Kind::InvokeMetadata {
-            server.metadata = Some((
-                packet.id.stream,
-                metadata::decode(&packet.data, self.options.max_message_size)?,
-            ));
-            return Ok(());
-        }
-        if packet.kind != Kind::Invoke {
-            return Err(Error::Protocol("expected invoke"));
+        match admission {
+            Effect::AcceptMetadata => {
+                server.metadata = Some((
+                    packet.id.stream,
+                    metadata::decode(&packet.data, self.options.max_message_size)?,
+                ));
+                return Ok(());
+            }
+            Effect::AcceptInvoke | Effect::RejectInvoke => {}
+            Effect::Protocol(message) => return Err(Error::Protocol(message)),
+            _ => return Err(Error::Protocol("invalid server admission decision")),
         }
         let metadata = server
             .metadata
@@ -909,7 +939,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .as_ref()
                 .map(|stats| stats.for_rpc(&path));
         }
-        let draining = self.shutdown_deadline.is_some();
+        let draining = admission == Effect::RejectInvoke;
         let handler = tokio::spawn(async move {
             if draining {
                 Err(Status::new(0, "server shutting down"))

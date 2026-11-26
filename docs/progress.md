@@ -107,8 +107,8 @@ Remaining implementation and audit work:
 - Complete the lifecycle model and requirement-by-requirement trace audit.
   Commands, active-stream packets, cancellation policy, safe interruption,
   completion barriers, write outcomes, handler results and stream-ID routing now
-  have exhaustive decision tables. Initial admission, timer expiry and
-  supervisor events still need their corresponding coverage audited or added.
+  have exhaustive decision tables, as does client/server admission. Timer expiry
+  and supervisor events still need their corresponding coverage audited or added.
   These tables do not replace independent Go traces and public-interface tests.
 - Finish the public-interface and release-documentation audit. Optional dependency
   isolation now has an isolated-consumer check below. M6 pool, stats, migration
@@ -326,3 +326,17 @@ The required-Go suite, client-only core tests, Clippy and both reviews pass.
 Both routing regressions passed 25 repeated runs each. A 31-second lifecycle
 fuzz campaign completed 68,758 inputs without a finding. Allocation budgets remain
 unchanged: zero framing allocations and 59 allocations/14,495 bytes per unary.
+
+
+Client/server admission now uses the central transition function: 64 client
+combinations cover abandonment, cancellation and expiry; 4,096 server combinations
+cover metadata, Invoke, draining rejection and invalid kinds across half states.
+Encoding limits and stream-ID assignment remain after eligibility checks. The
+public queue regression now checks simultaneous cancellation/deadline readiness
+before open, while queued and while waiting for capacity, then verifies IDs and
+successful connection reuse. Existing metadata and draining-server traces pass.
+The required-Go workspace suite, client-only tests, Clippy and both reviews pass.
+A 31-second lifecycle fuzz campaign completed 67,449 inputs without a finding.
+Allocation counts remain zero for framing and 59 allocations/14,495 bytes per
+unary call. Public rejection tests validate caller-visible precedence; the direct
+driver admission branches are additionally covered by the decision tables.

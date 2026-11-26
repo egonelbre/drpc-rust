@@ -119,8 +119,15 @@ the old call and waits for its cleanup before acceptance. Metadata alone does no
 advance the last accepted stream ID. Public traces verify stale message/error
 isolation, future-ID rejection, and replacement-handler cleanup ordering.
 
-This is not yet an exhaustive lifecycle model. Initial invocation,
-cancellation timer expiry and supervisor shutdown remain in
+Admission adds 64 client-request and 4,096 server-packet combinations. Abandoned
+client requests are discarded before encoding or ID assignment; cancellation
+precedes an expired deadline. Server metadata is recorded separately, Invoke
+starts a handler or the draining rejection, and other kinds are protocol errors.
+Public queue tests cover pre-existing, queued and capacity-waiting rejection,
+including both cancellation and deadline becoming ready before the next poll.
+
+This is not yet an exhaustive lifecycle model. Cancellation timer expiry and
+supervisor shutdown remain in
 the driver and are covered by scenario and fault-schedule tests. In particular,
 a terminal decision does not imply that a pending flush has finished.
 

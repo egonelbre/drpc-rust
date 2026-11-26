@@ -2549,71 +2549,90 @@ async fn shutdown_drains_active_calls_before_grace() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn expired_opens_do_not_consume_stream_ids_or_disturb_active_calls() {
+async fn rejected_opens_do_not_consume_stream_ids_or_disturb_active_calls() {
     use std::future::Future;
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let (io, peer) = tokio::io::duplex(128);
-        let client = Client::attach(
-            io,
-            ConnectionOptions {
-                open_capacity: 1,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut peer = Peer::new(peer);
-        assert!(matches!(
-            client
-                .open(
-                    "/expired",
-                    CallOptions {
-                        deadline: Some(tokio::time::Instant::now()),
-                        ..Default::default()
-                    }
-                )
-                .await,
-            Err(Error::Deadline)
-        ));
-        let mut active = client
-            .open("/active", CallOptions::default())
-            .await
-            .unwrap();
-        assert_eq!(peer.recv().await.id.stream, 1);
-        let options = CallOptions {
-            deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
-            ..Default::default()
+    for cancelled in [false, true] {
+        let rejected = |result: Result<RawStream, Error>| {
+            assert!(matches!(
+                (cancelled, result),
+                (false, Err(Error::Deadline)) | (true, Err(Error::Cancelled))
+            ));
         };
-        let mut queued = Box::pin(client.open("/queued", options.clone()));
-        let mut reserving = Box::pin(client.open("/reserving", options));
-        std::future::poll_fn(|cx| {
-            assert!(queued.as_mut().poll(cx).is_pending());
-            assert!(reserving.as_mut().poll(cx).is_pending());
-            Poll::Ready(())
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (io, peer) = tokio::io::duplex(128);
+            let client = Client::attach(
+                io,
+                ConnectionOptions {
+                    open_capacity: 1,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut peer = Peer::new(peer);
+            let before_open = Cancellation::new();
+            if cancelled {
+                before_open.cancel();
+            }
+            rejected(
+                client
+                    .open(
+                        "/rejected",
+                        CallOptions {
+                            cancellation: before_open,
+                            deadline: Some(tokio::time::Instant::now()),
+                            ..Default::default()
+                        },
+                    )
+                    .await,
+            );
+            let mut active = client
+                .open("/active", CallOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(peer.recv().await.id.stream, 1);
+            let cancellation = Cancellation::new();
+            let options = CallOptions {
+                cancellation: cancellation.clone(),
+                deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+                ..Default::default()
+            };
+            let mut queued = Box::pin(client.open("/queued", options.clone()));
+            let mut reserving = Box::pin(client.open("/reserving", options));
+            std::future::poll_fn(|cx| {
+                assert!(queued.as_mut().poll(cx).is_pending());
+                assert!(reserving.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            tokio::time::advance(Duration::from_millis(10)).await;
+            // Both signals are ready before either open is polled again. The
+            // public operation must prefer cancellation over the expired deadline.
+            if cancelled {
+                cancellation.cancel();
+            }
+            rejected(queued.await);
+            rejected(reserving.await);
+            assert!(!client.is_closed());
+            peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+            assert!(active.recv().await.unwrap().is_none());
+            active.close_send().await.unwrap();
+            active.finish().await.unwrap();
+            assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+            let (result, ()) = tokio::join!(
+                client.unary("/echo", CallOptions::default(), Bytes::from_static(b"next")),
+                peer.echo(2),
+            );
+            assert_eq!(result.unwrap(), "next");
+            #[cfg(feature = "pool")]
+            {
+                client.wait_idle().await.unwrap();
+                assert!(client.is_idle());
+            }
+            client.shutdown().await.unwrap();
         })
-        .await;
-        tokio::time::advance(Duration::from_millis(10)).await;
-        assert!(matches!(queued.await, Err(Error::Deadline)));
-        assert!(matches!(reserving.await, Err(Error::Deadline)));
-        assert!(!client.is_closed());
-        peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
-        assert!(active.recv().await.unwrap().is_none());
-        active.close_send().await.unwrap();
-        active.finish().await.unwrap();
-        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
-        let (result, ()) = tokio::join!(
-            client.unary("/echo", CallOptions::default(), Bytes::from_static(b"next")),
-            peer.echo(2),
-        );
-        assert_eq!(result.unwrap(), "next");
-        #[cfg(feature = "pool")]
-        {
-            client.wait_idle().await.unwrap();
-            assert!(client.is_idle());
-        }
-        client.shutdown().await.unwrap();
-    })
-    .await
-    .expect("expired open leaked capacity or disturbed active call");
+        .await
+        .expect("rejected open leaked capacity or disturbed active call");
+    }
 }
 
 #[tokio::test(start_paused = true)]

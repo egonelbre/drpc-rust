@@ -23,6 +23,11 @@ pub(crate) enum HandlerResult {
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
+    Admit {
+        abandoned: bool,
+        cancelled: bool,
+        expired: bool,
+    },
     Route {
         server: bool,
         active: bool,
@@ -30,6 +35,11 @@ pub(crate) enum Event {
     },
     #[cfg(feature = "server")]
     Handler(HandlerResult),
+    #[cfg(feature = "server")]
+    Accept {
+        kind: Kind,
+        draining: bool,
+    },
     Flushed(Kind),
     SendResult {
         failed: bool,
@@ -89,9 +99,18 @@ pub(crate) enum Effect {
     SendCancelled,
     SendInterrupted,
     SendFailed,
+    Admit,
+    RejectCancelled,
+    RejectDeadline,
     RouteCurrent,
     RouteAccept,
     RouteInterrupt,
+    #[cfg(feature = "server")]
+    AcceptMetadata,
+    #[cfg(feature = "server")]
+    AcceptInvoke,
+    #[cfg(feature = "server")]
+    RejectInvoke,
     #[cfg(feature = "server")]
     Handler {
         send: Option<Kind>,
@@ -102,6 +121,21 @@ pub(crate) enum Effect {
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
     match event {
+        Event::Admit {
+            abandoned,
+            cancelled,
+            expired,
+        } => {
+            if abandoned {
+                Ignore
+            } else if cancelled {
+                RejectCancelled
+            } else if expired {
+                RejectDeadline
+            } else {
+                Admit
+            }
+        }
         Event::Route {
             server,
             active,
@@ -117,6 +151,19 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
                 (false, true, Greater) => Protocol("unexpected stream ID"),
             }
         }
+        #[cfg(feature = "server")]
+        Event::Accept { kind, draining } => match kind {
+            Kind::InvokeMetadata => AcceptMetadata,
+            Kind::Invoke if draining => RejectInvoke,
+            Kind::Invoke => AcceptInvoke,
+            Kind::Reserved
+            | Kind::Message
+            | Kind::Error
+            | Kind::Cancel
+            | Kind::Close
+            | Kind::CloseSend
+            | Kind::Unknown(_) => Protocol("expected invoke"),
+        },
         #[cfg(feature = "server")]
         Event::Handler(result) => {
             use HandlerResult::*;
@@ -247,6 +294,85 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn server_admission_in_every_half_state() {
+        let invalid = Protocol("expected invoke");
+        let expected = [
+            invalid,
+            AcceptInvoke,
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            invalid,
+            AcceptMetadata,
+        ];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for number in 0..=u8::MAX {
+                for draining in [false, true] {
+                    let mut expected = expected.get(number as usize).copied().unwrap_or(invalid);
+                    if draining && number == 1 {
+                        expected = RejectInvoke;
+                    }
+                    assert_eq!(
+                        transition(
+                            state,
+                            Event::Accept {
+                                kind: Kind::from_number(number),
+                                draining
+                            }
+                        ),
+                        expected,
+                        "accept state={bits} kind={number} draining={draining}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn admission_in_every_half_state() {
+        // Bits: abandoned, cancelled, expired. An abandoned request needs no
+        // reply; explicit cancellation takes precedence over deadline expiry.
+        let expected = [
+            Admit,
+            Ignore,
+            RejectCancelled,
+            Ignore,
+            RejectDeadline,
+            Ignore,
+            RejectCancelled,
+            Ignore,
+        ];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for (row, expected) in expected.into_iter().enumerate() {
+                assert_eq!(
+                    transition(
+                        state,
+                        Event::Admit {
+                            abandoned: row & 1 != 0,
+                            cancelled: row & 2 != 0,
+                            expired: row & 4 != 0,
+                        }
+                    ),
+                    expected,
+                    "admission state={bits} row={row}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn stream_id_routing_in_every_half_state() {
