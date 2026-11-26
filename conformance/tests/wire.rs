@@ -186,6 +186,8 @@ fn status_and_strict_metadata_match_go() {
             .encode()
             .to_vec(),
         Status::new(12, "unimplemented").encode().to_vec(),
+        Status::new(0, "uncoded peer error").encode().to_vec(),
+        Status::new(123456789, "opaque peer code").encode().to_vec(),
     ] {
         let result = oracle.query(json!({"op":"status","wire":hex(&input)}));
         let status = Status::decode(&input);
@@ -194,6 +196,10 @@ fn status_and_strict_metadata_match_go() {
             status.code
         );
         assert_eq!(result["message"], hex(&status.message));
+        assert_eq!(
+            drpc::Error::Remote(status).code(),
+            result.get("code").and_then(Value::as_u64).unwrap_or(0)
+        );
     }
     let mut map = metadata::Metadata::new();
     map.insert(Bytes::from_static(b"a"), Bytes::from_static(b"b"));

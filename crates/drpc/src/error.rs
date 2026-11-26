@@ -77,6 +77,26 @@ pub enum Error {
     /// Typed message decoding failed.
     Decode(Arc<str>),
 }
+impl Error {
+    /// Return the peer's opaque status code, or zero for a local failure.
+    ///
+    /// Zero also occurs in remote statuses: use the error variant to distinguish
+    /// a peer error from a local transport, cancellation or decoding failure.
+    /// This does not traverse error sources or assign gRPC codes to local errors.
+    ///
+    /// ```
+    /// use drpc::{Error, Status, UNIMPLEMENTED};
+    /// let error = Error::Remote(Status::new(UNIMPLEMENTED, "unknown RPC"));
+    /// assert_eq!(error.code(), UNIMPLEMENTED);
+    /// assert_eq!(Error::Deadline.code(), 0);
+    /// ```
+    pub const fn code(&self) -> u64 {
+        match self {
+            Self::Remote(status) => status.code,
+            _ => 0,
+        }
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

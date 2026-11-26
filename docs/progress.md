@@ -557,3 +557,12 @@ rejected, all HTTP fixture bytes were compared, and all three HTTP seed corpora
 replayed successfully under ASan. The metadata CI input caps now match their
 4 KiB harness limits. Workflow YAML and script syntax checks pass. These setup
 checks are separate from the ten long campaigns already running.
+
+
+The wire contract's error-code accessor is now present: Error::code returns the
+remote status's opaque u64, or zero for local failures, without allocating or
+walking source chains. Its docs preserve the distinction between a remote zero
+code and local failure. The Go oracle checks malformed bodies, zero, 12, an
+arbitrary code and u64::MAX. Required-Go workspace tests, client-only tests,
+Clippy, strict public rustdoc and both reviews pass. The change is additive and
+does not alter encoding, cancellation or transport behavior.

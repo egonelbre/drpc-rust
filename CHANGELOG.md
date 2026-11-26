@@ -10,6 +10,8 @@ and generic generated clients whose default types remain direct connections.
 Optional per-RPC payload statistics preserve Go's normal-call totals, with
 documented buffering differences for failed writes.
 Compatibility targets the exact Go revision in `conformance/go-pin`.
+`Error::code()` exposes a remote status code without allocation; local failures
+return zero and remain distinguishable by their error variants.
 
 This version has not been declared release-ready. See `docs/progress.md` for
 remaining gates and `docs/compatibility.md` for intentional wire-reader differences.
