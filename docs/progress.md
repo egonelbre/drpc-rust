@@ -248,3 +248,12 @@ Review strengthened the dropped-wait check to reject a new open before any new
 shutdown call, and explicitly established two pending shutdown waiters before
 releasing the handler. The final test passed 100 repetitions (200 scenarios),
 the full required-Go suite and Clippy. Both reviews are resolved.
+
+The deadline matrix now covers already-expired, queued and capacity-waiting opens
+without consuming stream IDs or disturbing the active call; receive-time expiry
+with hard teardown or soft Cancel and reuse; retained Deadline after subsequent
+cancellation; and a request/response completed one millisecond before deadline
+whose old timer cannot affect the next active stream. These use paused time and
+public operations, with wire assertions and watchdog-bounded cleanup.
+All three regressions passed 50 repetitions each (200 top-level scenarios).
+The full required-Go workspace suite, Clippy and both reviews pass.

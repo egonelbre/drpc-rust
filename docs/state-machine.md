@@ -122,3 +122,11 @@ The client case checks queued/new open rejection, continued active I/O, dropping
 the shutdown wait, and concurrent repeated shutdown. The server case checks the
 handler's cancellation signal before responding. Both join the server and verify
 transport drop. Separate wedged-handler/write tests cover expiry and abort.
+
+Deadline regressions distinguish rejection before Invoke, expiry in the open
+queue, and expiry while waiting for queue capacity. None may consume a stream ID
+or cancel the active call. Receive-time expiry reports Deadline with either
+policy: hard cancellation drops the transport, while a flushed soft Cancel
+permits reuse. Later cancellation cannot replace that terminal reason. A separate
+trace completes a request/response one millisecond before its deadline, starts
+the next call, and passes the old deadline while verifying continued I/O.

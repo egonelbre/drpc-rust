@@ -2547,3 +2547,192 @@ async fn shutdown_drains_active_calls_before_grace() {
         .expect("graceful shutdown stalled");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_opens_do_not_consume_stream_ids_or_disturb_active_calls() {
+    use std::future::Future;
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            io,
+            ConnectionOptions {
+                open_capacity: 1,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        assert!(matches!(
+            client
+                .open(
+                    "/expired",
+                    CallOptions {
+                        deadline: Some(tokio::time::Instant::now()),
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(Error::Deadline)
+        ));
+        let mut active = client
+            .open("/active", CallOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(peer.recv().await.id.stream, 1);
+        let options = CallOptions {
+            deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+            ..Default::default()
+        };
+        let mut queued = Box::pin(client.open("/queued", options.clone()));
+        let mut reserving = Box::pin(client.open("/reserving", options));
+        std::future::poll_fn(|cx| {
+            assert!(queued.as_mut().poll(cx).is_pending());
+            assert!(reserving.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        tokio::time::advance(Duration::from_millis(10)).await;
+        assert!(matches!(queued.await, Err(Error::Deadline)));
+        assert!(matches!(reserving.await, Err(Error::Deadline)));
+        assert!(!client.is_closed());
+        peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+        assert!(active.recv().await.unwrap().is_none());
+        active.close_send().await.unwrap();
+        active.finish().await.unwrap();
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        let (result, ()) = tokio::join!(
+            client.unary("/echo", CallOptions::default(), Bytes::from_static(b"next")),
+            peer.echo(2),
+        );
+        assert_eq!(result.unwrap(), "next");
+        #[cfg(feature = "pool")]
+        {
+            client.wait_idle().await.unwrap();
+            assert!(client.is_idle());
+        }
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("expired open leaked capacity or disturbed active call");
+}
+
+#[tokio::test(start_paused = true)]
+async fn receive_deadline_obeys_soft_cancel_and_preserves_its_reason() {
+    use std::future::Future;
+    for soft_cancel in [false, true] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let gate = Gate::new();
+            let observer = Arc::new(CancelEvents::default());
+            let (io, peer) = tokio::io::duplex(128);
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                ConnectionOptions {
+                    soft_cancel,
+                    observer: Some(observer.clone()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut peer = Peer::new(peer);
+            let mut stream = client
+                .open(
+                    "/deadline",
+                    CallOptions {
+                        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            let mut receiving = Box::pin(stream.recv());
+            std::future::poll_fn(|cx| {
+                assert!(receiving.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            tokio::time::advance(Duration::from_millis(10)).await;
+            assert!(matches!(receiving.await, Err(Error::Deadline)));
+            assert!(matches!(stream.finish().await, Err(Error::Deadline)));
+            stream.cancel();
+            assert!(matches!(stream.finish().await, Err(Error::Deadline)));
+            if soft_cancel {
+                let cancel = peer.recv().await;
+                assert_eq!(cancel.kind, Kind::Cancel);
+                assert!(cancel.control);
+                assert_eq!(*observer.0.lock().unwrap(), [observe::CancelOutcome::Clean]);
+                let (result, ()) = tokio::join!(
+                    client.unary(
+                        "/echo",
+                        CallOptions::default(),
+                        Bytes::from_static(b"reused")
+                    ),
+                    peer.echo(2),
+                );
+                assert_eq!(result.unwrap(), "reused");
+                client.shutdown().await.unwrap();
+            } else {
+                assert!(client.is_closed());
+                assert!(gate.dropped.load(Ordering::SeqCst));
+                assert!(observer.0.lock().unwrap().is_empty());
+                assert_eq!(peer.io.read(&mut [0]).await.unwrap(), 0);
+                assert!(matches!(client.shutdown().await, Err(Error::Deadline)));
+            }
+        })
+        .await
+        .expect("receive deadline cleanup or reuse stalled");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn completed_call_deadline_cannot_cancel_the_next_call() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+        let mut peer = Peer::new(peer);
+        let mut first = client
+            .open(
+                "/first",
+                CallOptions {
+                    deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        peer.recv().await;
+        tokio::time::advance(Duration::from_millis(9)).await;
+        first.send(Bytes::from_static(b"request")).await.unwrap();
+        assert_eq!(peer.recv().await.data, "request");
+        peer.send(1, 1, Kind::Message, Bytes::from_static(b"on time"))
+            .await;
+        assert_eq!(first.recv().await.unwrap().unwrap(), "on time");
+        peer.send(1, 2, Kind::CloseSend, Bytes::new()).await;
+        assert!(first.recv().await.unwrap().is_none());
+        first.close_send().await.unwrap();
+        first.finish().await.unwrap();
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        let mut next = client.open("/next", CallOptions::default()).await.unwrap();
+        assert_eq!(peer.recv().await.id.stream, 2);
+        tokio::time::advance(Duration::from_millis(20)).await;
+        first.finish().await.unwrap();
+        next.send(Bytes::from_static(b"still active"))
+            .await
+            .unwrap();
+        assert_eq!(peer.recv().await.data, "still active");
+        peer.send(2, 1, Kind::Message, Bytes::from_static(b"response"))
+            .await;
+        assert_eq!(next.recv().await.unwrap().unwrap(), "response");
+        peer.send(2, 2, Kind::CloseSend, Bytes::new()).await;
+        assert!(next.recv().await.unwrap().is_none());
+        next.close_send().await.unwrap();
+        next.finish().await.unwrap();
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("completed call deadline affected a later stream");
+}
