@@ -175,3 +175,9 @@ through both generators under denied warnings. Generated/runtime/HTTP snapshot
 checks, the full required-Go suite and Clippy pass. Review confirmed no public-name,
 wire-path or signature-meaning change; snapshot differences are path qualification
 and formatting only.
+
+The keyword audit additionally found `Self_Client` rejected by the compile
+matrix's denied naming warnings. A narrow declaration-only allowance preserves
+its existing public spelling instead of renaming the client. The `Self` service
+now compiles across all shapes and both generators; a typed call through its
+escaped public names returns the expected default status and joins its server.

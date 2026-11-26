@@ -204,3 +204,27 @@ fn generated_api_matches_formatted_snapshots() {
         assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
     }
 }
+
+#[tokio::test]
+async fn keyword_service_preserves_its_escaped_public_names() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+    use drpc_conformance::generated::collisions::{Payload, self_drpc};
+    struct Service;
+    impl self_drpc::Self_ for Service {}
+    let mut mux = drpc::Mux::new();
+    self_drpc::register(&mut mux, std::sync::Arc::new(Service)).unwrap();
+    let (io, peer) = tokio::io::duplex(64);
+    let server = tokio::spawn(drpc::serve_connection(
+        peer,
+        std::sync::Arc::new(mux),
+        drpc::ServerOptions::default(),
+    ));
+    let conn = drpc::Client::attach(io, drpc::ConnectionOptions::default()).unwrap();
+    let client = self_drpc::Self_Client::new(conn.clone());
+    assert!(
+        matches!(client.unary(&Payload::default()).await, Err(drpc::Error::Remote(status)) if status.code == 12)
+    );
+    conn.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+    }).await.expect("keyword service call or shutdown hung");
+}

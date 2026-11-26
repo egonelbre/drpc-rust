@@ -48,6 +48,9 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
     let module = ident(&module_name)?;
     let trait_name = ident(&service.name)?;
     let client = format_ident!("{}Client", trait_name);
+    // Preserve the existing escaped Self_Client public name. Only this
+    // declaration needs an exception to Rust's type-naming convention.
+    let client_style = (client == "Self_Client").then(|| quote!(#[allow(non_camel_case_types)]));
     let full_service = if service.package.is_empty() {
         service.proto_name.clone()
     } else {
@@ -314,6 +317,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
             fn status(error: ::drpc::Error)->::drpc::Status{match error{::drpc::Error::Remote(status)=>status,other=>::drpc::Status::new(0,other.to_string())}}
             #[doc = "Cloneable typed client over a DRPC connection adapter."]
             #[derive(Clone)]
+            #client_style
             pub struct #client<C: ::drpc::RpcConnection = ::drpc::Client> {conn: C,options: ::drpc::CallOptions}
             impl<C: ::drpc::RpcConnection> #client<C> {
                 #[doc = "Wrap an existing DRPC connection."]

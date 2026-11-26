@@ -155,3 +155,9 @@ module containing generated helpers, so standard-library types and trait paths
 must be fully qualified. The compile matrix runs under denied warnings; existing
 snapshots separately check that the qualification fix preserves public names and
 wire paths.
+
+The matrix also includes service `Self`. Prost escapes its trait as `Self_`, and
+the established client spelling is `Self_Client`. A declaration-local naming-lint
+allowance preserves that public API while compiling under denied warnings. A
+runtime regression names both types explicitly and checks the default code-12
+response and orderly shutdown.
