@@ -23,6 +23,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M1: varints, frame kinds, IDs, splitting and bounded assembly | `wire.rs`; 512 Go vectors, overflow/ID/partial-packet regressions; frame/packet fuzz targets | Covered locally |
 | M1: metadata and status byte fidelity | Core codecs and Error::code; Go wire vectors; arbitrary byte messages, malformed payloads and limits | Covered locally |
 | M2/M3: first terminal result and separate finish barrier | Transition tables, Go state/terminal/flush traces; pending-flush and 28-case teardown matrix | Covered locally |
+| M2/M3: live status errors and unknown methods | Both TCP directions preserve codes 0/1/12/77/2^63/u64::MAX and Unicode text, then reuse after each error; unknown method returns 12 and permits reuse | Covered locally; malformed status bodies remain codec/raw-peer cases |
 | M2/M3: independent semantic oracle | Bidirectional live Go RPC tests, generated four-shape tests and checked-in state fixtures | Covered locally; no maintainer sign-off recorded |
 | M2/M3: slow-consumer backpressure | Read-byte counter stays fixed while outbound send completes; Close/Cancel/Error wait until both messages drain; connection reuse | Covered locally |
 | M2/M3: fairness under ready I/O | 32 acknowledged sends with concurrent read progress, then deadline/cancel/shutdown | Covered locally |

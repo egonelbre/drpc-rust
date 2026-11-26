@@ -13,6 +13,8 @@ import (
 	"storj.io/drpc/drpcerr"
 	"storj.io/drpc/drpcmanager"
 	"storj.io/drpc/drpcserver"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -28,6 +30,13 @@ func (rawEncoding) Unmarshal(data []byte, m drpc.Message) error {
 type echoHandler struct{}
 
 func (echoHandler) HandleRPC(stream drpc.Stream, path string) error {
+	if strings.HasPrefix(path, "/status/") {
+		code, err := strconv.ParseUint(strings.TrimPrefix(path, "/status/"), 10, 64)
+		if err != nil {
+			return err
+		}
+		return drpcerr.WithCode(errors.New("remote π — 你好 🌍"), code)
+	}
 	switch path {
 	case "/wait":
 		<-stream.Context().Done()
@@ -166,6 +175,22 @@ func clientRPC(address string) {
 	}
 	if !bytes.Equal(out, in) {
 		panic("post-cancellation echo mismatch")
+	}
+	for _, code := range []uint64{0, 1, 12, 77, 1 << 63, ^uint64(0)} {
+		err := conn.Invoke(ctx, "/status/"+strconv.FormatUint(code, 10), rawEncoding{}, &in, &out)
+		if err == nil || drpcerr.Code(err) != code || err.Error() != "remote π — 你好 🌍" {
+			panic("status code or Unicode message mismatch")
+		}
+		if err = conn.Invoke(ctx, "/echo", rawEncoding{}, &in, &out); err != nil || !bytes.Equal(out, in) {
+			panic("reuse after status failed")
+		}
+	}
+	err = conn.Invoke(ctx, "/missing-method", rawEncoding{}, &in, &out)
+	if err == nil || drpcerr.Code(err) != 12 {
+		panic("unknown method did not return code 12")
+	}
+	if err = conn.Invoke(ctx, "/echo", rawEncoding{}, &in, &out); err != nil || !bytes.Equal(out, in) {
+		panic("reuse after unknown method failed")
 	}
 	typedClient(ctx, conn)
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true})

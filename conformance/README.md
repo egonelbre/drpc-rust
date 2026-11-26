@@ -177,3 +177,8 @@ handler context to cancel and the handler to drop before writing
 `{"proceed":true}` to stdin. Only then may Go close the old stream or issue the
 next Invoke. This prevents a newer stream ID from masking a missed Cancel packet.
 The final `{"ok":true}` follows successful reuse and the generated RPC matrix.
+
+Live TCP tests check remote errors in both directions with codes 0, 1, 12, 77,
+2^63 and u64::MAX, preserving a Unicode message exactly. Code zero must still
+produce an error. Each error is followed by a successful unary call on the same
+connection; an unknown method similarly returns code 12 and permits reuse.

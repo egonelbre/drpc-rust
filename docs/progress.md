@@ -650,3 +650,12 @@ allocations over 100 owned-path calls, and passes after it. Owned paths now add
 only their byte-buffer allocation relative to static paths. Framing and warmed
 static-path unary counts remain unchanged. Required-Go workspace tests,
 client-only tests, Clippy and both reviews pass.
+
+
+The live TCP error matrix now checks both Go/Rust directions for codes 0, 1, 12,
+77, 2^63 and u64::MAX with exact Unicode message preservation. Code zero remains
+an error rather than success. Every error is followed by a checked unary response
+on the same connection, as is an unknown-method code-12 response. All 30 repeated
+bidirectional runs, required-Go workspace tests, Clippy and both reviews pass.
+This extends live manager/driver evidence beyond the existing codec fixtures;
+malformed error bodies remain tested with codec and raw-peer fixtures.
