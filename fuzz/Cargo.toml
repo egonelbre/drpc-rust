@@ -1,0 +1,36 @@
+[package]
+name = "drpc-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+drpc = { path = "../crates/drpc", features = ["conformance"] }
+
+[workspace]
+members = ["."]
+
+[[bin]]
+name = "frame"
+path = "fuzz_targets/frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "packet"
+path = "fuzz_targets/packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "metadata_status"
+path = "fuzz_targets/metadata_status.rs"
+test = false
+doc = false
+bench = false

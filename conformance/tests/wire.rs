@@ -96,7 +96,11 @@ impl Oracle {
             .parent()
             .unwrap()
             .to_owned();
-        let binary = root.join("target/conformance/go-oracle");
+        let binary = root.join(if cfg!(windows) {
+            "target/conformance/go-oracle.exe"
+        } else {
+            "target/conformance/go-oracle"
+        });
         if !binary.exists() {
             assert_ne!(
                 std::env::var("DRPC_INTEROP").as_deref(),

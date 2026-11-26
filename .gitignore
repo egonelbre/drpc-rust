@@ -4,3 +4,6 @@
 # Added by cargo
 
 /target
+/fuzz/target
+/fuzz/corpus
+/fuzz/artifacts

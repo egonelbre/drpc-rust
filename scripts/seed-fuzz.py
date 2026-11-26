@@ -1,0 +1,17 @@
+#!/usr/bin/env python3
+"""Seed libFuzzer from Go vectors and the four original wire regressions."""
+import json
+from pathlib import Path
+root = Path(__file__).resolve().parent.parent
+for target in ('frame', 'packet', 'metadata_status'):
+    (root / 'fuzz' / 'corpus' / target).mkdir(parents=True, exist_ok=True)
+for i, line in enumerate((root / 'conformance/vectors/wire.jsonl').read_text().splitlines()):
+    data = bytes.fromhex(json.loads(line)['wire'])
+    for target in ('frame', 'packet'):
+        (root / 'fuzz/corpus' / target / f'go-{i:03}').write_bytes(data)
+for i, data in enumerate([b'\x89\x01\x01\x00', b'\x05\x01\x01\x00' * 2,
+                          b'\x04\x01\x01\x00\x07\x01\x01\x00',
+                          b'\x05\x01\x01\xff\xff\xff\xff\xff\xff\xff\xff\xff\x02']):
+    (root / 'fuzz/corpus/packet' / f'regression-{i}').write_bytes(data)
+for i, data in enumerate([b'\x0a\x06\x0a\x01a\x12\x01b', bytes(8) + b'error', b'\xff', bytes(7)]):
+    (root / 'fuzz/corpus/metadata_status' / f'seed-{i}').write_bytes(data)

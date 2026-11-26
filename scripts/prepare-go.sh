@@ -11,5 +11,7 @@ trap 'rm -rf "$stage"' EXIT HUP INT TERM
 tar -x -f target/conformance/go-reference.tar -C "$stage"
 rm -rf target/go-reference
 mv "$stage" target/go-reference
-(cd conformance/go && go build -mod=mod -o ../../target/conformance/go-oracle .)
+suffix=
+if [ "$(go env GOOS)" = windows ]; then suffix=.exe; fi
+(cd conformance/go && go build -mod=mod -o "../../target/conformance/go-oracle$suffix" .)
 printf '%s\n' "$pin" > target/conformance/go-pin
