@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 publish = false
 
+# Referenced by generated source included from OUT_DIR.
+[package.metadata.cargo-machete]
+ignored = ["bytes", "prost"]
+
 [dependencies]
 drpc = { path = "../../crates/drpc", version = "0.1.0" }
 prost = "0.14.6"

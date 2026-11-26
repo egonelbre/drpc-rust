@@ -44,6 +44,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo install cargo-deny --version 0.22.1 --locked
       - run: cargo deny check
+      - run: cargo install cargo-machete --version 0.10.1 --locked
+      - run: cargo machete
   fuzz:
     runs-on: ubuntu-latest
     env:
