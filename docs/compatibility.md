@@ -69,3 +69,9 @@ decoding and last-value-wins behavior. The bounded Rust parser returns an error
 on malformed escapes, including percent-only fields that panic in pinned Go.
 Go's HTTP wrapper silently discards metadata parsing errors; the Rust primitive
 returns them so a future adapter can choose that policy explicitly.
+
+HTTP request readers reject oversized Twirp bodies rather than reproduce Go's
+`LimitReader` truncation. grpc-web retains Go's inclusive 4 MiB input cap and
+ignored request flags. Text requests additionally bound encoded input bytes,
+including CR/LF, to prevent unlimited whitespace processing. The API reads one
+unary/server-stream request; it does not promise grpc-web client streaming.

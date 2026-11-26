@@ -91,3 +91,9 @@ pinned Go handler. Fixture code names and messages use hex to preserve invalid
 UTF-8. Expected Twirp bodies include the installed Go JSON encoder's formatting;
 changing the oracle Go toolchain can expose JSON formatting drift independently
 of the pinned DRPC source.
+
+`http-request` records 260 calls to Go HTTP stream `MsgRecv`, with passthrough
+message encoding to isolate body decoding. Five read chunk sizes cover binary
+flags and bounds, truncated headers/payloads, base64 padding, whitespace and
+trailing text. Rust tests separately cover the intentional Twirp oversize
+rejection and encoded-text work limit.

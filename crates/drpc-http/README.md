@@ -58,3 +58,23 @@ grpc-web trailer values preserve binary bytes while replacing CR/LF and trimming
 ASCII spaces/tabs at the ends. Those trailer values are body data, not HTTP header
 values. The Go oracle covers 117 responses, including every standard Twirp name,
 opaque numeric codes, malformed UTF-8 and binary named codes.
+
+`RequestReader<R>` owns a Tokio `AsyncRead` transport and decodes a single HTTP
+request. It preserves partial reads across cancellation and returns `None` after
+successful delivery. Errors are terminal; retries return the same error kind.
+Twirp requires body EOF. grpc-web reads its first frame, ignores flags and does
+not process subsequent frames; this is the unary/server-stream request contract,
+not a client-streaming API. Message encoding remains the service's responsibility.
+
+Message input is capped at 4 MiB or a smaller configured limit. Unlike Go's Twirp
+reader, oversized bodies are rejected instead of silently truncated. Text input
+has a separate default 8 MiB cap including CR/LF, preventing unlimited whitespace
+from consuming work. Base64 accepts Go's nonzero unused padding bits. Fixed scratch
+buffers stay inline; empty frames allocate nothing and nonempty framed requests
+allocate one payload buffer. Twirp buffer growth depends on chunk sizes. Reading
+ahead can consume trailing text bytes; `into_inner` does not replay them.
+
+The caller owns deadlines and cancellation. No task is spawned, and bounded poll
+work yields even for an always-ready whitespace source. Tests check every split
+of a sample header/payload/text request, terminal errors and size bounds; 260 Go
+fixtures compare valid and malformed requests across five transport chunk sizes.

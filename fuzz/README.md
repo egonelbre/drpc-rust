@@ -87,3 +87,11 @@ caps account for sixfold JSON escape expansion. An 8 KiB all-NUL regression
 checks that a 64 KiB cap correctly rejects the larger encoded name/message.
 After extending status names to raw bytes and correcting that harness cap, a
 local ASan campaign completed 319,992 inputs in 31 seconds without failure.
+
+`http_request` runs the Tokio request reader over short reads that alternate
+Ready and Pending. It drops the initial pending read future before resuming,
+checks sticky errors, compares binary input against the frame parser, and
+round-trips encoded text frames. Arbitrary Twirp and malformed base64 inputs
+use explicit payload/text bounds. The first local ASan campaign completed
+272,565 inputs in 31 seconds without failure (4 KiB maximum input, 10-second
+per-input timeout, 32 MiB quarantine and 512 MiB process cap).

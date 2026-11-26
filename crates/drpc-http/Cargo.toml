@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bytes.workspace = true
+tokio.workspace = true
 drpc = { path = "../drpc", version = "0.1.0", default-features = false }
 
 [dev-dependencies]

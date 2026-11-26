@@ -83,10 +83,14 @@ Completed slices:
   writes and plain-field reads allocate nothing. HTTP dispatch remains pending.
 - HTTP protocol selection and grpc-web frame output match 50 pinned-Go handler
   cases. Inline headers, borrowed binary parsing and stack-buffer text encoding
-  pass allocation checks; service dispatch and request body handling remain.
+  pass allocation checks; service dispatch remains.
 - Bounded HTTP error encoding matches 117 pinned-Go responses, including binary
   named codes, malformed UTF-8, Twirp HTTP statuses and grpc-web trailers.
   Reused status writes and limit rejection allocate nothing.
+- Tokio HTTP request decoding preserves partial reads across cancellation and
+  matches 260 Go cases across five read chunk sizes. Binary/text empty frames
+  allocate nothing; nonempty frames allocate one payload buffer. Twirp oversize
+  rejection and text-input bounds deliberately harden Go behavior.
 
 Still to complete or broaden:
 

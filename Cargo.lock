@@ -401,6 +401,7 @@ dependencies = [
  "bytes",
  "drpc",
  "stats_alloc",
+ "tokio",
 ]
 
 [[package]]

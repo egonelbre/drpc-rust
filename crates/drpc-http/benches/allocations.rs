@@ -8,6 +8,7 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 fn main() {
     framing();
     statuses();
+    requests();
     let mut output = Vec::with_capacity(128);
     let region = Region::new(GLOBAL);
     for _ in 0..10_000 {
@@ -72,4 +73,36 @@ fn statuses() {
     assert_eq!(stats.allocations, 0);
     assert_eq!(stats.reallocations, 0);
     println!("HTTP status: 10,000 reused errors/trailers and limit rejections allocate nothing");
+}
+
+fn requests() {
+    use drpc_http::{
+        protocol::{Encoding, Protocol},
+        request::{Limits, RequestReader},
+    };
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        for _ in 0..1000 {
+            let mut reader = RequestReader::new(b"AAAAAAA=".as_slice(), Protocol::GrpcWeb { encoding: Encoding::Protobuf, text: true }, Limits::default());
+            assert!(reader.read().await.unwrap().unwrap().is_empty());
+        }
+        let region = Region::new(GLOBAL);
+        for _ in 0..10_000 {
+            for (text, input) in [(false, b"\0\0\0\0\0".as_slice()), (true, b"AAAAAAA=".as_slice())] {
+                let mut reader = RequestReader::new(input, Protocol::GrpcWeb { encoding: Encoding::Protobuf, text }, Limits::default());
+                assert!(reader.read().await.unwrap().unwrap().is_empty());
+            }
+        }
+        assert_eq!(region.change().allocations, 0);
+        let region = Region::new(GLOBAL);
+        for _ in 0..10_000 {
+            for (text, input) in [(false, b"\0\0\0\0\x01x".as_slice()), (true, b"AAAAAAF4".as_slice())] {
+                let mut reader = RequestReader::new(input, Protocol::GrpcWeb { encoding: Encoding::Protobuf, text }, Limits::default());
+                assert_eq!(reader.read().await.unwrap().unwrap(), b"x".as_slice());
+            }
+        }
+        let stats = region.change();
+        assert_eq!(stats.allocations, 20_000);
+        assert_eq!(stats.reallocations, 0);
+        println!("HTTP requests: empty frames allocate nothing; nonempty binary/text frames allocate one payload buffer");
+    });
 }

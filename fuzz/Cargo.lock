@@ -68,6 +68,7 @@ dependencies = [
  "base64",
  "bytes",
  "drpc",
+ "tokio",
 ]
 
 [[package]]
