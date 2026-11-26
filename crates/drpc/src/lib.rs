@@ -73,6 +73,8 @@ mod rpc;
 pub use rpc::{RpcConnection, RpcRecv, RpcSend, RpcStream};
 
 #[cfg(all(test, not(drpc_loom)))]
+mod fault_tests;
+#[cfg(all(test, not(drpc_loom)))]
 mod lifecycle_tests;
 #[cfg(all(test, not(drpc_loom)))]
 mod runtime_tests;

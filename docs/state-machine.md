@@ -186,3 +186,16 @@ progress after Invoke completes and requires additional reads during sending,
 so opening traffic cannot satisfy the fairness assertion. Each case checks its
 exact finish reason, joins the sender and verifies transport destruction. This
 checks progress under contention, not a quantitative fairness or latency bound.
+
+
+Byte-offset fault tests inject read EOF/reset and write zero/reset after each
+prefix of an eight-byte Message, both in one frame and split into three frames.
+All successful transfers are at most two bytes. The 136 cases include an empty
+prefix, every header/payload position, unfinished-packet frame boundaries and
+the complete packet. Partial messages must never be delivered; the complete
+packet must succeed before the next I/O fails. Read EOF at an unfinished packet
+is a truncation error, while EOF at a packet boundary closes the connection.
+The write cases compare the actual peer-visible prefix with independently
+encoded wire bytes. Each case also checks the exact retained error, transport
+destruction and rejection of reuse. This small-message matrix complements the
+extreme-ID codec fixtures; it does not enumerate every varint width or payload.

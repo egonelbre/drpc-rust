@@ -395,3 +395,14 @@ request inputs in 181 seconds per target without a finding. Both used ASan, a
 The fuzz README records exact settings and limits; these accumulated-corpus runs
 do not establish semantic conformance or satisfy the unexecuted 20-minute remote
 CI campaigns.
+
+
+The selected-byte-offset fault gap now has 136 deterministic public-client
+cases covering read EOF/reset and write zero/reset over single/split frames,
+including complete-packet controls. The adapter limits successful transfers to
+two bytes; assertions check exact output prefixes, no partial message delivery,
+precise retained failures, transport drop and failed reuse. Temporarily treating
+truncated EOF as clean closure made the test fail at offset one; production
+source was restored. All 50 repeated runs passed (6,800 cases), together with
+the required-Go workspace suite, client-only tests and Clippy. Both reviews
+found no actionable issues. No production allocation or transport behavior changed.

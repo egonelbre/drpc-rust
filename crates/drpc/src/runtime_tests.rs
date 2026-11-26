@@ -130,6 +130,9 @@ pub(super) struct Peer {
     reader: Reader,
 }
 impl Peer {
+    pub(super) fn into_io(self) -> DuplexStream {
+        self.io
+    }
     pub(super) fn new(io: DuplexStream) -> Self {
         Self {
             io,
