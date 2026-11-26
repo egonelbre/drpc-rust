@@ -4,6 +4,56 @@ use drpc_conformance::generated::matrix::{Payload, echo_drpc::*};
 use std::sync::Arc;
 
 use drpc_conformance::fixture::EchoService;
+
+#[tokio::test]
+async fn generated_client_reuses_connection_through_pool_leases() {
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let pool = drpc_pool::Pool::new(drpc_pool::Options::default()).unwrap();
+        let mut mux = Mux::new();
+        register(&mut mux, Arc::new(EchoService)).unwrap();
+        let (io, peer) = tokio::io::duplex(128);
+        let server = tokio::spawn(serve_connection(
+            peer,
+            Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        let lease = pool
+            .acquire("echo", |_| async {
+                Client::attach(io, ConnectionOptions::default())
+            })
+            .await
+            .unwrap();
+        let input = Payload {
+            body: b"leased".to_vec(),
+        };
+        {
+            let client = EchoClient::new(lease.client().clone());
+            assert_eq!(client.unary(&input).await.unwrap(), input);
+        }
+        lease.release().await.unwrap();
+        let lease = pool
+            .acquire("echo", |_| async {
+                panic!("generated unary did not return its connection")
+            })
+            .await
+            .unwrap();
+        {
+            let client = EchoClient::new(lease.client().clone());
+            let mut stream = client.server_stream(&input).await.unwrap();
+            for _ in 0..3 {
+                assert_eq!(stream.recv().await.unwrap().unwrap(), input);
+            }
+            assert!(stream.recv().await.unwrap().is_none());
+            stream.finish().await.unwrap();
+        }
+        lease.release().await.unwrap();
+        assert!(pool.take(&"echo").is_some());
+        let _ = server.await.unwrap();
+    })
+    .await
+    .expect("generated lease lifecycle stalled");
+}
+
 #[tokio::test]
 async fn generated_four_shapes_and_unimplemented_default() {
     let mut mux = Mux::new();

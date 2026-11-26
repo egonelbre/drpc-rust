@@ -49,6 +49,10 @@ Completed slices:
 - 1,600 pinned-Go cache operations across 16 limit combinations match actual
   Rust connection selection and closure after each step. A regression trace
   caught and fixed unrelated-key cleanup changing later FIFO eviction.
+- Lazy cache acquisition and owned leases defer active-call return through
+  cancellation cleanup. Generated unary/streaming clients reuse leases, and
+  warmed acquire/drop cycles allocate nothing. Dropped dial/release futures and
+  active lease drop outside Tokio have regression coverage.
 
 Still to complete or broaden:
 
@@ -62,8 +66,8 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Pool lazy dialing, automatic return and generated-client usage
-  remain after the explicit take/put slice.
+  all-parts scope. Logical pooled clients with automatic per-stream return remain;
+  the current lease API makes checkout scope explicit.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.

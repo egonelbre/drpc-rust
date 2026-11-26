@@ -29,5 +29,20 @@ The conformance crate replays 1,600 cache operations from the pinned Go pool,
 checking selected connection IDs and closure after each operation. Expiration
 and final-owner cleanup have separate paused-runtime tests.
 
-This first slice exposes explicit take/put. Lazy dialing handles, automatic
-stream return and generated-client integration are still in progress.
+`acquire(key, dial)` returns an owned lease, dialing only on a cache miss. Use
+`lease.client().clone()` to construct a generated client, and drop that generated
+client before releasing the lease. Dropping an idle lease returns synchronously;
+dropping a busy lease starts a task that waits for its calls to finish before
+returning the connection. It does not cancel those calls. `lease.release().await`
+waits for cleanup and places the connection in the cache before returning, so
+the next acquisition can reuse it deterministically. Dropping that wait still
+defers return. Failed or dropped dial futures do not populate the cache.
+
+Warmed acquire/drop cycles also allocate nothing with nonallocating keys. A
+deferred return allocates a Tokio task; it holds the pool alive until the active
+calls finish or the runtime shuts down. Calls that never finish can retain that
+task, just as they retain their connection. Do not use escaped client clones
+after the lease is released.
+
+Logical pooled clients that return connections automatically when individual
+streams finish are still in progress; leases currently define the checkout scope.

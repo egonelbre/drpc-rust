@@ -31,6 +31,15 @@ fn main() {
                 assert_eq!(stats.allocations, 0);
                 assert_eq!(stats.reallocations, 0);
                 println!("pool: 10,000 warmed take/put cycles, expiration={expiration:?}, zero allocations/reallocations");
+                let region = Region::new(GLOBAL);
+                for _ in 0..10_000 {
+                    let lease = pool.acquire(1, |_| async { panic!("warm cache missed") }).await.unwrap();
+                    drop(lease);
+                }
+                let stats = region.change();
+                assert_eq!(stats.allocations, 0);
+                assert_eq!(stats.reallocations, 0);
+                println!("pool: 10,000 warmed acquire/drop cycles, expiration={expiration:?}, zero allocations/reallocations");
                 pool.close();
             }
         });
