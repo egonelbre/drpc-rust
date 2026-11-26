@@ -1,0 +1,18 @@
+[package]
+name = "drpc-build"
+description = "Prost service bindings for DRPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+prost-build = "0.14.6"
+proc-macro2 = "1"
+quote = "1"
+syn = { version = "3", features = ["full"] }
+prettyplease = "0.3"
+heck = "0.5"
+
+[lints]
+workspace = true

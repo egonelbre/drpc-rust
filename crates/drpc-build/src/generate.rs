@@ -1,0 +1,362 @@
+use heck::{ToShoutySnakeCase, ToSnakeCase, ToUpperCamelCase};
+use proc_macro2::TokenStream;
+use quote::{format_ident, quote};
+use std::collections::HashSet;
+
+fn ident(name: &str) -> syn::Result<syn::Ident> {
+    if name.starts_with(|c: char| c.is_ascii_digit()) {
+        return syn::parse_str(&format!("Rpc{name}"));
+    }
+    if matches!(name, "self" | "Self" | "super" | "crate") {
+        return syn::parse_str(&format!("{name}_"));
+    }
+    syn::parse_str(name).or_else(|_| syn::parse_str(&format!("r#{name}")))
+}
+fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
+    if name.starts_with("::")
+        || name.starts_with("crate::")
+        || matches!(
+            name,
+            "()" | "bool" | "i32" | "i64" | "u32" | "u64" | "f32" | "f64"
+        )
+    {
+        syn::parse_str(name)
+    } else {
+        syn::parse_str(&format!("super::{name}"))
+    }
+}
+
+/// Pure descriptor-to-source generation, independent of protoc or the filesystem.
+/// Services occupy separate modules; method names colliding with client helpers
+/// receive deterministic suffixes. RPC wire paths always retain their proto names.
+pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
+    let mut module_name = format!("{}_drpc", service.name.to_snake_case());
+    if module_name.starts_with(|c: char| c.is_ascii_digit()) {
+        module_name.insert_str(0, "rpc_");
+    }
+    let module = ident(&module_name)?;
+    let trait_name = ident(&service.name)?;
+    let client = format_ident!("{}Client", trait_name);
+    let full_service = if service.package.is_empty() {
+        service.proto_name.clone()
+    } else {
+        format!("{}.{}", service.package, service.proto_name)
+    };
+    let mut names = HashSet::from(["new".to_string(), "with_options".to_string()]);
+    let mut prefixes = HashSet::new();
+    let mut type_names = HashSet::from([trait_name.to_string(), client.to_string()]);
+    let mut client_methods = Vec::new();
+    let mut trait_methods = Vec::new();
+    let mut registrations = Vec::new();
+    let mut wrappers = Vec::new();
+    let mut constants = Vec::new();
+    for method in &service.methods {
+        let mut candidate = method.name.trim_start_matches("r#").to_string();
+        let (name, prefix) = loop {
+            let name = ident(&candidate)?;
+            let mut prefix = name
+                .to_string()
+                .trim_start_matches("r#")
+                .to_upper_camel_case();
+            if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
+                prefix.insert_str(0, "Rpc");
+            }
+            let generated_types = [
+                "ClientRecv",
+                "ClientSend",
+                "ClientStream",
+                "ClientSendHalf",
+                "ServerRecv",
+                "ServerSend",
+                "ServerStream",
+            ]
+            .map(|suffix| format!("{prefix}{suffix}"));
+            if !names.contains(&name.to_string())
+                && !prefixes.contains(&prefix)
+                && generated_types
+                    .iter()
+                    .all(|name| !type_names.contains(name))
+            {
+                names.insert(name.to_string());
+                prefixes.insert(prefix.clone());
+                type_names.extend(generated_types);
+                break (name, prefix);
+            }
+            candidate.push_str("_rpc");
+        };
+        let input = resolve_message_type(&method.input_type)?;
+        let output = resolve_message_type(&method.output_type)?;
+        let path = format!("/{full_service}/{}", method.proto_name);
+        let constant = format_ident!("{}_RPC", prefix.to_shouty_snake_case());
+        constants.push(quote!(#[doc = "Canonical RPC wire path."] pub const #constant:&str=#path;));
+        let client_recv = format_ident!("{prefix}ClientRecv");
+        let client_send = format_ident!("{prefix}ClientSend");
+        let client_bidi = format_ident!("{prefix}ClientStream");
+        let client_half = format_ident!("{prefix}ClientSendHalf");
+        let server_recv = format_ident!("{prefix}ServerRecv");
+        let server_send = format_ident!("{prefix}ServerSend");
+        let server_bidi = format_ident!("{prefix}ServerStream");
+        let unimplemented =
+            quote!(async { Err(::drpc::Status::new(12, "method not implemented")) });
+        let decode_input = quote! {
+            let input=stream.recv().await.map_err(status)?.ok_or_else(||::drpc::Status::new(0,"missing request"))?;
+            let input: #input=decode(input).map_err(status)?;
+        };
+        let (client_method, trait_method, registration) = match (
+            method.client_streaming,
+            method.server_streaming,
+        ) {
+            (false, false) => (
+                quote! {
+                    #[doc = "Invoke one request/response RPC. Dropping cancels the owned call."]
+                    pub async fn #name(&self,input:&#input)->Result<#output,::drpc::Error>{
+                        decode(self.conn.unary(#constant,self.options.clone(),encode(input)).await?)
+                    }
+                },
+                quote! {
+                    #[doc = "Handle a unary RPC."]
+                    fn #name(&self,_ctx: ::drpc::Ctx,_input:#input)->impl ::core::future::Future<Output=Result<#output,::drpc::Status>>+Send {#unimplemented}
+                },
+                quote! {#decode_input let output=service.#name(ctx,input).await?;stream.send(encode(&output)).await.map_err(status)?;Ok(())},
+            ),
+            (false, true) => {
+                wrappers.push(recv_wrapper(&client_recv, &output, false));
+                wrappers.push(send_wrapper(&server_send, &output, true));
+                (
+                    quote! {
+                        #[doc = "Invoke a server stream. Dropping the result cancels the call."]
+                        pub async fn #name(&self,input:&#input)->Result<#client_recv,::drpc::Error>{
+                            let mut stream=self.conn.open(#constant,self.options.clone()).await?;
+                            stream.send(encode(input)).await?;stream.close_send().await?;
+                            let (_,inner)=stream.split();Ok(#client_recv{inner})
+                        }
+                    },
+                    quote! {
+                        #[doc = "Handle a request with streamed responses."]
+                        fn #name(&self,_ctx: ::drpc::Ctx,_input:#input,_output:#server_send)->impl ::core::future::Future<Output=Result<(),::drpc::Status>>+Send {#unimplemented}
+                    },
+                    quote! {#decode_input let (inner,_)=stream.split();service.#name(ctx,input,#server_send{inner}).await},
+                )
+            }
+            (true, false) => {
+                wrappers.push(recv_wrapper(&server_recv, &input, true));
+                wrappers.push(quote! {
+                    #[doc = "Typed client-streaming call."]
+                    pub struct #client_send {inner: ::drpc::RawStream}
+                    impl #client_send {
+                        #[doc = "Enqueue a request; accepted sends survive dropping this future."]
+                        pub async fn send(&mut self,input:&#input)->Result<(),::drpc::Error>{self.inner.send(encode(input)).await}
+                        #[doc = "Half-close and receive the single response. Dropping cancels the call."]
+                        pub async fn finish(mut self)->Result<#output,::drpc::Error>{
+                            self.inner.close_send().await?;
+                            let bytes=self.inner.recv().await?.ok_or(::drpc::Error::Protocol("missing response"))?;
+                            if self.inner.recv().await?.is_some(){return Err(::drpc::Error::Protocol("multiple responses"));}
+                            self.inner.finish().await?;decode(bytes)
+                        }
+                    }
+                });
+                (
+                    quote! {
+                        #[doc = "Open a client-streaming RPC. Dropping the result cancels it."]
+                        pub async fn #name(&self)->Result<#client_send,::drpc::Error>{Ok(#client_send{inner:self.conn.open(#constant,self.options.clone()).await?})}
+                    },
+                    quote! {
+                        #[doc = "Handle streamed requests and return one response."]
+                        fn #name(&self,_ctx: ::drpc::Ctx,_input:#server_recv)->impl ::core::future::Future<Output=Result<#output,::drpc::Status>>+Send {#unimplemented}
+                    },
+                    quote! {let (mut send,inner)=stream.split();let output=service.#name(ctx,#server_recv{inner}).await?;send.send(encode(&output)).await.map_err(status)?;Ok(())},
+                )
+            }
+            (true, true) => {
+                wrappers.push(send_wrapper(&client_half, &input, false));
+                wrappers.push(recv_wrapper(&client_recv, &output, false));
+                wrappers.push(send_wrapper(&server_send, &output, true));
+                wrappers.push(recv_wrapper(&server_recv, &input, true));
+                wrappers.push(bidi_wrapper(
+                    &client_bidi,
+                    &input,
+                    &output,
+                    &client_half,
+                    &client_recv,
+                    false,
+                ));
+                wrappers.push(bidi_wrapper(
+                    &server_bidi,
+                    &output,
+                    &input,
+                    &server_send,
+                    &server_recv,
+                    true,
+                ));
+                (
+                    quote! {
+                        #[doc = "Open a bidirectional call. Dropping the result cancels it."]
+                        pub async fn #name(&self)->Result<#client_bidi,::drpc::Error>{Ok(#client_bidi{inner:self.conn.open(#constant,self.options.clone()).await?})}
+                    },
+                    quote! {
+                        #[doc = "Handle a bidirectional stream."]
+                        fn #name(&self,_ctx: ::drpc::Ctx,_stream:#server_bidi)->impl ::core::future::Future<Output=Result<(),::drpc::Status>>+Send {#unimplemented}
+                    },
+                    quote! {service.#name(ctx,#server_bidi{inner:stream}).await},
+                )
+            }
+        };
+        client_methods.push(client_method);
+        trait_methods.push(trait_method);
+        registrations.push(quote! {{
+            let service=service.clone();
+            mux.register(#constant,move|ctx,#[allow(unused_mut)] mut stream|{
+                let service=service.clone();async move{#registration}
+            })?;
+        }});
+    }
+    let tokens = quote! {
+        #[doc = "Typed DRPC bindings for this service."]
+        pub mod #module {
+            #(#constants)*
+            #[allow(dead_code)]
+            fn encode<M: ::prost::Message>(message:&M)->::bytes::Bytes {message.encode_to_vec().into()}
+            #[allow(dead_code)]
+            fn decode<M: ::prost::Message+Default>(bytes: ::bytes::Bytes)->Result<M,::drpc::Error>{
+                M::decode(bytes).map_err(|error|::drpc::Error::Decode(error.to_string().into()))
+            }
+            #[allow(dead_code)]
+            fn status(error: ::drpc::Error)->::drpc::Status{match error{::drpc::Error::Remote(status)=>status,other=>::drpc::Status::new(0,other.to_string())}}
+            #[doc = "Cloneable typed client for one underlying connection."]
+            #[derive(Clone)]
+            pub struct #client {conn: ::drpc::Client,options: ::drpc::CallOptions}
+            impl #client {
+                #[doc = "Wrap an existing DRPC connection."]
+                pub fn new(conn: ::drpc::Client)->Self{Self{conn,options: ::drpc::CallOptions::default()}}
+                #[doc = "Set explicit metadata, cancellation and deadline for subsequent calls."]
+                pub fn with_options(mut self,options: ::drpc::CallOptions)->Self{self.options=options;self}
+                #(#client_methods)*
+            }
+            #[doc = "Implement service methods; omitted methods return code 12."]
+            pub trait #trait_name:Send+Sync {#(#trait_methods)*}
+            #[doc = "Register all service paths. Duplicate paths are errors."]
+            pub fn register<T:#trait_name+'static>(mux:&mut ::drpc::Mux,service: ::std::sync::Arc<T>)->Result<(),::drpc::Error>{
+                #(#registrations)* Ok(())
+            }
+            #(#wrappers)*
+        }
+    };
+    Ok(prettyplease::unparse(&syn::parse2(tokens)?))
+}
+
+fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenStream {
+    let error = if server {
+        quote!(::drpc::Status)
+    } else {
+        quote!(::drpc::Error)
+    };
+    let recv = if server {
+        quote!(self.inner.recv().await.map_err(status)?)
+    } else {
+        quote!(self.inner.recv().await?)
+    };
+    let decode = if server {
+        quote!(decode(bytes).map_err(status)?)
+    } else {
+        quote!(decode(bytes)?)
+    };
+    let finish = if server {
+        TokenStream::new()
+    } else {
+        quote! {
+            #[doc = "Wait for terminal status without consuming it; dropping does not cancel."]
+            pub async fn finish(&self)->Result<(),::drpc::Error>{self.inner.finish().await}
+        }
+    };
+    quote! {
+        #[doc = "Owned typed receiving half."]
+        pub struct #name {inner: ::drpc::RecvHalf}
+        impl #name {
+            #[doc = "Receive one message. Dropping before delivery consumes nothing."]
+            pub async fn recv(&mut self)->Result<Option<#message>,#error>{match #recv {Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
+            #finish
+        }
+    }
+}
+fn send_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenStream {
+    let error = if server {
+        quote!(::drpc::Status)
+    } else {
+        quote!(::drpc::Error)
+    };
+    let send = if server {
+        quote!(self.inner.send(encode(message)).await.map_err(status))
+    } else {
+        quote!(self.inner.send(encode(message)).await)
+    };
+    let close = if server {
+        quote!(self.inner.close_send().await.map_err(status))
+    } else {
+        quote!(self.inner.close_send().await)
+    };
+    quote! {
+        #[doc = "Owned typed sending half."]
+        pub struct #name {inner: ::drpc::SendHalf}
+        impl #name {
+            #[doc = "Enqueue a message; accepted sends survive dropping the future."]
+            pub async fn send(&mut self,message:&#message)->Result<(),#error>{#send}
+            #[doc = "Enqueue a half-close; accepted closes survive dropping the future."]
+            pub async fn close_send(&mut self)->Result<(),#error>{#close}
+        }
+    }
+}
+fn bidi_wrapper(
+    name: &syn::Ident,
+    input: &syn::Type,
+    output: &syn::Type,
+    send: &syn::Ident,
+    recv: &syn::Ident,
+    server: bool,
+) -> TokenStream {
+    let error = if server {
+        quote!(::drpc::Status)
+    } else {
+        quote!(::drpc::Error)
+    };
+    let send_call = if server {
+        quote!(self.inner.send(encode(message)).await.map_err(status))
+    } else {
+        quote!(self.inner.send(encode(message)).await)
+    };
+    let recv_call = if server {
+        quote!(self.inner.recv().await.map_err(status)?)
+    } else {
+        quote!(self.inner.recv().await?)
+    };
+    let decode = if server {
+        quote!(decode(bytes).map_err(status)?)
+    } else {
+        quote!(decode(bytes)?)
+    };
+    let close = if server {
+        quote!(self.inner.close_send().await.map_err(status))
+    } else {
+        quote!(self.inner.close_send().await)
+    };
+    let finish = if server {
+        quote!(self.inner.finish().await.map_err(status))
+    } else {
+        quote!(self.inner.finish().await)
+    };
+    quote! {
+        #[doc = "Owned typed bidirectional call."]
+        pub struct #name {inner: ::drpc::RawStream}
+        impl #name {
+            #[doc = "Enqueue a message; dropping after enqueue does not interrupt delivery."]
+            pub async fn send(&mut self,message:&#input)->Result<(),#error>{#send_call}
+            #[doc = "Receive without consuming an undelivered message if dropped."]
+            pub async fn recv(&mut self)->Result<Option<#output>,#error>{match #recv_call{Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
+            #[doc = "Half-close; after enqueue the driver completes it even if dropped."]
+            pub async fn close_send(&mut self)->Result<(),#error>{#close}
+            #[doc = "Wait for terminal status; dropping this wait consumes nothing."]
+            pub async fn finish(&self)->Result<(),#error>{#finish}
+            #[doc = "Transfer independently spawnable owned halves."]
+            pub fn split(self)->(#send,#recv){let (send,recv)=self.inner.split();(#send{inner:send},#recv{inner:recv})}
+        }
+    }
+}
