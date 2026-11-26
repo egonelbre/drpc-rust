@@ -101,3 +101,9 @@ valid header values, checks bounded response sizes, drains each response `Buf`,
 and verifies exact body size hints and termination. A local ASan campaign of
 this combined reader/dispatch target completed 123,683 inputs in 31 seconds
 without failure. Go response semantics remain checked by independent fixtures.
+
+HTTP request fuzzing now builds valid framed inputs for the streaming dispatcher,
+varies message counts and terminal errors, and drops bodies between frames. It
+checks response bounds, optional exact size hints, final termination and context
+cancellation on both completion and early drop. The local ASan campaign completed
+185,709 inputs in 31 seconds without failure.

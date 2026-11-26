@@ -1,4 +1,4 @@
-//! Direct byte-oriented unary HTTP dispatch, without a DRPC loopback transport.
+//! Direct byte-oriented HTTP dispatch, without a DRPC loopback transport.
 use crate::{
     body::{Body, Data, Reader},
     metadata,
@@ -14,8 +14,8 @@ use http::{
 };
 use std::{borrow::Cow, collections::HashMap, future::Future, io, pin::Pin};
 
-/// Handler-visible request context. Cancellation is signaled when dispatch ends
-/// or its future is dropped, including during handler panic unwinding.
+/// Handler-visible request context. Cancellation is signaled on handler completion
+/// or when dispatch/the streaming body is dropped, including panic unwinding.
 #[derive(Clone, Debug)]
 pub struct Context {
     /// HTTP metadata, with Go-compatible binary strings and duplicate handling.
@@ -91,14 +91,31 @@ impl Default for Options {
     }
 }
 type HandlerFuture = Pin<Box<dyn Future<Output = Result<Bytes, RpcError>> + Send>>;
-type Handler = dyn Fn(Context, Encoding, Bytes) -> HandlerFuture + Send + Sync;
+type UnaryHandler = dyn Fn(Context, Encoding, Bytes) -> HandlerFuture + Send + Sync;
+type StreamingHandler = dyn Fn(Context, Encoding, Bytes, crate::stream::Sender) -> crate::stream::HandlerFuture
+    + Send
+    + Sync;
+enum Handler {
+    Unary(Box<UnaryHandler>),
+    Streaming(Box<StreamingHandler>),
+}
+pub(crate) struct Cancel(pub(crate) Cancellation);
+impl Drop for Cancel {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+enum Dispatch {
+    Unary(Bytes),
+    Streaming(Body),
+}
 
-/// Register unary handlers before sharing the router. Handlers receive decoded
+/// Register handlers before sharing the router. Handlers receive decoded
 /// frame bytes and the selected message encoding; JSON/protobuf conversion stays
 /// at the service edge. No transport or per-call task is spawned by this mux.
 #[derive(Default)]
 pub struct Mux {
-    handlers: HashMap<Bytes, Box<Handler>>,
+    handlers: HashMap<Bytes, Handler>,
     options: Options,
 }
 
@@ -134,7 +151,35 @@ impl Mux {
         }
         self.handlers.insert(
             path,
-            Box::new(move |ctx, encoding, bytes| Box::pin(handler(ctx, encoding, bytes))),
+            Handler::Unary(Box::new(move |ctx, encoding, bytes| {
+                Box::pin(handler(ctx, encoding, bytes))
+            })),
+        );
+        Ok(())
+    }
+
+    /// Register a server-streaming handler. grpc-web responses own and poll the
+    /// handler future; one queued message bounds backpressure. Twirp runs the
+    /// same handler but permits only its first send, as Go does. Dropping either
+    /// the dispatch future or returned body cancels all work owned by the call.
+    pub fn register_stream<F, Fut>(
+        &mut self,
+        path: impl Into<Bytes>,
+        handler: F,
+    ) -> Result<(), drpc::Error>
+    where
+        F: Fn(Context, Encoding, Bytes, crate::stream::Sender) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<(), RpcError>> + Send + 'static,
+    {
+        let path = path.into();
+        if self.handlers.contains_key(&path) {
+            return Err(drpc::Error::Configuration("duplicate RPC path"));
+        }
+        self.handlers.insert(
+            path,
+            Handler::Streaming(Box::new(move |ctx, encoding, bytes, sender| {
+                Box::pin(handler(ctx, encoding, bytes, sender))
+            })),
         );
         Ok(())
     }
@@ -147,7 +192,9 @@ impl Mux {
     /// Dropping this future cancels its context. Panics propagate to the caller
     /// while cancelling context; the HTTP server decides how to isolate them.
     /// I/O errors returned here represent local response construction failure,
-    /// not a peer RPC error. Use a Tokio timeout around this future for deadlines.
+    /// not a peer RPC error. A timeout around this future bounds request decoding
+    /// and unary work. Streaming deadlines must also cover response body polling and drop the body
+    /// on expiry.
     pub async fn handle<B>(&self, request: Request<B>) -> io::Result<Response<Body>>
     where
         B: http_body::Body<Data = Bytes> + Unpin,
@@ -169,28 +216,43 @@ impl Mux {
                 .ok_or_else(|| RpcError::new(12, "unknown RPC"))?;
             let metadata = self.metadata(&parts.headers)?;
             let cancellation = Cancellation::new();
-            struct Cancel(Cancellation);
-            impl Drop for Cancel {
-                fn drop(&mut self) {
-                    self.0.cancel();
-                }
-            }
-            let _cancel = Cancel(cancellation.clone());
+            let cancel = Cancel(cancellation.clone());
             let mut reader = RequestReader::new(Reader::new(body), protocol, self.options.request);
             let input = reader
                 .read()
                 .await
                 .map_err(|_| RpcError::new(0, "invalid HTTP request body"))?
                 .ok_or_else(|| RpcError::new(0, "missing request"))?;
-            let output = handler(
-                Context {
-                    metadata,
-                    cancellation,
-                },
-                protocol.encoding(),
-                input,
-            )
-            .await?;
+            let ctx = Context {
+                metadata,
+                cancellation,
+            };
+            let output = match handler {
+                Handler::Unary(handler) => handler(ctx, protocol.encoding(), input).await?,
+                Handler::Streaming(handler) => {
+                    let unary = matches!(protocol, Protocol::Twirp(_));
+                    let (sender, mut receiver) =
+                        crate::stream::Sender::channel(self.options.response_bytes, unary);
+                    let future = handler(ctx, protocol.encoding(), input, sender);
+                    match protocol {
+                        Protocol::GrpcWeb { text, .. } => {
+                            let stream = crate::stream::StreamBody::new(
+                                future,
+                                receiver,
+                                cancel,
+                                text,
+                                self.options.error_bytes,
+                            );
+                            return Ok(Dispatch::Streaming(Body::streaming(stream)));
+                        }
+                        Protocol::Twirp(_) => {
+                            future.await?;
+                            receiver.close();
+                            receiver.recv().await.unwrap_or_default()
+                        }
+                    }
+                }
+            };
             let cap = self
                 .options
                 .response_bytes
@@ -201,10 +263,14 @@ impl Mux {
             {
                 return Err(RpcError::new(0, "response message too large"));
             }
-            Ok(output)
+            Ok(Dispatch::Unary(output))
         }
         .await;
-        self.response(protocol, result)
+        match result {
+            Ok(Dispatch::Streaming(body)) => response_head(200, protocol.content_type(), body),
+            Ok(Dispatch::Unary(bytes)) => self.response(protocol, Ok(bytes)),
+            Err(error) => self.response(protocol, Err(error)),
+        }
     }
 
     fn metadata(&self, headers: &http::HeaderMap) -> Result<Metadata, RpcError> {
@@ -251,7 +317,7 @@ impl Mux {
                 Body::new(Data::plain(bytes), None),
             ),
             (Protocol::GrpcWeb { text, .. }, Ok(bytes)) => {
-                let trailer = Data::framed(Bytes::from_static(b"grpc-status: 0\r\n"), true, text)?;
+                let trailer = grpc_trailer_data(None, self.options.error_bytes, text)?;
                 (
                     200,
                     protocol.content_type(),
@@ -283,36 +349,43 @@ impl Mux {
                         )
                     }
                     Protocol::GrpcWeb { text, .. } => {
-                        match status::grpc_trailer(
-                            Some(error.failure()),
-                            &mut output,
-                            self.options.error_bytes,
-                        ) {
-                            Ok(()) => {}
-                            Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
-                                status::grpc_trailer(
-                                    Some(fallback.failure()),
-                                    &mut output,
-                                    self.options.error_bytes,
-                                )?
-                            }
-                            Err(e) => return Err(e),
-                        }
-                        (
-                            200,
-                            protocol.content_type(),
-                            Body::new(Data::framed(output.into(), true, text)?, None),
-                        )
+                        let trailer =
+                            grpc_trailer_data(Some(&error), self.options.error_bytes, text)?;
+                        (200, protocol.content_type(), Body::new(trailer, None))
                     }
                 }
             }
         };
-        let mut response = Response::new(body);
-        *response.status_mut() =
-            http::StatusCode::from_u16(code).map_err(|_| io::ErrorKind::InvalidData)?;
-        response
-            .headers_mut()
-            .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
-        Ok(response)
+        response_head(code, content_type, body)
     }
+}
+
+fn response_head(code: u16, content_type: &'static str, body: Body) -> io::Result<Response<Body>> {
+    let mut response = Response::new(body);
+    *response.status_mut() =
+        http::StatusCode::from_u16(code).map_err(|_| io::ErrorKind::InvalidData)?;
+    response
+        .headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static(content_type));
+    Ok(response)
+}
+
+pub(crate) fn grpc_trailer_data(
+    error: Option<&RpcError>,
+    maximum: usize,
+    text: bool,
+) -> io::Result<Data> {
+    let Some(error) = error else {
+        return Data::framed(Bytes::from_static(b"grpc-status: 0\r\n"), true, text);
+    };
+    let mut output = Vec::new();
+    match status::grpc_trailer(Some(error.failure()), &mut output, maximum) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
+            let fallback = RpcError::new(0, "HTTP error response too large");
+            status::grpc_trailer(Some(fallback.failure()), &mut output, maximum)?;
+        }
+        Err(e) => return Err(e),
+    }
+    Data::framed(output.into(), true, text)
 }

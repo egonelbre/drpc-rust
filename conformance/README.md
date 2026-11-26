@@ -103,3 +103,9 @@ types, decoded paths, duplicate/binary metadata, malformed metadata discard and
 RPC errors. Rust checks both direct dispatch and a real Hyper/Tokio TCP connection
 reused for all 72 calls. Message encoding is intentionally passthrough at this
 byte-handler seam; generated protobuf/JSON bindings remain separate work.
+
+`http-stream` compares 36 server-streaming exchanges across six content types,
+zero/one/three messages, and success/error completion. It includes Twirp's second
+send `EOF` behavior. A real TCP connection repeats the fixtures, then gates the
+second message on client receipt of the first to detect accidental buffering of
+the whole handler output. Codec conversion remains passthrough at this seam.

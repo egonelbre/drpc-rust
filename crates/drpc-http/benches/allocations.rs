@@ -10,6 +10,7 @@ fn main() {
     statuses();
     requests();
     response_bodies();
+    streaming_bodies();
     let mut output = Vec::with_capacity(128);
     let region = Region::new(GLOBAL);
     for _ in 0..10_000 {
@@ -135,5 +136,34 @@ fn response_bodies() {
         }
         assert!(dispatch_allocations <= 60_000);
         println!("HTTP dispatch: {dispatch_allocations} allocations for 10,000 raw unary calls; binary body emission allocates nothing");
+    });
+}
+
+fn streaming_bodies() {
+    use bytes::{Buf, Bytes};
+    use drpc_http::service::Mux;
+    use http_body::Body as _;
+    use std::pin::Pin;
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let mut mux = Mux::new();
+        mux.register_stream("/stream", |_, _, _, mut sender| async move {
+            for _ in 0..1024 { sender.send(Bytes::from_static(b"payload")).await?; }
+            Ok(())
+        }).unwrap();
+        for warmup in [true, false] {
+            let request = http::Request::builder().uri("/stream")
+                .header("content-type", "application/grpc-web+proto")
+                .body("\0\0\0\0\0".to_owned()).unwrap();
+            let mut body = mux.handle(request).await.unwrap().into_body();
+            let region = Region::new(GLOBAL);
+            let mut frames = 0;
+            while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+                let mut data = frame.unwrap().into_data().unwrap();
+                while data.has_remaining() { black_box(data.chunk()); let n = data.chunk().len(); data.advance(n); }
+                frames += 1;
+            }
+            assert_eq!(frames, 1025);
+            if !warmup { assert!(region.change().allocations <= 4); println!("HTTP streaming: {} allocations while emitting 1,024 static messages and trailer", region.change().allocations); }
+        }
     });
 }

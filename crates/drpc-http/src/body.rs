@@ -2,7 +2,6 @@
 use bytes::{Buf, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use std::{
-    convert::Infallible,
     io,
     pin::Pin,
     task::{Context, Poll},
@@ -83,40 +82,85 @@ impl Buf for Data {
     }
 }
 
-/// A unary HTTP response: one message and, for grpc-web, one in-body trailer.
-/// Storage for those two frames is inline; the body creates no background task.
-#[derive(Debug)]
+/// HTTP response body. Unary frames are stored inline; streaming bodies own
+/// their handler future and a bounded queue. Dropping a body cancels and drops
+/// its handler without leaving a background task. Handler panics propagate after
+/// releasing the handler and cancelling its context.
 pub struct Body {
-    first: Option<Data>,
-    second: Option<Data>,
+    state: State,
+}
+enum State {
+    Finite {
+        first: Option<Data>,
+        second: Option<Data>,
+    },
+    Streaming(crate::stream::StreamBody),
+    Done,
+}
+impl std::fmt::Debug for Body {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Body")
+            .field("size_hint", &self.size_hint())
+            .finish_non_exhaustive()
+    }
 }
 impl Body {
     pub(crate) fn new(first: Data, second: Option<Data>) -> Self {
         Self {
-            first: Some(first),
-            second,
+            state: State::Finite {
+                first: Some(first),
+                second,
+            },
+        }
+    }
+    pub(crate) fn streaming(stream: crate::stream::StreamBody) -> Self {
+        Self {
+            state: State::Streaming(stream),
         }
     }
 }
 impl HttpBody for Body {
     type Data = Data;
-    type Error = Infallible;
+    type Error = io::Error;
     fn poll_frame(
         mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<Option<Result<Frame<Data>, Infallible>>> {
-        let data = self.first.take();
-        self.first = self.second.take();
-        Poll::Ready(data.map(|data| Ok(Frame::data(data))))
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<io::Result<Frame<Data>>>> {
+        let result = match &mut self.state {
+            State::Finite { first, second } => {
+                let data = first.take();
+                *first = second.take();
+                Poll::Ready(data.map(Ok))
+            }
+            State::Streaming(stream) => {
+                match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| stream.poll(cx))) {
+                    Ok(result) => result,
+                    Err(panic) => {
+                        self.state = State::Done;
+                        std::panic::resume_unwind(panic);
+                    }
+                }
+            }
+            State::Done => Poll::Ready(None),
+        };
+        if matches!(result, Poll::Ready(None | Some(Err(_)))) {
+            self.state = State::Done;
+        }
+        result.map(|result| result.map(|result| result.map(Frame::data)))
     }
     fn is_end_stream(&self) -> bool {
-        self.first.is_none()
+        matches!(self.state, State::Done | State::Finite { first: None, .. })
     }
     fn size_hint(&self) -> SizeHint {
-        SizeHint::with_exact(
-            (self.first.as_ref().map_or(0, Buf::remaining)
-                + self.second.as_ref().map_or(0, Buf::remaining)) as u64,
-        )
+        match &self.state {
+            State::Finite { first, second } => SizeHint::with_exact(
+                (first.as_ref().map_or(0, Buf::remaining)
+                    + second.as_ref().map_or(0, Buf::remaining)) as u64,
+            ),
+            State::Streaming(_) => SizeHint::default(),
+            State::Done => SizeHint::with_exact(0),
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 
 HTTP support lives outside the core DRPC transport. This crate exposes
 metadata headers, content-type selection and grpc-web frame primitives. Unary Twirp and grpc-web dispatch use `service::Mux`. Generated service
-registration and server streaming are still being implemented.
+registration is still being implemented.
 
 `metadata::encode_entry` appends into a reusable byte vector. It escapes binary
 bytes and whitespace so the result survives HTTP header validation and trimming.
@@ -83,8 +83,8 @@ fixtures compare valid and malformed requests across five transport chunk sizes.
 `http_body::Body<Data = Bytes>`. It invokes a registered async byte handler with
 explicit context and `Encoding`, then returns `http::Response<body::Body>`.
 It creates no loopback DRPC transport and spawns no task. The application owns its
-HTTP server, request concurrency and timeouts. A dropped dispatch future cancels
-its context; normal completion and panic unwinding do too. Handler panics propagate
+HTTP server, request concurrency and timeouts. A dropped dispatch future or streaming body cancels
+its context; handler completion and panic unwinding do too. Handler panics propagate
 to the caller so the HTTP server can isolate them.
 
 Registration paths match percent-decoded URL bytes. Methods are unrestricted and
@@ -110,3 +110,31 @@ measured from a preconstructed request through response construction with empty
 input and static output. It excludes networking and typed message conversion.
 Draining the binary response body allocates nothing. The allocation benchmark
 checks both the six-allocation ceiling and zero-allocation body emission.
+
+`Mux::register_stream` supplies an owned `stream::Sender`. grpc-web returns a body
+that owns and polls the handler future, with a one-message channel providing
+backpressure. It does not spawn a producer task. The pending sender may own one
+additional message, and the HTTP consumer owns any already-emitted frame. Dropping
+the body drops the handler and its directly owned resources, closes the channel,
+and signals context cancellation. Applications remain responsible for tasks they
+spawn themselves. Handler panic releases this state before propagating, so a
+caller that catches the panic cannot repoll a poisoned handler.
+
+Messages queued before handler completion drain before the final status trailer.
+An error after messages preserves those messages and produces an error trailer.
+A sender retained outside a finished handler is closed. Twirp buffers the first
+send, rejects a second with `EOF`, and discards buffered output when the handler
+returns an error, matching Go's behavior for streaming methods on Twirp.
+
+Streaming handlers begin running when their response bodies are polled. A timeout
+around `Mux::handle` alone does not bound streaming execution or delivery: the HTTP
+server must bound body consumption and drop the body on expiry. Streaming bodies
+have an unknown size hint until exhausted and may return a local I/O error during
+text encoding or trailer construction; such a body must be discarded.
+
+Thirty-six Go streaming cases cover empty/one/multiple messages and terminal
+errors across binary/text/JSON content types. A reused Hyper TCP connection runs
+those cases, then proves incremental delivery by gating the handler's second send
+on client receipt of its first. The allocation benchmark emits 1,024 static binary
+messages and a trailer with four allocations after response construction (channel
+and polling overhead); binary framing still needs no payload concatenation buffer.

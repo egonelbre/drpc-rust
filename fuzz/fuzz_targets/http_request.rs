@@ -133,8 +133,21 @@ async fn check_service(data: &[u8]) {
         ..Options::default()
     })
     .unwrap();
-    mux.register("/echo", |_, _, input| async move { Ok(input) })
-        .unwrap();
+    let token = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let witness = token.clone();
+    mux.register_stream("/echo", move |ctx, _, input, mut sender| {
+        *witness.lock().unwrap() = Some(ctx.cancellation);
+        async move {
+            for _ in 0..input.first().map_or(0, |byte| byte % 4) {
+                sender.send(input.clone()).await?;
+            }
+            if input.first().is_some_and(|byte| byte & 4 != 0) {
+                return Err(drpc_http::service::RpcError::new(7, "failure"));
+            }
+            Ok(())
+        }
+    })
+    .unwrap();
     let mut request = http::Request::builder().uri("/echo");
     let ct = match data.first().map_or(0, |b| b % 3) {
         0 => "application/proto",
@@ -142,30 +155,54 @@ async fn check_service(data: &[u8]) {
         _ => "application/grpc-web-text+proto",
     };
     request = request.header("content-type", ct);
-    if let Ok(header) = http::HeaderValue::from_bytes(data) {
+    if data.first().is_some_and(|byte| byte & 8 != 0)
+        && let Ok(header) = http::HeaderValue::from_bytes(data)
+    {
         request = request.header("x-drpc-metadata", header);
     }
+    let mut wire = Vec::new();
+    if ct.contains("grpc-web") {
+        Frame::message(data)
+            .unwrap()
+            .write_to(&mut wire, ct.contains("-text"))
+            .unwrap();
+    } else {
+        wire.extend_from_slice(data);
+    }
     let response = mux
-        .handle(
-            request
-                .body(Input(Some(bytes::Bytes::copy_from_slice(data))))
-                .unwrap(),
-        )
+        .handle(request.body(Input(Some(wire.into()))).unwrap())
         .await
         .unwrap();
     let mut body = response.into_body();
-    let size = body.size_hint().exact().unwrap() as usize;
-    assert!(size <= 8192);
+    let size = body.size_hint().exact();
+    assert!(size.is_none_or(|size| size <= 32768));
     let mut received = 0;
+    let mut frames = 0;
+    let stop = data.first().map_or(0, |byte| usize::from(byte >> 4) % 5);
     while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
         let mut data = frame.unwrap().into_data().unwrap();
+        frames += 1;
         while data.has_remaining() {
             let n = data.chunk().len();
             assert!(n > 0);
             received += n;
             data.advance(n);
         }
+        if stop != 0 && frames == stop {
+            drop(body);
+            if let Some(token) = token.lock().unwrap().as_ref() {
+                assert!(token.is_cancelled());
+            }
+            return;
+        }
     }
-    assert_eq!(received, size);
+    assert!(received <= 32768);
+    if let Some(size) = size {
+        assert_eq!(received as u64, size);
+    }
     assert!(body.is_end_stream());
+    drop(body);
+    if let Some(token) = token.lock().unwrap().as_ref() {
+        assert!(token.is_cancelled());
+    }
 }
