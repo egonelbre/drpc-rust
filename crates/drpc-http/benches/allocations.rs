@@ -7,6 +7,7 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn main() {
     framing();
+    statuses();
     let mut output = Vec::with_capacity(128);
     let region = Region::new(GLOBAL);
     for _ in 0..10_000 {
@@ -48,4 +49,27 @@ fn framing() {
     assert_eq!(stats.allocations, 0);
     assert_eq!(stats.reallocations, 0);
     println!("HTTP framing: 10,000 binary/text writes and binary reads allocate nothing");
+}
+
+fn statuses() {
+    use drpc_http::status::{self, Failure};
+    let failure = Failure {
+        code: u64::MAX,
+        twirp_code: Some(b"not_found"),
+        message: b"binary\xff\r\nerror",
+    };
+    let mut output = Vec::with_capacity(1024);
+    let region = Region::new(GLOBAL);
+    for _ in 0..10_000 {
+        output.clear();
+        status::twirp(black_box(failure), &mut output, 1024).unwrap();
+        output.clear();
+        status::grpc_trailer(Some(black_box(failure)), &mut output, 1024).unwrap();
+        assert!(status::twirp(failure, &mut output, 1).is_err());
+        assert!(status::grpc_trailer(Some(failure), &mut output, 1).is_err());
+    }
+    let stats = region.change();
+    assert_eq!(stats.allocations, 0);
+    assert_eq!(stats.reallocations, 0);
+    println!("HTTP status: 10,000 reused errors/trailers and limit rejections allocate nothing");
 }

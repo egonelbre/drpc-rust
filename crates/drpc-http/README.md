@@ -42,3 +42,19 @@ or the separate header and payload through Tokio-aware APIs. There is no tempora
 heap allocation in framing or text encoding. The output writer owns any storage
 allocation. Fifty Go handler fixtures and boundary/short-write tests cover these
 behaviors; the warmed allocation benchmark checks both binary and text output.
+
+`status::Failure` borrows numeric status, optional raw Twirp code bytes and raw
+message bytes. Named codes take precedence in the textual error code; numeric
+codes remain opaque and are not automatically mapped to Twirp names. Twirp errors
+return the corresponding HTTP status with an `application/json` body. grpc-web
+failures retain their numeric status (zero becomes 2) inside a trailer frame and
+leave the HTTP status at 200.
+
+Both status encoders preflight the complete encoded length before reserving or
+modifying the caller's vector. An insufficient cap leaves prior output intact.
+They allocate nothing when the output has sufficient capacity. Twirp JSON matches
+the oracle's Go formatting, HTML escaping and per-invalid-byte replacement;
+grpc-web trailer values preserve binary bytes while replacing CR/LF and trimming
+ASCII spaces/tabs at the ends. Those trailer values are body data, not HTTP header
+values. The Go oracle covers 117 responses, including every standard Twirp name,
+opaque numeric codes, malformed UTF-8 and binary named codes.

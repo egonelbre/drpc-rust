@@ -84,6 +84,9 @@ Completed slices:
 - HTTP protocol selection and grpc-web frame output match 50 pinned-Go handler
   cases. Inline headers, borrowed binary parsing and stack-buffer text encoding
   pass allocation checks; service dispatch and request body handling remain.
+- Bounded HTTP error encoding matches 117 pinned-Go responses, including binary
+  named codes, malformed UTF-8, Twirp HTTP statuses and grpc-web trailers.
+  Reused status writes and limit rejection allocate nothing.
 
 Still to complete or broaden:
 

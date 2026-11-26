@@ -79,3 +79,11 @@ first local ASan campaign completed 2,147,181 inputs in 31 seconds without failu
 (maximum input 8 KiB, 32 MiB quarantine, 512 MiB process limit). CI includes both
 short and scheduled campaigns. Request flags remain raw, matching Go's ignored
 flags; this target does not claim to test an HTTP service or message decoding.
+
+HTTP framing fuzzing also exercises bounded status encoding. It parses generated
+Twirp JSON independently with serde_json, checks valid UTF-8 values, checks
+trailer line counts, and verifies transactional output-limit rejection. Success
+caps account for sixfold JSON escape expansion. An 8 KiB all-NUL regression
+checks that a 64 KiB cap correctly rejects the larger encoded name/message.
+After extending status names to raw bytes and correcting that harness cap, a
+local ASan campaign completed 319,992 inputs in 31 seconds without failure.

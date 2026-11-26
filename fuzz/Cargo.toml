@@ -13,6 +13,7 @@ cargo-fuzz = true
 ignored = ["bytes", "drpc-pool"]
 
 [dependencies]
+serde_json = "1"
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 drpc-http = { path = "../crates/drpc-http" }
 bytes = "1"

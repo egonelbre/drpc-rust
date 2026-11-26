@@ -85,3 +85,9 @@ separate field; Rust must reject those inputs without panicking.
 fallback content types, empty/short payloads and base64 scratch boundaries.
 JSON encoding is passed through by the oracle to isolate framing; JSON message
 conversion and HTTP service dispatch are separate work.
+
+`http-status` compares 117 Twirp and binary/text grpc-web error responses from the
+pinned Go handler. Fixture code names and messages use hex to preserve invalid
+UTF-8. Expected Twirp bodies include the installed Go JSON encoder's formatting;
+changing the oracle Go toolchain can expose JSON formatting drift independently
+of the pinned DRPC source.
