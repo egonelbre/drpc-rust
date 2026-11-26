@@ -67,6 +67,37 @@ costs need further measurements and consumer requirements before setting release
 budgets. The current Rust unary allocation count is an optimization target;
 short-I/O correctness and cancellation semantics remain mandatory.
 
+## Payload storage and copy audit
+
+`cargo test -p drpc-conformance --test copies` checks the complete raw send path
+from application-owned `Bytes` through the command queue and driver to the
+`AsyncWrite` boundary. The transport checks both bytes and pointer identity for
+every accepted payload range. It retains the original heap allocation so a copied
+buffer cannot accidentally reuse its address. Payloads start 17 bytes into that
+allocation, testing sliced ownership as well as whole-message content.
+
+The 48 cases cover empty, 1-byte, 4 KiB and 64 KiB messages, 127-byte and 4 KiB
+frame splits, one-byte/seven-byte/unrestricted short writes, and immediate versus
+alternating Pending polls. All pass locally. Temporarily copying the payload in
+the driver's packet constructor fails the pointer assertion; restoring the source
+passes. This is a storage-forwarding regression, not a timing benchmark or an
+instrumentation count of every temporary copy a program could make.
+
+| Boundary | Evidence and scope |
+|---|---|
+| Raw send to AsyncWrite | Accepted payload ranges retain original storage in all 48 cases; headers are separate. |
+| Writer framing | Allocation benchmark separately requires zero allocations/reallocations with existing payload storage. |
+| AsyncRead to bounded reader input | Source audit: `Transport::poll_read` fills a stack buffer; `Reader::feed` copies it into input storage. |
+| Reader input to assembled packet | Source audit: `Reader::step` appends frame payloads into packet storage. |
+| Reader growth/compaction | Vec growth and input-prefix removal may move additional bytes; traffic-dependent totals are unmeasured. |
+| Typed encoding, TLS and OS I/O | Outside the storage-identity test; no zero-copy claim. |
+
+There are two explicit receive-side copy stages after the supplied transport fills
+the read buffer. This inventory does not count transport/kernel copies, allocator
+moves, protocol serialization or copies performed by application handlers.
+End-to-end copy counts therefore remain unmeasured. In particular, the raw send
+result must not be presented as a zero-copy unary round trip.
+
 ## Streaming and cancellation baseline
 
 A later run on the same platform ran Rust and Go sequentially, with no overlapping

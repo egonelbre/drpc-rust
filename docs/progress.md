@@ -418,3 +418,15 @@ are joined. The migration README now records this integration and its wiring.
 The scenario passed 50 repeated runs (400 RPCs), the required-Go workspace suite
 and Clippy. Both reviews found no actionable issues. No production code,
 allocation paths or dependencies changed.
+
+
+The copy audit now checks raw send payload storage through the public AsyncWrite
+boundary. Forty-eight cases cover sliced heap payloads through 64 KiB, frame
+splitting, short writes and Pending polls, checking every accepted payload range
+against its original address. A temporary copy in the driver packet constructor
+was detected; production source was restored. The performance document separates
+this write-path evidence from the two explicit receive copy stages and unmeasured
+transport/allocator/typed-codec copies. It does not claim end-to-end zero-copy.
+The required-Go workspace suite, Clippy, allocation benchmark and both reviews
+pass. Writer framing remains allocation-free; unary counts remain 59 allocations
+and 14,495 bytes per call. No production code changed.
