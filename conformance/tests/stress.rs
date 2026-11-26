@@ -25,7 +25,7 @@ async fn repeated_calls_cancel_and_reconnect() {
                 },
             )
             .unwrap();
-            for call in 0..2000 {
+            for call in 0..10_000 {
                 if (call + connection) % 17 == 0 {
                     let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
                     // Exercise cancellation after Invoke, after a write, and after

@@ -24,7 +24,23 @@ static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 struct Active {
     connections: AtomicIsize,
     calls: AtomicIsize,
+    handlers: AtomicIsize,
+    deadline_started: AtomicIsize,
+    deadline_early: AtomicIsize,
 }
+struct Handler(Arc<Active>);
+impl Handler {
+    fn new(active: Arc<Active>) -> Self {
+        active.handlers.fetch_add(1, Ordering::SeqCst);
+        Self(active)
+    }
+}
+impl Drop for Handler {
+    fn drop(&mut self) {
+        self.0.handlers.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
 impl Observer for Active {
     fn event(&self, event: &Event<'_>) {
         match event {
@@ -164,6 +180,7 @@ async fn connections(
     router: Arc<drpc::Mux>,
     active: Arc<Active>,
     sent: &tokio::sync::Notify,
+    started: &mut tokio::sync::mpsc::Receiver<()>,
     count: usize,
 ) {
     let address = listener.local_addr().unwrap();
@@ -200,6 +217,47 @@ async fn connections(
                 .unwrap(),
             payload
         );
+        let mut early_deadline = false;
+        if index == 99 {
+            match client
+                .open(
+                    "/wait",
+                    CallOptions {
+                        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(500)),
+                        ..Default::default()
+                    },
+                )
+                .await
+            {
+                Ok(stream) => {
+                    let entered = tokio::select! {
+                        biased;
+                        entry = started.recv() => { entry.expect("handler entry channel closed"); true }
+                        result = stream.finish() => { assert!(matches!(result, Err(Error::Deadline))); false }
+                    };
+                    early_deadline = !entered;
+                    assert!(matches!(stream.finish().await, Err(Error::Deadline)));
+                }
+                Err(Error::Deadline) => early_deadline = true,
+                other => panic!("deadline setup failed: {:?}", other.err()),
+            }
+            if early_deadline {
+                active.deadline_early.fetch_add(1, Ordering::SeqCst);
+            } else {
+                active.deadline_started.fetch_add(1, Ordering::SeqCst);
+            }
+            // Before Invoke, a deadline may hard-close the connection. Only
+            // observed handler entry establishes the in-flight reuse contract.
+            if !early_deadline || !client.is_closed() {
+                assert_eq!(
+                    client
+                        .unary("/echo", CallOptions::default(), payload.clone())
+                        .await
+                        .unwrap(),
+                    payload
+                );
+            }
+        }
         if index % 3 == 1 {
             // Wait for server output, leave it unread by the application, then abort.
             let mut stream = client
@@ -216,7 +274,8 @@ async fn connections(
         }
         client.shutdown().await.unwrap();
         let served = server.await.unwrap();
-        if index % 3 == 1 {
+        while started.try_recv().is_ok() {}
+        if index % 3 == 1 || early_deadline {
             match served {
                 Ok(()) | Err(Error::Closed | Error::Transport(_)) => {}
                 other => panic!("unexpected abrupt teardown result: {other:?}"),
@@ -229,6 +288,11 @@ async fn connections(
         active.connections.load(Ordering::SeqCst),
         0,
         "driver lifecycle leaked"
+    );
+    assert_eq!(
+        active.handlers.load(Ordering::SeqCst),
+        0,
+        "parked handler leaked"
     );
     assert_eq!(
         active.calls.load(Ordering::SeqCst),
@@ -245,14 +309,19 @@ fn main() {
         .unwrap();
     let listener = runtime.block_on(TcpListener::bind("127.0.0.1:0")).unwrap();
     let sent = Arc::new(tokio::sync::Notify::new());
+    let active = Arc::new(Active::default());
+    let (entry, mut started) = tokio::sync::mpsc::channel(1);
     let mut router = raw_router();
     Arc::get_mut(&mut router)
         .unwrap()
         .register("/unread", {
             let sent = sent.clone();
+            let active = active.clone();
             move |ctx, mut stream| {
                 let sent = sent.clone();
+                let active = active.clone();
                 async move {
+                    let _handler = Handler::new(active);
                     let input = stream
                         .recv()
                         .await
@@ -269,12 +338,35 @@ fn main() {
             }
         })
         .unwrap();
-    let active = Arc::new(Active::default());
-    let run = |count| {
+    Arc::get_mut(&mut router)
+        .unwrap()
+        .register("/wait", {
+            let entry = entry.clone();
+            let active = active.clone();
+            move |ctx, _stream| {
+                let entry = entry.clone();
+                let active = active.clone();
+                async move {
+                    let _handler = Handler::new(active);
+                    entry.try_send(()).expect("stale handler entry");
+                    ctx.cancellation.cancelled().await;
+                    Ok(())
+                }
+            }
+        })
+        .unwrap();
+    let mut run = |count| {
         runtime.block_on(async {
             tokio::time::timeout(
                 Duration::from_secs(60),
-                connections(&listener, router.clone(), active.clone(), &sent, count),
+                connections(
+                    &listener,
+                    router.clone(),
+                    active.clone(),
+                    &sent,
+                    &mut started,
+                    count,
+                ),
             )
             .await
             .expect("TCP resource soak exceeded watchdog");
@@ -284,7 +376,7 @@ fn main() {
     let handles = handle_count();
     let resident = resident_bytes();
     let region = Region::new(GLOBAL);
-    for batch in 1..=10 {
+    for batch in 1..=100 {
         run(100);
         let now_handles = handle_count();
         let now_resident = resident_bytes();
@@ -311,6 +403,14 @@ fn main() {
             batch * 100
         );
     }
+    let entered = active.deadline_started.load(Ordering::SeqCst);
+    let early = active.deadline_early.load(Ordering::SeqCst);
+    assert!(
+        entered > 0,
+        "no in-flight deadlines observed; retry on an unstalled runtime"
+    );
+    assert_eq!(entered + early, 101);
+    println!("deadline_handlers_entered={entered} pre_entry_deadlines={early}");
     if handles.is_none() || resident.is_none() {
         println!(
             "OS resource sampling unavailable on this platform; allocator and lifecycle checks still ran"

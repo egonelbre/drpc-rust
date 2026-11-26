@@ -108,10 +108,14 @@ report separates build-script, crate compilation and linking work. Use
 ## TCP resource soak
 
 Run `cargo bench -p drpc-conformance --bench resources` as its own process. It
-warms up 100 TCP connections, then samples ten batches of 100 more connections
+warms up 100 TCP connections, then samples 100 batches of 100 more connections
 on a four-worker Tokio runtime. Cases include soft cancellation followed by reuse,
-orderly shutdown, and abrupt client disconnect with an active RPC. Each batch
-must leave zero observed active drivers and calls, and all server tasks are joined.
+orderly shutdown, and abrupt client disconnect with an active RPC. Once per batch,
+a handler parks until its call deadline; observed handler entry is followed by
+same-connection reuse. Expiry before entry is classified separately, and late
+entry notifications are drained after joining the server. The run must observe
+at least one in-flight deadline. Each batch must leave zero observed active
+drivers, calls and parked handlers, and all server tasks are joined.
 The abrupt case waits until a server write completes, then disconnects without
 reading that response through the application API.
 Orderly shutdown must succeed; abrupt peer disconnect may report a transport error.
@@ -126,11 +130,15 @@ and reaped on expiry. Windows handles include more than sockets. Unsupported
 platforms explicitly report missing OS sampling while still running allocator and
 lifecycle checks.
 
-The reviewed macOS run kept 11 descriptors throughout all ten batches. Net allocated
-bytes changed by -352 to 1,088 bytes and resident memory stayed between 2.92 and
-3.00 MB. Linux and Windows sampling is configured in scheduled CI but has not
-been executed locally. The existing 200,000-call duplex stress test exercises a
-different workload: many calls on reused connections rather than socket churn.
+The extended macOS run kept 11 descriptors throughout all 100 measured batches
+(10,000 connections plus 100 warm-up connections). Net allocated bytes changed
+by 0 to 1,472 bytes and resident memory stayed between 3.06 and 3.13 MB. All 101
+deadline cases, including warm-up, observed handler entry; none expired before
+entry. Linux and Windows sampling is configured in scheduled CI but has not
+been executed locally. The separate one-million-call duplex stress test passed
+in 30.21 seconds on this machine across 100 reused connections, including
+cancellation after Invoke, send and receive. This is a correctness workload,
+not a portable throughput promise.
 
 The optional HTTP JSON codec preflights length before allocating its output. Its
 string encoding benchmark measures one allocation and zero reallocations per

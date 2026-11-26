@@ -132,3 +132,18 @@ ordering. Regenerate `vectors/states-flush.jsonl` with the pinned oracle's
 `states-flush` command. Rust's public stream tests independently gate poll_flush,
 verify those send outcomes, and cover flush failure, interrupted prefixes,
 connection reuse and cancel-flush timeout.
+
+Long gates run separately from quick tests:
+
+```
+cargo test -p drpc-conformance --test stress --release -- --ignored
+cargo bench -p drpc-conformance --bench resources
+```
+
+The stress test performs one million calls across 100 duplex connections,
+including cancellation at three points and concurrent shutdown. The isolated
+resource process warms up 100 TCP connections, then measures 10,000 connections
+with orderly/abrupt teardown, soft-cancel reuse and handler deadlines. It checks
+balanced driver/call/parked-handler counts, joined tasks, retained allocation,
+resident memory and OS handle stability. See `docs/performance.md` for thresholds
+and measured results; local runs do not establish cross-platform CI results.

@@ -148,3 +148,12 @@ finish ownership and joined teardown. A 31-second local campaign completed
 183,411 inputs; the full required-Go suite and Clippy pass. Restoring the old
 premature-flush-release implementation caused the new suite to fail as intended.
 Short and scheduled CI campaigns are configured but have not been run remotely.
+
+The extended local release-mode stress gate passed one million calls across 100
+connections in 30.21 seconds. The TCP resource gate passed 10,000 measured
+connections plus 100 warm-up connections, including 101 entered-handler deadlines
+and reuse afterward. Every batch left zero active driver/call/parked-handler
+counts; descriptors stayed at 11, net retained allocation at 0–1,472 bytes, and
+RSS at 3.06–3.13 MB. These are macOS results; Linux/Windows and longer-duration
+soaks remain unverified. Deadline expiry before handler entry is classified
+rather than waiting indefinitely for a notification.
