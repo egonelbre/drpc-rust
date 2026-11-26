@@ -1,0 +1,57 @@
+syntax = "proto3";
+package collisions;
+message Payload { bytes body = 1; }
+service Send {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service Sync {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service Default {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service Result {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service Option {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service Into {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service From {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service ToString {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}
+service Clone {
+  rpc Unary(Payload) returns (Payload);
+  rpc ServerStream(Payload) returns (stream Payload);
+  rpc ClientStream(stream Payload) returns (Payload);
+  rpc Bidi(stream Payload) returns (stream Payload);
+}

@@ -47,3 +47,11 @@ buffered transports; configured deadlines, cancellation and shutdown still bound
 teardown. Sends already flushing when remote Close/Error arrives can succeed;
 remote Cancel returns cancellation even if that flush then fails. A failed flush
 always closes the connection. No public signatures changed.
+
+## Code generation name collisions
+
+Services named `Send`, `Sync`, `Default`, `Result`, `Option` or `Into` now compile
+without shadowing standard-library paths used by generated helpers. The compile
+matrix also covers `From`, `ToString` and `Clone`, all four RPC shapes, and HTTP
+generation. Generated public names, wire paths and signature meaning are unchanged;
+regeneration only qualifies the affected library references.

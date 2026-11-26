@@ -129,13 +129,13 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
             (false, false) => (
                 quote! {
                     #[doc = "Invoke one request/response RPC. Dropping cancels the owned call."]
-                    pub async fn #name(&self,input:&#input)->Result<#output,::drpc::Error>{
+                    pub async fn #name(&self,input:&#input)->::core::result::Result<#output,::drpc::Error>{
                         decode(self.conn.unary(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone(),encode(input)).await?)
                     }
                 },
                 quote! {
                     #[doc = "Handle a unary RPC."]
-                    fn #name(&self,_ctx: ::drpc::Ctx,_input:#input)->impl ::core::future::Future<Output=Result<#output,::drpc::Status>>+Send {#unimplemented}
+                    fn #name(&self,_ctx: ::drpc::Ctx,_input:#input)->impl ::core::future::Future<Output=::core::result::Result<#output,::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                 },
                 quote! {#decode_input let output=service.#name(ctx,input).await?;stream.send(encode(&output)).await.map_err(status)?;Ok(())},
             ),
@@ -151,7 +151,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 (
                     quote! {
                         #[doc = "Invoke a server stream. Dropping the result cancels the call."]
-                        pub async fn #name(&self,input:&#input)->Result<#client_recv<<<C as ::drpc::RpcConnection>::Stream as ::drpc::RpcStream>::RecvHalf>,::drpc::Error>{
+                        pub async fn #name(&self,input:&#input)->::core::result::Result<#client_recv<<<C as ::drpc::RpcConnection>::Stream as ::drpc::RpcStream>::RecvHalf>,::drpc::Error>{
                             let mut stream=self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?;
                             stream.send(encode(input)).await?;stream.close_send().await?;
                             let (_,inner)=stream.split();Ok(#client_recv{inner})
@@ -159,7 +159,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                     },
                     quote! {
                         #[doc = "Handle a request with streamed responses."]
-                        fn #name(&self,_ctx: ::drpc::Ctx,_input:#input,_output:#server_send)->impl ::core::future::Future<Output=Result<(),::drpc::Status>>+Send {#unimplemented}
+                        fn #name(&self,_ctx: ::drpc::Ctx,_input:#input,_output:#server_send)->impl ::core::future::Future<Output=::core::result::Result<(),::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                     },
                     quote! {#decode_input let (inner,_)=stream.split();service.#name(ctx,input,#server_send{#server_inner}).await},
                 )
@@ -171,9 +171,9 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                     pub struct #client_send<S: ::drpc::RpcStream = ::drpc::RawStream> {inner: S}
                     impl<S: ::drpc::RpcStream> #client_send<S> {
                         #[doc = "Enqueue a request; accepted sends survive dropping this future."]
-                        pub async fn send(&mut self,input:&#input)->Result<(),::drpc::Error>{self.inner.send(encode(input)).await}
+                        pub async fn send(&mut self,input:&#input)->::core::result::Result<(),::drpc::Error>{self.inner.send(encode(input)).await}
                         #[doc = "Half-close and receive the single response. Dropping cancels the call."]
-                        pub async fn finish(mut self)->Result<#output,::drpc::Error>{
+                        pub async fn finish(mut self)->::core::result::Result<#output,::drpc::Error>{
                             self.inner.close_send().await?;
                             let bytes=self.inner.recv().await?.ok_or(::drpc::Error::Protocol("missing response"))?;
                             if self.inner.recv().await?.is_some(){return Err(::drpc::Error::Protocol("multiple responses"));}
@@ -184,11 +184,11 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 (
                     quote! {
                         #[doc = "Open a client-streaming RPC. Dropping the result cancels it."]
-                        pub async fn #name(&self)->Result<#client_send<C::Stream>,::drpc::Error>{Ok(#client_send{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
+                        pub async fn #name(&self)->::core::result::Result<#client_send<C::Stream>,::drpc::Error>{Ok(#client_send{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
                     },
                     quote! {
                         #[doc = "Handle streamed requests and return one response."]
-                        fn #name(&self,_ctx: ::drpc::Ctx,_input:#server_recv)->impl ::core::future::Future<Output=Result<#output,::drpc::Status>>+Send {#unimplemented}
+                        fn #name(&self,_ctx: ::drpc::Ctx,_input:#server_recv)->impl ::core::future::Future<Output=::core::result::Result<#output,::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                     },
                     quote! {let (mut send,inner)=stream.split();let output=service.#name(ctx,#server_recv{inner}).await?;send.send(encode(&output)).await.map_err(status)?;Ok(())},
                 )
@@ -217,11 +217,11 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 (
                     quote! {
                         #[doc = "Open a bidirectional call. Dropping the result cancels it."]
-                        pub async fn #name(&self)->Result<#client_bidi<C::Stream>,::drpc::Error>{Ok(#client_bidi{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
+                        pub async fn #name(&self)->::core::result::Result<#client_bidi<C::Stream>,::drpc::Error>{Ok(#client_bidi{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
                     },
                     quote! {
                         #[doc = "Handle a bidirectional stream."]
-                        fn #name(&self,_ctx: ::drpc::Ctx,_stream:#server_bidi)->impl ::core::future::Future<Output=Result<(),::drpc::Status>>+Send {#unimplemented}
+                        fn #name(&self,_ctx: ::drpc::Ctx,_stream:#server_bidi)->impl ::core::future::Future<Output=::core::result::Result<(),::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                     },
                     quote! {service.#name(ctx,#server_bidi{inner:stream}).await},
                 )
@@ -246,7 +246,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                                 let input: #input = http_decode::<#input,C>(input, encoding)?;
                                 let ctx = ::drpc::Ctx { metadata:ctx.metadata, cancellation:ctx.cancellation };
                                 let output = #server_send { inner: #http_inner::Http { sender, encoding, encode:http_encode::<#output,C> } };
-                                service.#name(ctx,input,output).await.map_err(Into::into)
+                                service.#name(ctx,input,output).await.map_err(::core::convert::Into::into)
                             }
                         })?;
                     }
@@ -258,7 +258,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                                 let input: #input = http_decode::<#input,C>(input, encoding)?;
                                 let ctx = ::drpc::Ctx { metadata:ctx.metadata, cancellation:ctx.cancellation };
                                 let output = service.#name(ctx,input).await?;
-                                http_encode::<#output,C>(&output,encoding).map_err(Into::into)
+                                http_encode::<#output,C>(&output,encoding).map_err(::core::convert::Into::into)
                             }
                         })?;
                     }
@@ -278,11 +278,11 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
     let http_helpers = if http {
         quote! {
             #[allow(dead_code)]
-            fn http_decode<M: ::prost::Message+Default,C: ::drpc_http::encoding::JsonCodec<M>>(input: ::bytes::Bytes, encoding: ::drpc_http::protocol::Encoding)->Result<M,::drpc::Status> {
+            fn http_decode<M: ::prost::Message+ ::core::default::Default,C: ::drpc_http::encoding::JsonCodec<M>>(input: ::bytes::Bytes, encoding: ::drpc_http::protocol::Encoding)->::core::result::Result<M,::drpc::Status> {
                 match encoding { ::drpc_http::protocol::Encoding::Protobuf => decode(input).map_err(status), ::drpc_http::protocol::Encoding::Json => C::decode(&input) }
             }
             #[allow(dead_code)]
-            fn http_encode<M: ::prost::Message,C: ::drpc_http::encoding::JsonCodec<M>>(message:&M, encoding: ::drpc_http::protocol::Encoding)->Result<::bytes::Bytes,::drpc::Status> {
+            fn http_encode<M: ::prost::Message,C: ::drpc_http::encoding::JsonCodec<M>>(message:&M, encoding: ::drpc_http::protocol::Encoding)->::core::result::Result<::bytes::Bytes,::drpc::Status> {
                 match encoding {
                     ::drpc_http::protocol::Encoding::Protobuf => {
                         if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE { return Err(::drpc::Status::new(0,"response message too large")); }
@@ -292,8 +292,8 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 }
             }
             #[doc = "Register unary/server-streaming HTTP paths using the supplied JSON codec. Client-streaming paths return code 12."]
-            pub fn register_http<T:self::#trait_name+'static,C>(mux:&mut ::drpc_http::service::Mux,service: ::std::sync::Arc<T>)->Result<(),::drpc::Error>
-            where C:Send+Sync+'static #(+ #codec_bounds)* { #(#http_registrations)* Ok(()) }
+            pub fn register_http<T:self::#trait_name+'static,C>(mux:&mut ::drpc_http::service::Mux,service: ::std::sync::Arc<T>)->::core::result::Result<(),::drpc::Error>
+            where C: ::core::marker::Send+ ::core::marker::Sync+'static #(+ #codec_bounds)* { #(#http_registrations)* Ok(()) }
         }
     } else {
         quote!()
@@ -307,7 +307,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
             #[allow(dead_code)]
             fn encode<M: ::prost::Message>(message:&M)->::bytes::Bytes {message.encode_to_vec().into()}
             #[allow(dead_code)]
-            fn decode<M: ::prost::Message+Default>(bytes: ::bytes::Bytes)->Result<M,::drpc::Error>{
+            fn decode<M: ::prost::Message+ ::core::default::Default>(bytes: ::bytes::Bytes)->::core::result::Result<M,::drpc::Error>{
                 M::decode(bytes).map_err(|error|::drpc::Error::Decode(error.to_string().into()))
             }
             #[allow(dead_code)]
@@ -323,9 +323,9 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 #(#client_methods)*
             }
             #[doc = "Implement service methods; omitted methods return code 12."]
-            pub trait #trait_name:Send+Sync {#(#trait_methods)*}
+            pub trait #trait_name: ::core::marker::Send+ ::core::marker::Sync {#(#trait_methods)*}
             #[doc = "Register all service paths. Duplicate paths are errors."]
-            pub fn register<T:self::#trait_name+'static>(mux:&mut ::drpc::Mux,service: ::std::sync::Arc<T>)->Result<(),::drpc::Error>{
+            pub fn register<T:self::#trait_name+'static>(mux:&mut ::drpc::Mux,service: ::std::sync::Arc<T>)->::core::result::Result<(),::drpc::Error>{
                 #(#registrations)* Ok(())
             }
             #http_helpers
@@ -365,7 +365,7 @@ fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenSt
     } else {
         quote! {
             #[doc = "Wait for terminal status without consuming it; dropping does not cancel."]
-            pub async fn finish(&self)->Result<(),::drpc::Error>{self.inner.finish().await}
+            pub async fn finish(&self)->::core::result::Result<(),::drpc::Error>{self.inner.finish().await}
         }
     };
     quote! {
@@ -373,7 +373,7 @@ fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenSt
         pub struct #declaration {inner: #inner}
         #implementation {
             #[doc = "Receive one message. Dropping before delivery consumes nothing."]
-            pub async fn recv(&mut self)->Result<Option<#message>,#error>{match #recv {Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
+            pub async fn recv(&mut self)->::core::result::Result<::core::option::Option<#message>,#error>{match #recv {Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
             #finish
         }
     }
@@ -408,9 +408,9 @@ fn send_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenSt
         pub struct #declaration {inner: #inner}
         #implementation {
             #[doc = "Enqueue a message; accepted sends survive dropping the future."]
-            pub async fn send(&mut self,message:&#message)->Result<(),#error>{#send}
+            pub async fn send(&mut self,message:&#message)->::core::result::Result<(),#error>{#send}
             #[doc = "Enqueue a half-close; accepted closes survive dropping the future."]
-            pub async fn close_send(&mut self)->Result<(),#error>{#close}
+            pub async fn close_send(&mut self)->::core::result::Result<(),#error>{#close}
         }
     }
 }
@@ -472,13 +472,13 @@ fn bidi_wrapper(
         pub struct #declaration {inner: #inner}
         #implementation {
             #[doc = "Enqueue a message; dropping after enqueue does not interrupt delivery."]
-            pub async fn send(&mut self,message:&#input)->Result<(),#error>{#send_call}
+            pub async fn send(&mut self,message:&#input)->::core::result::Result<(),#error>{#send_call}
             #[doc = "Receive without consuming an undelivered message if dropped."]
-            pub async fn recv(&mut self)->Result<Option<#output>,#error>{match #recv_call{Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
+            pub async fn recv(&mut self)->::core::result::Result<::core::option::Option<#output>,#error>{match #recv_call{Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
             #[doc = "Half-close; after enqueue the driver completes it even if dropped."]
-            pub async fn close_send(&mut self)->Result<(),#error>{#close}
+            pub async fn close_send(&mut self)->::core::result::Result<(),#error>{#close}
             #[doc = "Wait for terminal status; dropping this wait consumes nothing."]
-            pub async fn finish(&self)->Result<(),#error>{#finish}
+            pub async fn finish(&self)->::core::result::Result<(),#error>{#finish}
             #[doc = "Transfer independently spawnable owned halves."]
             pub fn split(self)->#halves{let (send,recv)=self.inner.split();(#send{inner:send},#recv{inner:recv})}
         }
@@ -489,20 +489,20 @@ fn http_send_wrapper(name: &syn::Ident, inner: &syn::Ident, message: &syn::Type)
     quote! {
         enum #inner {
             Drpc(::drpc::SendHalf),
-            Http { sender: ::drpc_http::stream::Sender, encoding: ::drpc_http::protocol::Encoding, encode:fn(&#message,::drpc_http::protocol::Encoding)->Result<::bytes::Bytes,::drpc::Status> },
+            Http { sender: ::drpc_http::stream::Sender, encoding: ::drpc_http::protocol::Encoding, encode:fn(&#message,::drpc_http::protocol::Encoding)->::core::result::Result<::bytes::Bytes,::drpc::Status> },
         }
         #[doc = "Typed server output over DRPC or HTTP, preserving the service method signature."]
         pub struct #name { inner: #inner }
         impl #name {
             #[doc = "Send one encoded response with backpressure. Accepted DRPC sends survive dropping this future; a pending HTTP send is not queued if its future is dropped."]
-            pub async fn send(&mut self,message:&#message)->Result<(),::drpc::Status> {
+            pub async fn send(&mut self,message:&#message)->::core::result::Result<(),::drpc::Status> {
                 match &mut self.inner {
                     #inner::Drpc(inner) => inner.send(encode(message)).await.map_err(status),
-                    #inner::Http { sender,encoding,encode } => sender.send_with(|| encode(message,*encoding).map_err(Into::into)).await.map_err(|error|::drpc::Status::new(error.code,error.message)),
+                    #inner::Http { sender,encoding,encode } => sender.send_with(|| encode(message,*encoding).map_err(::core::convert::Into::into)).await.map_err(|error|::drpc::Status::new(error.code,error.message)),
                 }
             }
             #[doc = "Half-close DRPC output; accepted closes survive dropping this future. HTTP CloseSend completes immediately as a no-op like Go's HTTP stream."]
-            pub async fn close_send(&mut self)->Result<(),::drpc::Status> {
+            pub async fn close_send(&mut self)->::core::result::Result<(),::drpc::Status> {
                 match &mut self.inner { #inner::Drpc(inner) => inner.close_send().await.map_err(status), #inner::Http { .. } => Ok(()) }
             }
         }

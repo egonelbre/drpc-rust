@@ -147,3 +147,11 @@ with orderly/abrupt teardown, soft-cancel reuse and handler deadlines. It checks
 balanced driver/call/parked-handler counts, joined tasks, retained allocation,
 resident memory and OS handle stability. See `docs/performance.md` for thresholds
 and measured results; local runs do not establish cross-platform CI results.
+
+`proto/collisions.proto` compiles all four RPC shapes for services named `Send`,
+`Sync`, `Default`, `Result`, `Option`, `Into`, `From`, `ToString` and `Clone` through
+both normal and HTTP generators. These user-defined service traits share the
+module containing generated helpers, so standard-library types and trait paths
+must be fully qualified. The compile matrix runs under denied warnings; existing
+snapshots separately check that the qualification fix preserves public names and
+wire paths.

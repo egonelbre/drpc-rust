@@ -167,3 +167,11 @@ Core and HTTP documentation also pass without default features. A temporary
 standalone Cargo project built the hello proto/build script/source with explicit
 dependencies and printed `Hello, Rust!` over loopback TCP. The required-Go suite
 and Clippy pass; CI now includes strict public-crate rustdoc checking.
+
+The public-interface audit found generated code failing for six valid service
+names that shadowed standard-library types or traits. Helpers now use qualified
+core paths. Nine service-name fixtures, each with all four RPC shapes, compile
+through both generators under denied warnings. Generated/runtime/HTTP snapshot
+checks, the full required-Go suite and Clippy pass. Review confirmed no public-name,
+wire-path or signature-meaning change; snapshot differences are path qualification
+and formatting only.

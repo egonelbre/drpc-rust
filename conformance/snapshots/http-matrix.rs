@@ -23,7 +23,9 @@ pub mod echo_drpc {
         message.encode_to_vec().into()
     }
     #[allow(dead_code)]
-    fn decode<M: ::prost::Message + Default>(bytes: ::bytes::Bytes) -> Result<M, ::drpc::Error> {
+    fn decode<M: ::prost::Message + ::core::default::Default>(
+        bytes: ::bytes::Bytes,
+    ) -> ::core::result::Result<M, ::drpc::Error> {
         M::decode(bytes).map_err(|error| ::drpc::Error::Decode(error.to_string().into()))
     }
     #[allow(dead_code)]
@@ -53,7 +55,10 @@ pub mod echo_drpc {
             self
         }
         ///Invoke one request/response RPC. Dropping cancels the owned call.
-        pub async fn unary(&self, input: &super::Payload) -> Result<super::Payload, ::drpc::Error> {
+        pub async fn unary(
+            &self,
+            input: &super::Payload,
+        ) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
                     .unary(
@@ -68,7 +73,7 @@ pub mod echo_drpc {
         pub async fn server_stream(
             &self,
             input: &super::Payload,
-        ) -> Result<
+        ) -> ::core::result::Result<
             ServerStreamClientRecv<
                 <<C as ::drpc::RpcConnection>::Stream as ::drpc::RpcStream>::RecvHalf,
             >,
@@ -89,7 +94,7 @@ pub mod echo_drpc {
         ///Open a client-streaming RPC. Dropping the result cancels it.
         pub async fn client_stream(
             &self,
-        ) -> Result<ClientStreamClientSend<C::Stream>, ::drpc::Error> {
+        ) -> ::core::result::Result<ClientStreamClientSend<C::Stream>, ::drpc::Error> {
             Ok(ClientStreamClientSend {
                 inner: self
                     .conn
@@ -101,7 +106,9 @@ pub mod echo_drpc {
             })
         }
         ///Open a bidirectional call. Dropping the result cancels it.
-        pub async fn bidi(&self) -> Result<BidiClientStream<C::Stream>, ::drpc::Error> {
+        pub async fn bidi(
+            &self,
+        ) -> ::core::result::Result<BidiClientStream<C::Stream>, ::drpc::Error> {
             Ok(BidiClientStream {
                 inner: self
                     .conn
@@ -116,7 +123,7 @@ pub mod echo_drpc {
         pub async fn r#type(
             &self,
             input: &super::Payload,
-        ) -> Result<super::Payload, ::drpc::Error> {
+        ) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
                     .unary(
@@ -129,14 +136,15 @@ pub mod echo_drpc {
         }
     }
     ///Implement service methods; omitted methods return code 12.
-    pub trait Echo: Send + Sync {
+    pub trait Echo: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn unary(
             &self,
             _ctx: ::drpc::Ctx,
             _input: super::Payload,
-        ) -> impl ::core::future::Future<Output = Result<super::Payload, ::drpc::Status>> + Send
-        {
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<super::Payload, ::drpc::Status>,
+        > + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
         ///Handle a request with streamed responses.
@@ -145,7 +153,8 @@ pub mod echo_drpc {
             _ctx: ::drpc::Ctx,
             _input: super::Payload,
             _output: ServerStreamServerSend,
-        ) -> impl ::core::future::Future<Output = Result<(), ::drpc::Status>> + Send {
+        ) -> impl ::core::future::Future<Output = ::core::result::Result<(), ::drpc::Status>>
+        + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
         ///Handle streamed requests and return one response.
@@ -153,8 +162,9 @@ pub mod echo_drpc {
             &self,
             _ctx: ::drpc::Ctx,
             _input: ClientStreamServerRecv,
-        ) -> impl ::core::future::Future<Output = Result<super::Payload, ::drpc::Status>> + Send
-        {
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<super::Payload, ::drpc::Status>,
+        > + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
         ///Handle a bidirectional stream.
@@ -162,7 +172,8 @@ pub mod echo_drpc {
             &self,
             _ctx: ::drpc::Ctx,
             _stream: BidiServerStream,
-        ) -> impl ::core::future::Future<Output = Result<(), ::drpc::Status>> + Send {
+        ) -> impl ::core::future::Future<Output = ::core::result::Result<(), ::drpc::Status>>
+        + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
         ///Handle a unary RPC.
@@ -170,8 +181,9 @@ pub mod echo_drpc {
             &self,
             _ctx: ::drpc::Ctx,
             _input: super::Payload,
-        ) -> impl ::core::future::Future<Output = Result<super::Payload, ::drpc::Status>> + Send
-        {
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<super::Payload, ::drpc::Status>,
+        > + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
     }
@@ -179,7 +191,7 @@ pub mod echo_drpc {
     pub fn register<T: self::Echo + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
-    ) -> Result<(), ::drpc::Error> {
+    ) -> ::core::result::Result<(), ::drpc::Error> {
         {
             let service = service.clone();
             mux.register(UNARY_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
@@ -268,10 +280,13 @@ pub mod echo_drpc {
         Ok(())
     }
     #[allow(dead_code)]
-    fn http_decode<M: ::prost::Message + Default, C: ::drpc_http::encoding::JsonCodec<M>>(
+    fn http_decode<
+        M: ::prost::Message + ::core::default::Default,
+        C: ::drpc_http::encoding::JsonCodec<M>,
+    >(
         input: ::bytes::Bytes,
         encoding: ::drpc_http::protocol::Encoding,
-    ) -> Result<M, ::drpc::Status> {
+    ) -> ::core::result::Result<M, ::drpc::Status> {
         match encoding {
             ::drpc_http::protocol::Encoding::Protobuf => decode(input).map_err(status),
             ::drpc_http::protocol::Encoding::Json => C::decode(&input),
@@ -281,7 +296,7 @@ pub mod echo_drpc {
     fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
         message: &M,
         encoding: ::drpc_http::protocol::Encoding,
-    ) -> Result<::bytes::Bytes, ::drpc::Status> {
+    ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
         match encoding {
             ::drpc_http::protocol::Encoding::Protobuf => {
                 if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
@@ -296,9 +311,12 @@ pub mod echo_drpc {
     pub fn register_http<T: self::Echo + 'static, C>(
         mux: &mut ::drpc_http::service::Mux,
         service: ::std::sync::Arc<T>,
-    ) -> Result<(), ::drpc::Error>
+    ) -> ::core::result::Result<(), ::drpc::Error>
     where
-        C: Send + Sync + 'static + ::drpc_http::encoding::JsonCodec<super::Payload>,
+        C: ::core::marker::Send
+            + ::core::marker::Sync
+            + 'static
+            + ::drpc_http::encoding::JsonCodec<super::Payload>,
     {
         {
             let service = service.clone();
@@ -311,7 +329,8 @@ pub mod echo_drpc {
                         cancellation: ctx.cancellation,
                     };
                     let output = service.unary(ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding).map_err(Into::into)
+                    http_encode::<super::Payload, C>(&output, encoding)
+                        .map_err(::core::convert::Into::into)
                 }
             })?;
         }
@@ -335,7 +354,7 @@ pub mod echo_drpc {
                     service
                         .server_stream(ctx, input, output)
                         .await
-                        .map_err(Into::into)
+                        .map_err(::core::convert::Into::into)
                 }
             })?;
         }
@@ -362,7 +381,8 @@ pub mod echo_drpc {
                         cancellation: ctx.cancellation,
                     };
                     let output = service.r#type(ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding).map_err(Into::into)
+                    http_encode::<super::Payload, C>(&output, encoding)
+                        .map_err(::core::convert::Into::into)
                 }
             })?;
         }
@@ -374,14 +394,16 @@ pub mod echo_drpc {
     }
     impl<R: ::drpc::RpcRecv> ServerStreamClientRecv<R> {
         ///Receive one message. Dropping before delivery consumes nothing.
-        pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Error> {
+        pub async fn recv(
+            &mut self,
+        ) -> ::core::result::Result<::core::option::Option<super::Payload>, ::drpc::Error> {
             match self.inner.recv().await? {
                 Some(bytes) => Ok(Some(decode(bytes)?)),
                 None => Ok(None),
             }
         }
         ///Wait for terminal status without consuming it; dropping does not cancel.
-        pub async fn finish(&self) -> Result<(), ::drpc::Error> {
+        pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
     }
@@ -393,7 +415,7 @@ pub mod echo_drpc {
             encode: fn(
                 &super::Payload,
                 ::drpc_http::protocol::Encoding,
-            ) -> Result<::bytes::Bytes, ::drpc::Status>,
+            ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status>,
         },
     }
     ///Typed server output over DRPC or HTTP, preserving the service method signature.
@@ -402,7 +424,10 @@ pub mod echo_drpc {
     }
     impl ServerStreamServerSend {
         ///Send one encoded response with backpressure. Accepted DRPC sends survive dropping this future; a pending HTTP send is not queued if its future is dropped.
-        pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Status> {
+        pub async fn send(
+            &mut self,
+            message: &super::Payload,
+        ) -> ::core::result::Result<(), ::drpc::Status> {
             match &mut self.inner {
                 ServerStreamServerSendInner::Drpc(inner) => {
                     inner.send(encode(message)).await.map_err(status)
@@ -412,13 +437,13 @@ pub mod echo_drpc {
                     encoding,
                     encode,
                 } => sender
-                    .send_with(|| encode(message, *encoding).map_err(Into::into))
+                    .send_with(|| encode(message, *encoding).map_err(::core::convert::Into::into))
                     .await
                     .map_err(|error| ::drpc::Status::new(error.code, error.message)),
             }
         }
         ///Half-close DRPC output; accepted closes survive dropping this future. HTTP CloseSend completes immediately as a no-op like Go's HTTP stream.
-        pub async fn close_send(&mut self) -> Result<(), ::drpc::Status> {
+        pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             match &mut self.inner {
                 ServerStreamServerSendInner::Drpc(inner) => {
                     inner.close_send().await.map_err(status)
@@ -433,7 +458,10 @@ pub mod echo_drpc {
     }
     impl ClientStreamServerRecv {
         ///Receive one message. Dropping before delivery consumes nothing.
-        pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Status> {
+        pub async fn recv(
+            &mut self,
+        ) -> ::core::result::Result<::core::option::Option<super::Payload>, ::drpc::Status>
+        {
             match self.inner.recv().await.map_err(status)? {
                 Some(bytes) => Ok(Some(decode(bytes).map_err(status)?)),
                 None => Ok(None),
@@ -446,11 +474,14 @@ pub mod echo_drpc {
     }
     impl<S: ::drpc::RpcStream> ClientStreamClientSend<S> {
         ///Enqueue a request; accepted sends survive dropping this future.
-        pub async fn send(&mut self, input: &super::Payload) -> Result<(), ::drpc::Error> {
+        pub async fn send(
+            &mut self,
+            input: &super::Payload,
+        ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(input)).await
         }
         ///Half-close and receive the single response. Dropping cancels the call.
-        pub async fn finish(mut self) -> Result<super::Payload, ::drpc::Error> {
+        pub async fn finish(mut self) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             self.inner.close_send().await?;
             let bytes = self
                 .inner
@@ -470,11 +501,14 @@ pub mod echo_drpc {
     }
     impl<S: ::drpc::RpcSend> BidiClientSendHalf<S> {
         ///Enqueue a message; accepted sends survive dropping the future.
-        pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Error> {
+        pub async fn send(
+            &mut self,
+            message: &super::Payload,
+        ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
         }
         ///Enqueue a half-close; accepted closes survive dropping the future.
-        pub async fn close_send(&mut self) -> Result<(), ::drpc::Error> {
+        pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
     }
@@ -484,14 +518,16 @@ pub mod echo_drpc {
     }
     impl<R: ::drpc::RpcRecv> BidiClientRecv<R> {
         ///Receive one message. Dropping before delivery consumes nothing.
-        pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Error> {
+        pub async fn recv(
+            &mut self,
+        ) -> ::core::result::Result<::core::option::Option<super::Payload>, ::drpc::Error> {
             match self.inner.recv().await? {
                 Some(bytes) => Ok(Some(decode(bytes)?)),
                 None => Ok(None),
             }
         }
         ///Wait for terminal status without consuming it; dropping does not cancel.
-        pub async fn finish(&self) -> Result<(), ::drpc::Error> {
+        pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
     }
@@ -501,11 +537,14 @@ pub mod echo_drpc {
     }
     impl BidiServerSend {
         ///Enqueue a message; accepted sends survive dropping the future.
-        pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Status> {
+        pub async fn send(
+            &mut self,
+            message: &super::Payload,
+        ) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.send(encode(message)).await.map_err(status)
         }
         ///Enqueue a half-close; accepted closes survive dropping the future.
-        pub async fn close_send(&mut self) -> Result<(), ::drpc::Status> {
+        pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
     }
@@ -515,7 +554,10 @@ pub mod echo_drpc {
     }
     impl BidiServerRecv {
         ///Receive one message. Dropping before delivery consumes nothing.
-        pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Status> {
+        pub async fn recv(
+            &mut self,
+        ) -> ::core::result::Result<::core::option::Option<super::Payload>, ::drpc::Status>
+        {
             match self.inner.recv().await.map_err(status)? {
                 Some(bytes) => Ok(Some(decode(bytes).map_err(status)?)),
                 None => Ok(None),
@@ -528,22 +570,27 @@ pub mod echo_drpc {
     }
     impl<S: ::drpc::RpcStream> BidiClientStream<S> {
         ///Enqueue a message; dropping after enqueue does not interrupt delivery.
-        pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Error> {
+        pub async fn send(
+            &mut self,
+            message: &super::Payload,
+        ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
         }
         ///Receive without consuming an undelivered message if dropped.
-        pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Error> {
+        pub async fn recv(
+            &mut self,
+        ) -> ::core::result::Result<::core::option::Option<super::Payload>, ::drpc::Error> {
             match self.inner.recv().await? {
                 Some(bytes) => Ok(Some(decode(bytes)?)),
                 None => Ok(None),
             }
         }
         ///Half-close; after enqueue the driver completes it even if dropped.
-        pub async fn close_send(&mut self) -> Result<(), ::drpc::Error> {
+        pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
         ///Wait for terminal status; dropping this wait consumes nothing.
-        pub async fn finish(&self) -> Result<(), ::drpc::Error> {
+        pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
         ///Transfer independently spawnable owned halves.
@@ -561,22 +608,28 @@ pub mod echo_drpc {
     }
     impl BidiServerStream {
         ///Enqueue a message; dropping after enqueue does not interrupt delivery.
-        pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Status> {
+        pub async fn send(
+            &mut self,
+            message: &super::Payload,
+        ) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.send(encode(message)).await.map_err(status)
         }
         ///Receive without consuming an undelivered message if dropped.
-        pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Status> {
+        pub async fn recv(
+            &mut self,
+        ) -> ::core::result::Result<::core::option::Option<super::Payload>, ::drpc::Status>
+        {
             match self.inner.recv().await.map_err(status)? {
                 Some(bytes) => Ok(Some(decode(bytes).map_err(status)?)),
                 None => Ok(None),
             }
         }
         ///Half-close; after enqueue the driver completes it even if dropped.
-        pub async fn close_send(&mut self) -> Result<(), ::drpc::Status> {
+        pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
         ///Wait for terminal status; dropping this wait consumes nothing.
-        pub async fn finish(&self) -> Result<(), ::drpc::Status> {
+        pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.finish().await.map_err(status)
         }
         ///Transfer independently spawnable owned halves.
@@ -604,7 +657,9 @@ pub mod other_drpc {
         message.encode_to_vec().into()
     }
     #[allow(dead_code)]
-    fn decode<M: ::prost::Message + Default>(bytes: ::bytes::Bytes) -> Result<M, ::drpc::Error> {
+    fn decode<M: ::prost::Message + ::core::default::Default>(
+        bytes: ::bytes::Bytes,
+    ) -> ::core::result::Result<M, ::drpc::Error> {
         M::decode(bytes).map_err(|error| ::drpc::Error::Decode(error.to_string().into()))
     }
     #[allow(dead_code)]
@@ -637,7 +692,7 @@ pub mod other_drpc {
         pub async fn new_rpc(
             &self,
             input: &super::Payload,
-        ) -> Result<super::Payload, ::drpc::Error> {
+        ) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
                     .unary(
@@ -652,7 +707,7 @@ pub mod other_drpc {
         pub async fn new_rpc_rpc(
             &self,
             input: &super::Payload,
-        ) -> Result<super::Payload, ::drpc::Error> {
+        ) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
                     .unary(
@@ -667,7 +722,7 @@ pub mod other_drpc {
         pub async fn with_options_rpc(
             &self,
             input: &super::Payload,
-        ) -> Result<super::Payload, ::drpc::Error> {
+        ) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
                     .unary(
@@ -680,14 +735,15 @@ pub mod other_drpc {
         }
     }
     ///Implement service methods; omitted methods return code 12.
-    pub trait Other: Send + Sync {
+    pub trait Other: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn new_rpc(
             &self,
             _ctx: ::drpc::Ctx,
             _input: super::Payload,
-        ) -> impl ::core::future::Future<Output = Result<super::Payload, ::drpc::Status>> + Send
-        {
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<super::Payload, ::drpc::Status>,
+        > + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
         ///Handle a unary RPC.
@@ -695,8 +751,9 @@ pub mod other_drpc {
             &self,
             _ctx: ::drpc::Ctx,
             _input: super::Payload,
-        ) -> impl ::core::future::Future<Output = Result<super::Payload, ::drpc::Status>> + Send
-        {
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<super::Payload, ::drpc::Status>,
+        > + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
         ///Handle a unary RPC.
@@ -704,8 +761,9 @@ pub mod other_drpc {
             &self,
             _ctx: ::drpc::Ctx,
             _input: super::Payload,
-        ) -> impl ::core::future::Future<Output = Result<super::Payload, ::drpc::Status>> + Send
-        {
+        ) -> impl ::core::future::Future<
+            Output = ::core::result::Result<super::Payload, ::drpc::Status>,
+        > + ::core::marker::Send {
             async { Err(::drpc::Status::new(12, "method not implemented")) }
         }
     }
@@ -713,7 +771,7 @@ pub mod other_drpc {
     pub fn register<T: self::Other + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
-    ) -> Result<(), ::drpc::Error> {
+    ) -> ::core::result::Result<(), ::drpc::Error> {
         {
             let service = service.clone();
             mux.register(NEW_RPC_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
@@ -774,10 +832,13 @@ pub mod other_drpc {
         Ok(())
     }
     #[allow(dead_code)]
-    fn http_decode<M: ::prost::Message + Default, C: ::drpc_http::encoding::JsonCodec<M>>(
+    fn http_decode<
+        M: ::prost::Message + ::core::default::Default,
+        C: ::drpc_http::encoding::JsonCodec<M>,
+    >(
         input: ::bytes::Bytes,
         encoding: ::drpc_http::protocol::Encoding,
-    ) -> Result<M, ::drpc::Status> {
+    ) -> ::core::result::Result<M, ::drpc::Status> {
         match encoding {
             ::drpc_http::protocol::Encoding::Protobuf => decode(input).map_err(status),
             ::drpc_http::protocol::Encoding::Json => C::decode(&input),
@@ -787,7 +848,7 @@ pub mod other_drpc {
     fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
         message: &M,
         encoding: ::drpc_http::protocol::Encoding,
-    ) -> Result<::bytes::Bytes, ::drpc::Status> {
+    ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
         match encoding {
             ::drpc_http::protocol::Encoding::Protobuf => {
                 if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
@@ -802,9 +863,12 @@ pub mod other_drpc {
     pub fn register_http<T: self::Other + 'static, C>(
         mux: &mut ::drpc_http::service::Mux,
         service: ::std::sync::Arc<T>,
-    ) -> Result<(), ::drpc::Error>
+    ) -> ::core::result::Result<(), ::drpc::Error>
     where
-        C: Send + Sync + 'static + ::drpc_http::encoding::JsonCodec<super::Payload>,
+        C: ::core::marker::Send
+            + ::core::marker::Sync
+            + 'static
+            + ::drpc_http::encoding::JsonCodec<super::Payload>,
     {
         {
             let service = service.clone();
@@ -817,7 +881,8 @@ pub mod other_drpc {
                         cancellation: ctx.cancellation,
                     };
                     let output = service.new_rpc(ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding).map_err(Into::into)
+                    http_encode::<super::Payload, C>(&output, encoding)
+                        .map_err(::core::convert::Into::into)
                 }
             })?;
         }
@@ -832,7 +897,8 @@ pub mod other_drpc {
                         cancellation: ctx.cancellation,
                     };
                     let output = service.new_rpc_rpc(ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding).map_err(Into::into)
+                    http_encode::<super::Payload, C>(&output, encoding)
+                        .map_err(::core::convert::Into::into)
                 }
             })?;
         }
@@ -847,7 +913,8 @@ pub mod other_drpc {
                         cancellation: ctx.cancellation,
                     };
                     let output = service.with_options_rpc(ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding).map_err(Into::into)
+                    http_encode::<super::Payload, C>(&output, encoding)
+                        .map_err(::core::convert::Into::into)
                 }
             })?;
         }

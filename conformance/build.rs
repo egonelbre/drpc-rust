@@ -7,7 +7,11 @@ fn main() -> std::io::Result<()> {
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")
         .include_file("bindings.rs")
         .compile_protos(
-            &["proto/echo.proto", "proto/keywords.proto"],
+            &[
+                "proto/echo.proto",
+                "proto/keywords.proto",
+                "proto/collisions.proto",
+            ],
             &[
                 std::path::PathBuf::from("proto"),
                 protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
@@ -24,7 +28,11 @@ fn main() -> std::io::Result<()> {
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")
         .include_file("bindings.rs")
         .compile_protos(
-            &["proto/echo.proto", "proto/keywords.proto"],
+            &[
+                "proto/echo.proto",
+                "proto/keywords.proto",
+                "proto/collisions.proto",
+            ],
             &[
                 std::path::PathBuf::from("proto"),
                 protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
