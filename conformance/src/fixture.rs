@@ -35,3 +35,23 @@ impl Echo for EchoService {
         Ok(())
     }
 }
+
+/// Byte echo router used by transport benchmarks and stress tests.
+pub fn raw_router() -> std::sync::Arc<drpc::Mux> {
+    let mut mux = drpc::Mux::new();
+    mux.register("/echo", |_, mut stream| async move {
+        while let Some(bytes) = stream
+            .recv()
+            .await
+            .map_err(|e| Status::new(0, e.to_string()))?
+        {
+            stream
+                .send(bytes)
+                .await
+                .map_err(|e| Status::new(0, e.to_string()))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    std::sync::Arc::new(mux)
+}
