@@ -3092,3 +3092,148 @@ async fn repeated_shutdown_waiters_do_not_extend_the_original_grace() {
     .await
     .expect("repeated shutdown failed to tear down a wedged write");
 }
+
+#[tokio::test(start_paused = true)]
+async fn dropped_unary_receive_wait_cancels_and_reuses_connection() {
+    for response_started in [false, true] {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (io, peer) = tokio::io::duplex(128);
+            let client = Client::attach(
+                io,
+                ConnectionOptions {
+                    soft_cancel: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let server = tokio::spawn(async move {
+                let mut peer = Peer::new(peer);
+                assert_eq!(peer.recv().await.kind, Kind::Invoke);
+                let request = peer.recv().await;
+                assert_eq!(request.kind, Kind::Message);
+                assert_eq!(request.data, "accepted");
+                assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+                if response_started {
+                    peer.send(1, 1, Kind::Message, "response").await;
+                }
+                // Withhold either the response or its CloseSend. Dropping unary
+                // must cancel even if it has already received one response.
+                let cancel = peer.recv().await;
+                assert_eq!(cancel.kind, Kind::Cancel);
+                assert!(cancel.control);
+                assert_eq!(
+                    cancel.id,
+                    Id {
+                        stream: 1,
+                        message: 4
+                    }
+                );
+                peer.echo(2).await;
+                peer
+            });
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(1),
+                    client.unary(
+                        "/unary",
+                        CallOptions::default(),
+                        Bytes::from_static(b"accepted")
+                    )
+                )
+                .await
+                .is_err()
+            );
+            assert_eq!(
+                client
+                    .unary(
+                        "/echo",
+                        CallOptions::default(),
+                        Bytes::from_static(b"reused")
+                    )
+                    .await
+                    .unwrap(),
+                "reused"
+            );
+            let _peer = server.await.unwrap();
+            client.shutdown().await.unwrap();
+        })
+        .await
+        .expect("dropped unary receive wait prevented reuse");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropped_unary_partial_send_finishes_frame_then_cancels_and_reuses() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let gate = Gate::new();
+        // Split size two: the /u Invoke takes six bytes, followed by the
+        // Message header and one payload byte. Stall inside that first frame.
+        gate.allow(11);
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                split_size: 2,
+                soft_cancel: true,
+                soft_cancel_grace: Duration::from_millis(50),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let server = tokio::spawn(async move {
+            let mut peer = Peer::new(peer);
+            let invoke = peer.recv().await;
+            assert_eq!(invoke.kind, Kind::Invoke);
+            assert_eq!(invoke.data, "/u");
+            // The unfinished request must be discarded when Cancel advances
+            // the packet ID. No complete Message may reach the application.
+            let cancel = peer.recv().await;
+            assert_eq!(cancel.kind, Kind::Cancel);
+            assert!(cancel.control);
+            assert_eq!(
+                cancel.id,
+                Id {
+                    stream: 1,
+                    message: 3
+                }
+            );
+            peer.echo(2).await;
+            peer
+        });
+        assert!(
+            tokio::time::timeout(
+                Duration::from_millis(1),
+                client.unary(
+                    "/u",
+                    CallOptions::default(),
+                    Bytes::from_static(b"accepted")
+                )
+            )
+            .await
+            .is_err()
+        );
+        gate.blocked.notified().await;
+        assert_eq!(gate.remaining.load(Ordering::SeqCst), 0);
+        assert!(!gate.dropped.load(Ordering::SeqCst));
+        gate.allow(usize::MAX);
+        assert_eq!(
+            client
+                .unary(
+                    "/echo",
+                    CallOptions::default(),
+                    Bytes::from_static(b"reused")
+                )
+                .await
+                .unwrap(),
+            "reused"
+        );
+        let _peer = server.await.unwrap();
+        client.shutdown().await.unwrap();
+        assert!(gate.dropped.load(Ordering::SeqCst));
+    })
+    .await
+    .expect("dropped unary partial send prevented reuse");
+}

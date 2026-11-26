@@ -33,8 +33,10 @@ responses before awaiting clean completion.
 
 Accepted output belongs to the driver. Dropping a `send`, `close_send`, `close`,
 or `send_error` future after enqueue does not undo it or corrupt framing.
-Dropping `recv` before it returns consumes no message. Dropping `open` skips a
-queued request or cancels an activated call. Use `CallOptions.cancellation` and
+Dropping `recv` before it returns consumes no message. A `unary` future owns its
+stream; dropping it requests cancellation of an activated call, including while
+awaiting response completion. Dropping `open` skips a queued request or cancels
+an activated call. Use `CallOptions.cancellation` and
 `CallOptions.deadline` to express cancellation intent explicitly.
 
 Soft cancel is off by default, matching Go. Enable `soft_cancel` and optionally

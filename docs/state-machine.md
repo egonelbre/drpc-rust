@@ -199,3 +199,13 @@ The write cases compare the actual peer-visible prefix with independently
 encoded wire bytes. Each case also checks the exact retained error, transport
 destruction and rejection of reuse. This small-message matrix complements the
 extreme-ID codec fixtures; it does not enumerate every varint width or payload.
+
+
+Raw `Client::unary` owns its stream, so dropping the unary future requests
+cancellation, unlike dropping an accepted `send` while retaining the stream.
+The unary regressions time out during a partial request frame, while awaiting a
+response, and after the peer sends a response but withholds completion. With
+positive grace, the partial frame finishes before Cancel advances the packet ID;
+the peer receives no complete request. Receive-wait cases verify the request and
+CloseSend already arrived. All three inspect the Cancel packet and prove
+subsequent connection reuse. These checks use public I/O and paused time.

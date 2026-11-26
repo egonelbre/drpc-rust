@@ -486,3 +486,13 @@ Deliberate crate, pin and support-list mismatches all failed as intended; the
 restored manifest passes the full required-Go suite and Clippy. Both reviews
 passed. Fixture schema meaning and release-support evidence still require review;
 this structural check does not certify either by itself.
+
+
+The per-operation drop audit added direct raw-unary coverage, beyond the existing
+pooled-unary tests. Three public traces drop unary during a partial request frame,
+while waiting for a response and after the peer sends a response without its
+terminator. They verify accepted output, Cancel/control/IDs and connection reuse.
+Positive grace completes only the partial frame, with no complete request
+delivered. All 100 repeated runs (300 scenarios), required-Go workspace tests,
+client-only tests, Clippy and both reviews pass. README drop semantics now
+explicitly distinguish unary ownership from dropping an accepted send future.
