@@ -483,6 +483,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 true,
             );
             let abandoned = Box::pin(open.state.cancel.clone().cancelled_owned());
+            #[cfg(feature = "stats")]
+            {
+                self.transport.as_mut().ok_or(Error::Closed)?.stats = self
+                    .options
+                    .stats
+                    .as_ref()
+                    .map(|stats| stats.for_rpc(&open.path));
+            }
             let cancel = Box::pin(open.options.cancellation.0.cancelled_owned());
             let setup = if metadata.is_empty() {
                 Some((Kind::Invoke, open.path.clone()))
@@ -717,6 +725,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if packet.id.stream > active.id {
             return Err(Error::Protocol("unexpected stream ID"));
         }
+        #[cfg(feature = "stats")]
+        if let Some(stats) = self
+            .transport
+            .as_ref()
+            .and_then(|transport| transport.stats.as_ref())
+        {
+            stats.add_read(packet.data.len() as u64);
+        }
         if active.state.terminal.get().is_some() {
             return Ok(());
         }
@@ -789,6 +805,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         // are handled by the same JoinHandle policy as async handler panics.
         let mux = server.mux.clone();
         let path = packet.data;
+        #[cfg(feature = "stats")]
+        {
+            self.transport.as_mut().ok_or(Error::Closed)?.stats = self
+                .options
+                .stats
+                .as_ref()
+                .map(|stats| stats.for_rpc(&path));
+        }
         let draining = self.shutdown_deadline.is_some();
         let handler = tokio::spawn(async move {
             if draining {

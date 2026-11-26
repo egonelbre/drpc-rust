@@ -41,10 +41,25 @@ grace is unavailable or has no Go counterpart. With soft cancel enabled:
 - Error status messages also preserve arbitrary bytes, with lossy conversion
   only for display. Short payloads produce Go's synthetic invalid-data status.
 
+## Optional statistics
+
+Successful-call payload totals, metadata and remote-error accounting match the
+pinned Go client/server fixture. Headers are excluded. Client Invoke/metadata
+output counts, while server setup input precedes stream creation and does not.
+
+Failure and cancellation totals are implementation-specific: Go increments when
+passing a frame to its buffered writer; Rust increments once at the frame's first
+transport write attempt. Go can therefore count several buffered frames before
+discovering a failed transport, where Rust counts only the attempted frame. These
+counters do not represent bytes confirmed delivered to the peer. Wire-I/O observer
+events remain separate. Collection retains every distinct path for its lifetime,
+including unknown server methods, as Go does; path cardinality is unbounded.
+
 ## Dependencies and decisions
 
 Rust 1.100, edition 2024, Tokio only. Runtime payloads are `bytes::Bytes`;
 Prost belongs to generated bindings, not runtime encoding. One active RPC per
 transport. No unsafe Rust. Metadata and status are bounded by packet limits.
-Optional ecosystem adapters remain gated on a concrete consumer as specified
-in M6; they are not unconditional release requirements.
+Ecosystem adapters remain optional dependencies. The current all-parts task
+includes the named M6 pool, stats, migration and HTTP adapters; release readiness
+is tracked separately in `progress.md`.

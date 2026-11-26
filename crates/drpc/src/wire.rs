@@ -407,6 +407,10 @@ impl Writer {
     pub fn is_empty(&self) -> bool {
         self.packet.is_none()
     }
+    #[cfg(feature = "stats")]
+    pub(crate) fn frame_payload_len(&self) -> usize {
+        self.offset - self.frame_start
+    }
     pub fn at_frame_boundary(&self) -> bool {
         self.position == 0
     }

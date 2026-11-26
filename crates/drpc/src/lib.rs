@@ -6,6 +6,8 @@ mod error;
 pub mod metadata;
 pub use error::{Error, Status};
 pub mod observe;
+#[cfg(feature = "stats")]
+pub mod stats;
 
 #[cfg(feature = "conformance")]
 #[doc(hidden)]

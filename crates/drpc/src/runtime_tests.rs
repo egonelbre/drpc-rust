@@ -6,6 +6,125 @@ use bytes::Bytes;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+#[cfg(feature = "stats")]
+#[tokio::test(start_paused = true)]
+async fn stats_count_attempted_frames_once_and_skip_cancelled_suffix() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let stats = stats::Stats::default();
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(256);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                stats: Some(stats.clone()),
+                split_size: 2,
+                soft_cancel: true,
+                soft_cancel_grace: Duration::from_secs(1),
+                ..ConnectionOptions::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let cancel = Cancellation::new();
+        let stream = client
+            .open(
+                "/stats",
+                CallOptions {
+                    cancellation: cancel.clone(),
+                    ..CallOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        peer.recv().await;
+        let (mut send, recv) = stream.split();
+        gate.allow(5);
+        let sending = tokio::spawn(async move {
+            let result = send.send(Bytes::from_static(b"abcdef")).await;
+            (send, result)
+        });
+        gate.blocked.notified().await;
+        assert_eq!(stats.get(b"/stats").unwrap().written, 8);
+        for _ in 0..3 {
+            gate.allow(0);
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(stats.get(b"/stats").unwrap().written, 8);
+        // The remaining four payload bytes have not reached a frame attempt.
+        cancel.cancel();
+        tokio::task::yield_now().await;
+        gate.allow(usize::MAX);
+        let (_send, result) = sending.await.unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(peer.recv().await.kind, Kind::Cancel);
+        assert_eq!(stats.get(b"/stats").unwrap().written, 8);
+        assert!(matches!(recv.finish().await, Err(Error::Cancelled)));
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("stats frame accounting stalled");
+}
+
+#[cfg(feature = "stats")]
+#[tokio::test]
+async fn stats_include_payload_of_a_failed_first_frame_attempt() {
+    struct FailWrite(DuplexStream);
+    impl AsyncRead for FailWrite {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+    impl AsyncWrite for FailWrite {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            _bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Err(std::io::Error::other("failed write")))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    let stats = stats::Stats::default();
+    let (io, _peer) = tokio::io::duplex(16);
+    let client = Client::attach(
+        FailWrite(io),
+        ConnectionOptions {
+            stats: Some(stats.clone()),
+            split_size: 2,
+            ..ConnectionOptions::default()
+        },
+    )
+    .unwrap();
+    assert!(
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            client.open("/stats", CallOptions::default())
+        )
+        .await
+        .unwrap()
+        .is_err()
+    );
+    assert_eq!(
+        stats.get(b"/stats"),
+        Some(stats::Snapshot {
+            read: 0,
+            written: 2
+        })
+    );
+}
+
 pub(super) struct Peer {
     io: DuplexStream,
     reader: Reader,

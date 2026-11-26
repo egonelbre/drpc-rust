@@ -63,6 +63,9 @@ pub struct ConnectionOptions {
     pub inactivity_timeout: Option<Duration>,
     /// Optional borrowed-event sink; disabled by default with no event allocation.
     pub observer: Option<Arc<dyn crate::observe::Observer>>,
+    /// Optional per-RPC payload-byte collection, separate from wire-I/O events.
+    #[cfg(feature = "stats")]
+    pub stats: Option<crate::stats::Stats>,
 }
 impl Default for ConnectionOptions {
     fn default() -> Self {
@@ -78,6 +81,8 @@ impl Default for ConnectionOptions {
             shutdown_grace: Duration::from_secs(1),
             inactivity_timeout: None,
             observer: None,
+            #[cfg(feature = "stats")]
+            stats: None,
         }
     }
 }

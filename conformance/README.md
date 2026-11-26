@@ -18,6 +18,7 @@ Regenerate and verify the vectors:
 ./target/conformance/go-oracle states > conformance/vectors/states.jsonl
 ./target/conformance/go-oracle pool > conformance/vectors/pool.jsonl
 ./target/conformance/go-oracle pool-clients > conformance/vectors/pool-clients.jsonl
+./target/conformance/go-oracle stats > conformance/vectors/stats.json
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
@@ -60,3 +61,9 @@ same-key sharing, concurrent checkout, completion-before-reuse, independent
 logical close, and clearing without interrupting active streams. These fixtures
 do not model Go context values or timing races; those differ from Rust's explicit
 call options and cancellation/drop tests.
+
+The stats fixture runs actual Go clients and servers over `net.Pipe`, including
+metadata, four request sizes and a remote error. Rust repeats those calls with
+three-byte frames and a 17-byte duplex transport. Client/server per-path payload
+totals must match. Fault-path frame-attempt counting is tested separately; Go's
+buffering can produce different failure totals (see `docs/compatibility.md`).

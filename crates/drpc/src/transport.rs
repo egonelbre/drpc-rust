@@ -25,6 +25,10 @@ pub(crate) struct Transport<T> {
     writer: Writer,
     writing: bool,
     failed: Option<Error>,
+    #[cfg(feature = "stats")]
+    pub(crate) stats: Option<std::sync::Arc<crate::stats::Counters>>,
+    #[cfg(feature = "stats")]
+    counted_frame: bool,
 }
 impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
     pub(crate) fn new(io: T, limits: Limits, split: usize) -> Result<Self, Error> {
@@ -41,6 +45,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             }),
             writing: false,
             failed: None,
+            #[cfg(feature = "stats")]
+            stats: None,
+            #[cfg(feature = "stats")]
+            counted_frame: false,
         })
     }
     pub(crate) fn start(&mut self, packet: Packet) -> Result<(), Error> {
@@ -51,6 +59,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             return Err(Error::Configuration("write already active"));
         }
         self.writer.start(packet)?;
+        #[cfg(feature = "stats")]
+        {
+            self.counted_frame = false;
+        }
         self.writing = true;
         Ok(())
     }
@@ -88,11 +100,24 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
                 }
             };
         }
+        #[cfg(feature = "stats")]
+        if !self.counted_frame {
+            if let Some(stats) = &self.stats {
+                stats.add_written(self.writer.frame_payload_len() as u64);
+            }
+            self.counted_frame = true;
+        }
         match Pin::new(&mut self.io).poll_write(cx, self.writer.remaining()) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
             Poll::Ready(Ok(n)) => match self.writer.advance(n) {
-                Ok(()) => Poll::Ready(Ok(WriteProgress::Progress(n))),
+                Ok(()) => {
+                    #[cfg(feature = "stats")]
+                    if self.writer.at_frame_boundary() {
+                        self.counted_frame = false;
+                    }
+                    Poll::Ready(Ok(WriteProgress::Progress(n)))
+                }
                 Err(e) => Poll::Ready(Err(self.fail(e))),
             },
         }

@@ -10,6 +10,16 @@ use std::{alloc::System, hint::black_box};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 static PAYLOAD: [u8; 65536] = [42; 65536];
 fn main() {
+    let counters = drpc::stats::Counters::default();
+    let region = Region::new(GLOBAL);
+    for _ in 0..10_000 {
+        counters.add_read(3);
+        counters.add_written(5);
+        black_box(counters.snapshot());
+    }
+    assert_eq!(region.change().allocations, 0);
+    assert_eq!(region.change().reallocations, 0);
+    println!("stats: 10,000 counter updates/snapshots allocate nothing");
     let mut writer = Writer::new(4096);
     let region = Region::new(GLOBAL);
     for _ in 0..10000 {
