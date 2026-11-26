@@ -65,6 +65,7 @@ mod transport;
 mod accounting;
 mod connection;
 mod driver;
+mod transition;
 pub use connection::{
     CallOptions, Cancellation, Client, ConnectionOptions, RawStream, RecvHalf, SendHalf,
 };

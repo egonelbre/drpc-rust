@@ -3,6 +3,7 @@ use crate::{
     connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
     metadata,
     observe::{CancelOutcome, Event, Observer, emit},
+    transition::{self, Effect, Event as StreamEvent},
     transport::{ReadProgress, Transport, WriteProgress},
     wire::{Id, Kind, Packet},
 };
@@ -89,6 +90,50 @@ impl Active {
         if self.local_send_closed && self.recv_closed {
             self.terminate(Ok(()));
         }
+    }
+    fn transition(&mut self, event: StreamEvent, data: &Bytes) -> Result<Effect, Error> {
+        let effect = transition::transition(
+            transition::State {
+                send_closed: self.local_send_closed,
+                receive_closed: self.recv_closed,
+                terminal: self.state.terminal.get().is_some(),
+            },
+            event,
+        );
+        match effect {
+            Effect::CloseSend => {
+                self.local_send_closed = true;
+                self.state.send_closed.store(true, Ordering::Release);
+                self.half_finished();
+            }
+            Effect::Close => self.terminate(Err(Error::Closed)),
+            Effect::ErrorSent => {
+                self.state.send_closed.store(true, Ordering::Release);
+                self.terminate(Err(Error::ErrorSent));
+            }
+            Effect::ReceiveClosed => {
+                self.recv_closed = true;
+                self.end_receive(Ok(()));
+                self.half_finished();
+            }
+            Effect::RemoteClosed => {
+                self.end_receive(Ok(()));
+                self.terminate(Err(Error::Closed));
+                self.remote_stop = true;
+            }
+            Effect::RemoteError | Effect::RemoteCancel => {
+                self.state.send_closed.store(true, Ordering::Release);
+                self.terminate(Err(if effect == Effect::RemoteCancel {
+                    Error::Cancelled
+                } else {
+                    Error::Remote(Status::decode(data))
+                }));
+                self.remote_stop = true;
+            }
+            Effect::Protocol(message) => return Err(Error::Protocol(message)),
+            Effect::Ignore | Effect::Send | Effect::SendClosed | Effect::Deliver => {}
+        }
+        Ok(effect)
     }
     fn packet(&mut self, kind: Kind, data: Bytes) -> Result<Packet, Error> {
         self.next_message = self
@@ -570,14 +615,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if queued.is_none()
             && let Some((kind, data)) = active.setup.take()
         {
-            if kind == Kind::CloseSend {
-                active.local_send_closed = true;
-                active.state.send_closed.store(true, Ordering::Release);
-                active.half_finished();
-            }
-            if kind == Kind::Error {
-                active.state.send_closed.store(true, Ordering::Release);
-                active.terminate(Err(Error::ErrorSent));
+            if matches!(kind, Kind::CloseSend | Kind::Error) {
+                active.transition(StreamEvent::Local(kind), &data)?;
             }
             let packet = active.packet(kind, data)?;
             active.pending = Some(Pending {
@@ -596,27 +635,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(Some(c)) => c,
             }
         };
-        if active.local_send_closed && command.kind == Kind::Message {
-            let _ = command.reply.send(Err(Error::SendClosed));
-            return Poll::Ready(Ok(()));
-        }
-        if active.local_send_closed && command.kind == Kind::CloseSend {
-            let _ = command.reply.send(Ok(()));
-            return Poll::Ready(Ok(()));
-        }
-        match command.kind {
-            Kind::CloseSend => {
-                active.local_send_closed = true;
-                active.state.send_closed.store(true, Ordering::Release);
-                active.half_finished();
+        match active.transition(StreamEvent::Local(command.kind), &command.data)? {
+            Effect::SendClosed => {
+                let _ = command.reply.send(Err(Error::SendClosed));
+                return Poll::Ready(Ok(()));
             }
-            Kind::Close => active.terminate(Err(Error::Closed)),
-            Kind::Error => {
-                active.state.send_closed.store(true, Ordering::Release);
-                active.terminate(Err(Error::ErrorSent));
+            Effect::Ignore => {
+                let _ = command.reply.send(Ok(()));
+                return Poll::Ready(Ok(()));
             }
-            Kind::Message => {}
-            _ => return Poll::Ready(Err(Error::Protocol("invalid local command"))),
+            _ => {}
         }
         let packet = active.packet(command.kind, command.data)?;
         active.pending = Some(Pending {
@@ -754,37 +782,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             stats.add_read(packet.data.len() as u64);
         }
-        if active.state.terminal.get().is_some() {
-            return Ok(());
-        }
-        match packet.kind {
-            Kind::Message => {
-                if !active.recv_closed {
-                    active.inbound = Some(packet.data);
-                }
-            }
-            Kind::CloseSend => {
-                active.recv_closed = true;
-                active.end_receive(Ok(()));
-                active.half_finished();
-            }
-            Kind::Close => {
-                active.end_receive(Ok(()));
-                active.terminate(Err(Error::Closed));
-                active.remote_stop = true;
-            }
-            Kind::Error | Kind::Cancel => {
-                active.state.send_closed.store(true, Ordering::Release);
-                active.terminate(Err(if packet.kind == Kind::Cancel {
-                    Error::Cancelled
-                } else {
-                    Error::Remote(Status::decode(&packet.data))
-                }));
-                active.remote_stop = true;
-            }
-            Kind::Invoke => return Err(Error::Protocol("invoke on existing stream")),
-            _ if packet.control => {}
-            _ => return Err(Error::Protocol("unknown packet kind")),
+        if active.transition(
+            StreamEvent::Remote {
+                kind: packet.kind,
+                control: packet.control,
+            },
+            &packet.data,
+        )? == Effect::Deliver
+        {
+            active.inbound = Some(packet.data);
         }
         Ok(())
     }

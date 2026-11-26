@@ -181,3 +181,14 @@ matrix's denied naming warnings. A narrow declaration-only allowance preserves
 its existing public spelling instead of renaming the client. The `Self` service
 now compiles across all shapes and both generators; a typed call through its
 escaped public names returns the expected default status and joins its server.
+
+Accepted-command and active-stream packet decisions now share one payload-free,
+allocation-free transition function. An independent table enumerates all 6,144
+combinations of half-state, terminal state, kind and direction/control bit. The
+full required-Go suite and Clippy pass, and both implementation reviews found no
+actionable issue. Upstream main still matches the pinned Go revision. This is an
+increment toward the planned exhaustive lifecycle model; cancellation, transport
+progress and supervisor events still need that treatment.
+A 31-second flush-fault fuzz campaign completed 235,545 inputs without a finding.
+Allocation checks remain at zero for framing and 59 allocations/14,495 bytes per
+unary call.

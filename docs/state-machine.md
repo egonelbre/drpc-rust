@@ -73,3 +73,17 @@ result remains separate from that send result. Flush failure destroys the
 connection while preserving the first stream terminal reason. Remote cancellation
 also takes precedence over a flush failure in the pending send result; that does
 not make the failed transport reusable.
+
+## Decision coverage
+
+`transition::transition` is the allocation-free decision function for accepted
+local commands and packets on the active stream ID. Its completeness test checks
+all eight combinations of the two half-close bits and terminal bit against all
+256 kind values, with both remote control-bit values (6,144 decisions). Expected
+rows are written independently; the Go state traces check the applied effects
+and externally observable results through the public client.
+
+This is not yet an exhaustive lifecycle model. Stream-ID routing, invocation,
+local cancellation/deadlines, transport progress and supervisor shutdown remain
+in the driver and are covered by scenario and fault-schedule tests. In particular,
+a terminal decision does not imply that a pending flush has finished.
