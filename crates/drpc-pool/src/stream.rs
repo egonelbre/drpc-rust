@@ -95,3 +95,44 @@ async fn wait_returned(receiver: &watch::Receiver<bool>) -> Result<(), Error> {
     }
     Ok(())
 }
+
+impl drpc::RpcStream for PooledStream {
+    type SendHalf = SendHalf;
+    type RecvHalf = PooledRecvHalf;
+    fn split(self) -> (Self::SendHalf, Self::RecvHalf) {
+        self.split()
+    }
+}
+impl drpc::RpcSend for PooledStream {
+    async fn send(&mut self, data: Bytes) -> Result<(), Error> {
+        self.send(data).await
+    }
+    async fn close_send(&mut self) -> Result<(), Error> {
+        self.close_send().await
+    }
+    async fn close(&mut self) -> Result<(), Error> {
+        self.close().await
+    }
+    async fn send_error(&mut self, status: Status) -> Result<(), Error> {
+        self.send_error(status).await
+    }
+    fn cancel(&self) {
+        self.cancel();
+    }
+}
+impl drpc::RpcRecv for PooledStream {
+    async fn recv(&mut self) -> Result<Option<Bytes>, Error> {
+        self.recv().await
+    }
+    async fn finish(&self) -> Result<(), Error> {
+        self.finish().await
+    }
+}
+impl drpc::RpcRecv for PooledRecvHalf {
+    async fn recv(&mut self) -> Result<Option<Bytes>, Error> {
+        self.recv().await
+    }
+    async fn finish(&self) -> Result<(), Error> {
+        self.finish().await
+    }
+}

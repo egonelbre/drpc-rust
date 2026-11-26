@@ -6,6 +6,8 @@ pub struct Payload {
 }
 ///Typed DRPC bindings for this service.
 pub mod echo_drpc {
+    #[allow(unused_imports)]
+    use ::drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _, RpcStream as _};
     ///Canonical RPC wire path.
     pub const UNARY_RPC: &str = "/matrix.Echo/Unary";
     ///Canonical RPC wire path.
@@ -31,15 +33,15 @@ pub mod echo_drpc {
             other => ::drpc::Status::new(0, other.to_string()),
         }
     }
-    ///Cloneable typed client for one underlying connection.
+    ///Cloneable typed client over a DRPC connection adapter.
     #[derive(Clone)]
-    pub struct EchoClient {
-        conn: ::drpc::Client,
+    pub struct EchoClient<C: ::drpc::RpcConnection = ::drpc::Client> {
+        conn: C,
         options: ::drpc::CallOptions,
     }
-    impl EchoClient {
+    impl<C: ::drpc::RpcConnection> EchoClient<C> {
         ///Wrap an existing DRPC connection.
-        pub fn new(conn: ::drpc::Client) -> Self {
+        pub fn new(conn: C) -> Self {
             Self {
                 conn,
                 options: ::drpc::CallOptions::default(),
@@ -54,7 +56,11 @@ pub mod echo_drpc {
         pub async fn unary(&self, input: &super::Payload) -> Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
-                    .unary(UNARY_RPC, self.options.clone(), encode(input))
+                    .unary(
+                        ::bytes::Bytes::from_static(UNARY_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
                     .await?,
             )
         }
@@ -62,10 +68,18 @@ pub mod echo_drpc {
         pub async fn server_stream(
             &self,
             input: &super::Payload,
-        ) -> Result<ServerStreamClientRecv, ::drpc::Error> {
+        ) -> Result<
+            ServerStreamClientRecv<
+                <<C as ::drpc::RpcConnection>::Stream as ::drpc::RpcStream>::RecvHalf,
+            >,
+            ::drpc::Error,
+        > {
             let mut stream = self
                 .conn
-                .open(SERVER_STREAM_RPC, self.options.clone())
+                .open(
+                    ::bytes::Bytes::from_static(SERVER_STREAM_RPC.as_bytes()),
+                    self.options.clone(),
+                )
                 .await?;
             stream.send(encode(input)).await?;
             stream.close_send().await?;
@@ -73,18 +87,29 @@ pub mod echo_drpc {
             Ok(ServerStreamClientRecv { inner })
         }
         ///Open a client-streaming RPC. Dropping the result cancels it.
-        pub async fn client_stream(&self) -> Result<ClientStreamClientSend, ::drpc::Error> {
+        pub async fn client_stream(
+            &self,
+        ) -> Result<ClientStreamClientSend<C::Stream>, ::drpc::Error> {
             Ok(ClientStreamClientSend {
                 inner: self
                     .conn
-                    .open(CLIENT_STREAM_RPC, self.options.clone())
+                    .open(
+                        ::bytes::Bytes::from_static(CLIENT_STREAM_RPC.as_bytes()),
+                        self.options.clone(),
+                    )
                     .await?,
             })
         }
         ///Open a bidirectional call. Dropping the result cancels it.
-        pub async fn bidi(&self) -> Result<BidiClientStream, ::drpc::Error> {
+        pub async fn bidi(&self) -> Result<BidiClientStream<C::Stream>, ::drpc::Error> {
             Ok(BidiClientStream {
-                inner: self.conn.open(BIDI_RPC, self.options.clone()).await?,
+                inner: self
+                    .conn
+                    .open(
+                        ::bytes::Bytes::from_static(BIDI_RPC.as_bytes()),
+                        self.options.clone(),
+                    )
+                    .await?,
             })
         }
         ///Invoke one request/response RPC. Dropping cancels the owned call.
@@ -94,7 +119,11 @@ pub mod echo_drpc {
         ) -> Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
-                    .unary(TYPE_RPC, self.options.clone(), encode(input))
+                    .unary(
+                        ::bytes::Bytes::from_static(TYPE_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
                     .await?,
             )
         }
@@ -233,10 +262,10 @@ pub mod echo_drpc {
         Ok(())
     }
     ///Owned typed receiving half.
-    pub struct ServerStreamClientRecv {
-        inner: ::drpc::RecvHalf,
+    pub struct ServerStreamClientRecv<R: ::drpc::RpcRecv = ::drpc::RecvHalf> {
+        inner: R,
     }
-    impl ServerStreamClientRecv {
+    impl<R: ::drpc::RpcRecv> ServerStreamClientRecv<R> {
         ///Receive one message. Dropping before delivery consumes nothing.
         pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Error> {
             match self.inner.recv().await? {
@@ -277,10 +306,10 @@ pub mod echo_drpc {
         }
     }
     ///Typed client-streaming call.
-    pub struct ClientStreamClientSend {
-        inner: ::drpc::RawStream,
+    pub struct ClientStreamClientSend<S: ::drpc::RpcStream = ::drpc::RawStream> {
+        inner: S,
     }
-    impl ClientStreamClientSend {
+    impl<S: ::drpc::RpcStream> ClientStreamClientSend<S> {
         ///Enqueue a request; accepted sends survive dropping this future.
         pub async fn send(&mut self, input: &super::Payload) -> Result<(), ::drpc::Error> {
             self.inner.send(encode(input)).await
@@ -301,10 +330,10 @@ pub mod echo_drpc {
         }
     }
     ///Owned typed sending half.
-    pub struct BidiClientSendHalf {
-        inner: ::drpc::SendHalf,
+    pub struct BidiClientSendHalf<S: ::drpc::RpcSend = ::drpc::SendHalf> {
+        inner: S,
     }
-    impl BidiClientSendHalf {
+    impl<S: ::drpc::RpcSend> BidiClientSendHalf<S> {
         ///Enqueue a message; accepted sends survive dropping the future.
         pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
@@ -315,10 +344,10 @@ pub mod echo_drpc {
         }
     }
     ///Owned typed receiving half.
-    pub struct BidiClientRecv {
-        inner: ::drpc::RecvHalf,
+    pub struct BidiClientRecv<R: ::drpc::RpcRecv = ::drpc::RecvHalf> {
+        inner: R,
     }
-    impl BidiClientRecv {
+    impl<R: ::drpc::RpcRecv> BidiClientRecv<R> {
         ///Receive one message. Dropping before delivery consumes nothing.
         pub async fn recv(&mut self) -> Result<Option<super::Payload>, ::drpc::Error> {
             match self.inner.recv().await? {
@@ -359,10 +388,10 @@ pub mod echo_drpc {
         }
     }
     ///Owned typed bidirectional call.
-    pub struct BidiClientStream {
-        inner: ::drpc::RawStream,
+    pub struct BidiClientStream<S: ::drpc::RpcStream = ::drpc::RawStream> {
+        inner: S,
     }
-    impl BidiClientStream {
+    impl<S: ::drpc::RpcStream> BidiClientStream<S> {
         ///Enqueue a message; dropping after enqueue does not interrupt delivery.
         pub async fn send(&mut self, message: &super::Payload) -> Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
@@ -383,7 +412,7 @@ pub mod echo_drpc {
             self.inner.finish().await
         }
         ///Transfer independently spawnable owned halves.
-        pub fn split(self) -> (BidiClientSendHalf, BidiClientRecv) {
+        pub fn split(self) -> (BidiClientSendHalf<S::SendHalf>, BidiClientRecv<S::RecvHalf>) {
             let (send, recv) = self.inner.split();
             (
                 BidiClientSendHalf { inner: send },
@@ -427,6 +456,8 @@ pub mod echo_drpc {
 }
 ///Typed DRPC bindings for this service.
 pub mod other_drpc {
+    #[allow(unused_imports)]
+    use ::drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _, RpcStream as _};
     ///Canonical RPC wire path.
     pub const NEW_RPC_RPC: &str = "/matrix.Other/New";
     ///Canonical RPC wire path.
@@ -448,15 +479,15 @@ pub mod other_drpc {
             other => ::drpc::Status::new(0, other.to_string()),
         }
     }
-    ///Cloneable typed client for one underlying connection.
+    ///Cloneable typed client over a DRPC connection adapter.
     #[derive(Clone)]
-    pub struct OtherClient {
-        conn: ::drpc::Client,
+    pub struct OtherClient<C: ::drpc::RpcConnection = ::drpc::Client> {
+        conn: C,
         options: ::drpc::CallOptions,
     }
-    impl OtherClient {
+    impl<C: ::drpc::RpcConnection> OtherClient<C> {
         ///Wrap an existing DRPC connection.
-        pub fn new(conn: ::drpc::Client) -> Self {
+        pub fn new(conn: C) -> Self {
             Self {
                 conn,
                 options: ::drpc::CallOptions::default(),
@@ -474,7 +505,11 @@ pub mod other_drpc {
         ) -> Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
-                    .unary(NEW_RPC_RPC, self.options.clone(), encode(input))
+                    .unary(
+                        ::bytes::Bytes::from_static(NEW_RPC_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
                     .await?,
             )
         }
@@ -485,7 +520,11 @@ pub mod other_drpc {
         ) -> Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
-                    .unary(NEW_RPC_RPC_RPC, self.options.clone(), encode(input))
+                    .unary(
+                        ::bytes::Bytes::from_static(NEW_RPC_RPC_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
                     .await?,
             )
         }
@@ -496,7 +535,11 @@ pub mod other_drpc {
         ) -> Result<super::Payload, ::drpc::Error> {
             decode(
                 self.conn
-                    .unary(WITH_OPTIONS_RPC_RPC, self.options.clone(), encode(input))
+                    .unary(
+                        ::bytes::Bytes::from_static(WITH_OPTIONS_RPC_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
                     .await?,
             )
         }

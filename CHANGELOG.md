@@ -5,6 +5,8 @@
 Initial implementation: bounded DRPC framing, Tokio client/server streams,
 metadata, explicit cancellation and deadlines, current Go soft-cancel grace,
 generated Prost services, observability hooks and TLS integration example.
+Optional keyed pooling includes lazy logical clients, cancellation-safe return,
+and generic generated clients whose default types remain direct connections.
 Compatibility targets the exact Go revision in `conformance/go-pin`.
 
 This version has not been declared release-ready. See `docs/progress.md` for

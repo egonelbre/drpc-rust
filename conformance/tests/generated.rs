@@ -6,6 +6,64 @@ use std::sync::Arc;
 use drpc_conformance::fixture::EchoService;
 
 #[tokio::test]
+async fn generated_four_shapes_use_logical_pool_and_reuse_after_finish() {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(2), async {
+        let pool = drpc_pool::Pool::new(drpc_pool::Options::default()).unwrap();
+        let dials = AtomicUsize::new(0);
+        let servers = Mutex::new(Vec::new());
+        let logical = pool.get("echo", |_| async {
+            dials.fetch_add(1, Ordering::SeqCst);
+            let mut mux = Mux::new();
+            register(&mut mux, Arc::new(EchoService)).unwrap();
+            let (io, peer) = tokio::io::duplex(128);
+            servers.lock().unwrap().push(tokio::spawn(serve_connection(
+                peer,
+                Arc::new(mux),
+                ServerOptions::default(),
+            )));
+            Client::attach(io, ConnectionOptions::default())
+        });
+        let client = EchoClient::new(logical);
+        let input = Payload {
+            body: b"pooled generated".to_vec(),
+        };
+        assert_eq!(client.unary(&input).await.unwrap(), input);
+        let mut responses = client.server_stream(&input).await.unwrap();
+        for _ in 0..3 {
+            assert_eq!(responses.recv().await.unwrap().unwrap(), input);
+        }
+        assert!(responses.recv().await.unwrap().is_none());
+        responses.finish().await.unwrap();
+        let mut requests = client.client_stream().await.unwrap();
+        requests.send(&input).await.unwrap();
+        assert_eq!(requests.finish().await.unwrap(), input);
+        let stream = client.bidi().await.unwrap();
+        let (mut send, mut recv) = stream.split();
+        let source = input.clone();
+        let sender = tokio::spawn(async move {
+            send.send(&source).await.unwrap();
+            send.close_send().await.unwrap();
+        });
+        assert_eq!(recv.recv().await.unwrap().unwrap(), input);
+        assert!(recv.recv().await.unwrap().is_none());
+        recv.finish().await.unwrap();
+        sender.await.unwrap();
+        assert_eq!(client.clone().unary(&input).await.unwrap(), input);
+        assert_eq!(dials.load(Ordering::SeqCst), 1);
+        pool.close();
+        for server in servers.into_inner().unwrap() {
+            let _ = server.await.unwrap();
+        }
+    })
+    .await
+    .expect("generated pooled streams failed to return connection");
+}
+
+#[tokio::test]
 async fn generated_client_reuses_connection_through_pool_leases() {
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         let pool = drpc_pool::Pool::new(drpc_pool::Options::default()).unwrap();

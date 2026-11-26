@@ -26,6 +26,13 @@ Prost owns message generation and descriptor resolution. `drpc-build` installs a
 service generator in a normal Prost configuration, preserving consumer choices
 for extern paths and attributes. There is no runtime-wide encoding trait.
 
+Generated clients accept an `RpcConnection`, defaulting to the direct `Client`.
+The associated `RpcStream`, `RpcSend` and `RpcRecv` types let pooled connections
+preserve their completion/return barrier through typed wrappers and split halves.
+These contracts carry bytes and lifecycle semantics only. Futures use static
+dispatch, not a boxed future per operation. Server wrappers retain their concrete
+runtime types; Prost encoding and decoding stay in the generated module.
+
 ## Frame overhead and strict parsing
 
 Three full-width u64 varints plus a header require up to 31 bytes. Rust reserves

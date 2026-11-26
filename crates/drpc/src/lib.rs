@@ -24,6 +24,8 @@ mod driver;
 pub use connection::{
     CallOptions, Cancellation, Client, ConnectionOptions, RawStream, RecvHalf, SendHalf,
 };
+mod rpc;
+pub use rpc::{RpcConnection, RpcRecv, RpcSend, RpcStream};
 
 #[cfg(all(test, not(drpc_loom)))]
 mod lifecycle_tests;

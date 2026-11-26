@@ -130,3 +130,23 @@ where
         Ok(PooledStream::new(stream, receiver))
     }
 }
+
+impl<K, F, Fut> drpc::RpcConnection for PooledClient<K, F>
+where
+    K: Eq + Clone + Send + Sync + 'static,
+    F: Fn(K) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Client, Error>> + Send,
+{
+    type Stream = PooledStream;
+    async fn open(&self, path: Bytes, options: CallOptions) -> Result<PooledStream, Error> {
+        self.open(path, options).await
+    }
+    async fn unary(
+        &self,
+        path: Bytes,
+        options: CallOptions,
+        message: Bytes,
+    ) -> Result<Bytes, Error> {
+        self.unary(path, options, message).await
+    }
+}

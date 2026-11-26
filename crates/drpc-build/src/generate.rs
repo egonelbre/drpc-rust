@@ -110,7 +110,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 quote! {
                     #[doc = "Invoke one request/response RPC. Dropping cancels the owned call."]
                     pub async fn #name(&self,input:&#input)->Result<#output,::drpc::Error>{
-                        decode(self.conn.unary(#constant,self.options.clone(),encode(input)).await?)
+                        decode(self.conn.unary(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone(),encode(input)).await?)
                     }
                 },
                 quote! {
@@ -125,8 +125,8 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 (
                     quote! {
                         #[doc = "Invoke a server stream. Dropping the result cancels the call."]
-                        pub async fn #name(&self,input:&#input)->Result<#client_recv,::drpc::Error>{
-                            let mut stream=self.conn.open(#constant,self.options.clone()).await?;
+                        pub async fn #name(&self,input:&#input)->Result<#client_recv<<<C as ::drpc::RpcConnection>::Stream as ::drpc::RpcStream>::RecvHalf>,::drpc::Error>{
+                            let mut stream=self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?;
                             stream.send(encode(input)).await?;stream.close_send().await?;
                             let (_,inner)=stream.split();Ok(#client_recv{inner})
                         }
@@ -142,8 +142,8 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 wrappers.push(recv_wrapper(&server_recv, &input, true));
                 wrappers.push(quote! {
                     #[doc = "Typed client-streaming call."]
-                    pub struct #client_send {inner: ::drpc::RawStream}
-                    impl #client_send {
+                    pub struct #client_send<S: ::drpc::RpcStream = ::drpc::RawStream> {inner: S}
+                    impl<S: ::drpc::RpcStream> #client_send<S> {
                         #[doc = "Enqueue a request; accepted sends survive dropping this future."]
                         pub async fn send(&mut self,input:&#input)->Result<(),::drpc::Error>{self.inner.send(encode(input)).await}
                         #[doc = "Half-close and receive the single response. Dropping cancels the call."]
@@ -158,7 +158,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 (
                     quote! {
                         #[doc = "Open a client-streaming RPC. Dropping the result cancels it."]
-                        pub async fn #name(&self)->Result<#client_send,::drpc::Error>{Ok(#client_send{inner:self.conn.open(#constant,self.options.clone()).await?})}
+                        pub async fn #name(&self)->Result<#client_send<C::Stream>,::drpc::Error>{Ok(#client_send{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
                     },
                     quote! {
                         #[doc = "Handle streamed requests and return one response."]
@@ -191,7 +191,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 (
                     quote! {
                         #[doc = "Open a bidirectional call. Dropping the result cancels it."]
-                        pub async fn #name(&self)->Result<#client_bidi,::drpc::Error>{Ok(#client_bidi{inner:self.conn.open(#constant,self.options.clone()).await?})}
+                        pub async fn #name(&self)->Result<#client_bidi<C::Stream>,::drpc::Error>{Ok(#client_bidi{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
                     },
                     quote! {
                         #[doc = "Handle a bidirectional stream."]
@@ -213,6 +213,8 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
     let tokens = quote! {
         #[doc = "Typed DRPC bindings for this service."]
         pub mod #module {
+            #[allow(unused_imports)]
+            use ::drpc::{RpcConnection as _, RpcStream as _, RpcSend as _, RpcRecv as _};
             #(#constants)*
             #[allow(dead_code)]
             fn encode<M: ::prost::Message>(message:&M)->::bytes::Bytes {message.encode_to_vec().into()}
@@ -222,12 +224,12 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
             }
             #[allow(dead_code)]
             fn status(error: ::drpc::Error)->::drpc::Status{match error{::drpc::Error::Remote(status)=>status,other=>::drpc::Status::new(0,other.to_string())}}
-            #[doc = "Cloneable typed client for one underlying connection."]
+            #[doc = "Cloneable typed client over a DRPC connection adapter."]
             #[derive(Clone)]
-            pub struct #client {conn: ::drpc::Client,options: ::drpc::CallOptions}
-            impl #client {
+            pub struct #client<C: ::drpc::RpcConnection = ::drpc::Client> {conn: C,options: ::drpc::CallOptions}
+            impl<C: ::drpc::RpcConnection> #client<C> {
                 #[doc = "Wrap an existing DRPC connection."]
-                pub fn new(conn: ::drpc::Client)->Self{Self{conn,options: ::drpc::CallOptions::default()}}
+                pub fn new(conn: C)->Self{Self{conn,options: ::drpc::CallOptions::default()}}
                 #[doc = "Set explicit metadata, cancellation and deadline for subsequent calls."]
                 pub fn with_options(mut self,options: ::drpc::CallOptions)->Self{self.options=options;self}
                 #(#client_methods)*
@@ -245,6 +247,15 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
 }
 
 fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenStream {
+    let (declaration, implementation, inner) = if server {
+        (quote!(#name), quote!(impl #name), quote!(::drpc::RecvHalf))
+    } else {
+        (
+            quote!(#name<R: ::drpc::RpcRecv = ::drpc::RecvHalf>),
+            quote!(impl<R: ::drpc::RpcRecv> #name<R>),
+            quote!(R),
+        )
+    };
     let error = if server {
         quote!(::drpc::Status)
     } else {
@@ -270,8 +281,8 @@ fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenSt
     };
     quote! {
         #[doc = "Owned typed receiving half."]
-        pub struct #name {inner: ::drpc::RecvHalf}
-        impl #name {
+        pub struct #declaration {inner: #inner}
+        #implementation {
             #[doc = "Receive one message. Dropping before delivery consumes nothing."]
             pub async fn recv(&mut self)->Result<Option<#message>,#error>{match #recv {Some(bytes)=>Ok(Some(#decode)),None=>Ok(None)}}
             #finish
@@ -279,6 +290,15 @@ fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenSt
     }
 }
 fn send_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenStream {
+    let (declaration, implementation, inner) = if server {
+        (quote!(#name), quote!(impl #name), quote!(::drpc::SendHalf))
+    } else {
+        (
+            quote!(#name<S: ::drpc::RpcSend = ::drpc::SendHalf>),
+            quote!(impl<S: ::drpc::RpcSend> #name<S>),
+            quote!(S),
+        )
+    };
     let error = if server {
         quote!(::drpc::Status)
     } else {
@@ -296,8 +316,8 @@ fn send_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenSt
     };
     quote! {
         #[doc = "Owned typed sending half."]
-        pub struct #name {inner: ::drpc::SendHalf}
-        impl #name {
+        pub struct #declaration {inner: #inner}
+        #implementation {
             #[doc = "Enqueue a message; accepted sends survive dropping the future."]
             pub async fn send(&mut self,message:&#message)->Result<(),#error>{#send}
             #[doc = "Enqueue a half-close; accepted closes survive dropping the future."]
@@ -313,6 +333,21 @@ fn bidi_wrapper(
     recv: &syn::Ident,
     server: bool,
 ) -> TokenStream {
+    let (declaration, implementation, inner, halves) = if server {
+        (
+            quote!(#name),
+            quote!(impl #name),
+            quote!(::drpc::RawStream),
+            quote!((#send, #recv)),
+        )
+    } else {
+        (
+            quote!(#name<S: ::drpc::RpcStream = ::drpc::RawStream>),
+            quote!(impl<S: ::drpc::RpcStream> #name<S>),
+            quote!(S),
+            quote!((#send<S::SendHalf>, #recv<S::RecvHalf>)),
+        )
+    };
     let error = if server {
         quote!(::drpc::Status)
     } else {
@@ -345,8 +380,8 @@ fn bidi_wrapper(
     };
     quote! {
         #[doc = "Owned typed bidirectional call."]
-        pub struct #name {inner: ::drpc::RawStream}
-        impl #name {
+        pub struct #declaration {inner: #inner}
+        #implementation {
             #[doc = "Enqueue a message; dropping after enqueue does not interrupt delivery."]
             pub async fn send(&mut self,message:&#input)->Result<(),#error>{#send_call}
             #[doc = "Receive without consuming an undelivered message if dropped."]
@@ -356,7 +391,7 @@ fn bidi_wrapper(
             #[doc = "Wait for terminal status; dropping this wait consumes nothing."]
             pub async fn finish(&self)->Result<(),#error>{#finish}
             #[doc = "Transfer independently spawnable owned halves."]
-            pub fn split(self)->(#send,#recv){let (send,recv)=self.inner.split();(#send{inner:send},#recv{inner:recv})}
+            pub fn split(self)->#halves{let (send,recv)=self.inner.split();(#send{inner:send},#recv{inner:recv})}
         }
     }
 }

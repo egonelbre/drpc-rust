@@ -59,6 +59,9 @@ Completed slices:
 - Logical pooled streams return automatically after cleanup; finish waits for
   cache return, including on owned receive halves. Concurrent checkout, split
   ownership, dropped finish waits and last-half cancellation have runtime tests.
+- Generated clients accept direct or pooled connections through static byte
+  interfaces. All four typed RPC shapes reuse one pooled connection, including
+  spawned split halves; direct-client defaults and source snapshots are checked.
 
 Still to complete or broaden:
 
@@ -72,8 +75,8 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Generated-client support for logical pooled handles and broader
-  Go logical-client traces remain; generated clients currently use explicit leases.
+  all-parts scope. Broader Go logical-client traces and pool concurrency/fuzz
+  hardening remain before stats, migration and HTTP adapters.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.

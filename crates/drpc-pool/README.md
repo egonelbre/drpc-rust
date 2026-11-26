@@ -62,5 +62,11 @@ a `finish()` future does not cancel or prevent return.
 
 Each pooled stream allocates a monitor task and a watch channel for the return
 barrier. Message payloads remain owned `Bytes`; the wrapper adds no encoding or
-payload copies. Use explicit leases for generated clients until their logical
-pooled-client adapters are available.
+payload copies.
+
+Generated clients accept either a direct connection or a logical pooled handle:
+`EchoClient::new(pool.get(key, dial))`. All four RPC shapes retain pool return
+semantics through typed wrappers, including their owned split halves. Default
+type parameters preserve `EchoClient` as a direct client when no type argument
+is supplied. Generic connection/stream traits use static dispatch and add no
+per-operation boxed futures; Prost stays at the generated boundary.
