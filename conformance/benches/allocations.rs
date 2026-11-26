@@ -95,6 +95,27 @@ fn main() {
         );
         assert!(retained <= 65536, "retained memory exceeds warmed-call budget");
 
+        // An owned path needs its byte buffer, but Invoke setup must not clone
+        // it into shared storage. Compare identical warmed RPCs to avoid a
+        // platform-specific absolute allocation budget.
+        let mut path_allocations = [0; 2];
+        for (owned, allocations) in path_allocations.iter_mut().enumerate() {
+            let region = Region::new(GLOBAL);
+            for _ in 0..100 {
+                let path = if owned == 0 {
+                    Bytes::from_static(b"/echo")
+                } else {
+                    Bytes::from(b"/echo".to_vec())
+                };
+                client.unary(path, CallOptions::default(), input.clone()).await.unwrap();
+            }
+            for _ in 0..4 { tokio::task::yield_now().await; }
+            *allocations = region.change().allocations;
+        }
+        assert_eq!(path_allocations[1], path_allocations[0] + 100,
+            "owned paths must allocate only their byte buffers");
+        println!("owned RPC paths: one byte-buffer allocation per call, no sharing allocation");
+
         let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
         let oversized = drpc::Status::new(12, Bytes::from_static(&PAYLOAD));
         for _ in 0..4 { tokio::task::yield_now().await; }

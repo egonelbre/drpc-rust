@@ -640,3 +640,13 @@ roles, pending flush and shutdown grace. Required-Go workspace tests, client-onl
 tests, strict rustdoc and Clippy pass; both reviews found no remaining issues.
 The allocation gate remains unchanged at zero framing allocations and 59
 allocations / 14,495 bytes per warmed unary call on this macOS host.
+
+
+Client Invoke setup now moves the RPC path directly into its outgoing packet.
+Previously, a uniquely owned Bytes path was cloned and immediately discarded,
+allocating shared ownership storage without needing another owner. A comparative
+allocation gate failed before the fix at 6,100 versus the expected 6,000
+allocations over 100 owned-path calls, and passes after it. Owned paths now add
+only their byte-buffer allocation relative to static paths. Framing and warmed
+static-path unary counts remain unchanged. Required-Go workspace tests,
+client-only tests, Clippy and both reviews pass.

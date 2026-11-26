@@ -639,15 +639,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 },
             );
             let cancel = Box::pin(open.options.cancellation.0.cancelled_owned());
-            let setup = if metadata.is_empty() {
-                Some((Kind::Invoke, open.path.clone()))
+            let (setup, invoke) = if metadata.is_empty() {
+                (Some((Kind::Invoke, open.path)), None)
             } else {
-                Some((Kind::InvokeMetadata, metadata))
-            };
-            let invoke = if setup.as_ref().is_some_and(|p| p.0 == Kind::InvokeMetadata) {
-                Some(open.path)
-            } else {
-                None
+                (Some((Kind::InvokeMetadata, metadata)), Some(open.path))
             };
             self.active = Some(Active {
                 id: self.last_stream,
