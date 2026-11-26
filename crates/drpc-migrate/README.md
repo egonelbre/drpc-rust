@@ -44,6 +44,8 @@ Dispatch requires Tokio time support. Dropping it drops the transport unless it
 has already entered a route queue. The final delivery is serialized with closure,
 so a capacity reservation cannot enqueue after the closed queue has been drained.
 
-Go routing fixtures and HTTP integration are still in progress. Unlike Go's
+Fifty-two Go fixtures verify header output, chunked prefix detection, stripping,
+default replay and short-prefix rejection. HTTP integration remains in progress.
+Unlike Go's
 one-shot header wrapper, Rust retains partial header progress across async
 cancellation; unlike Go's unbounded routing goroutines, TCP routing is bounded.

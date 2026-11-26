@@ -19,6 +19,7 @@ Regenerate and verify the vectors:
 ./target/conformance/go-oracle pool > conformance/vectors/pool.jsonl
 ./target/conformance/go-oracle pool-clients > conformance/vectors/pool-clients.jsonl
 ./target/conformance/go-oracle stats > conformance/vectors/stats.json
+./target/conformance/go-oracle migrate > conformance/vectors/migrate.jsonl
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
@@ -67,3 +68,11 @@ metadata, four request sizes and a remote error. Rust repeats those calls with
 three-byte frames and a 17-byte duplex transport. Client/server per-path payload
 totals must match. Fault-path frame-attempt counting is tested separately; Go's
 buffering can produce different failure totals (see `docs/compatibility.md`).
+
+Migration fixtures run Go's actual `HeaderConn` and `ListenMux` over controlled
+in-memory connections. Sixteen header cases cover standard/custom/binary/empty
+headers, empty first writes and multiple writes. Thirty-six routing cases use
+read chunks of 1, 2, 8 and 32 bytes for DRPC, HTTP/HTTP2-like, TLS-like, binary and
+short-prefix inputs. Rust compares write counts, output bytes, route selection
+and remaining bytes. These establish normal prefix compatibility; Rust's bounded
+task/queue policy and async drop behavior have separate regression tests.

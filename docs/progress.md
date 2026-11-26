@@ -75,7 +75,9 @@ Completed slices:
   cycles allocate nothing.
 - Bounded migration routing shares listener-like route queues, strips/replays
   prefixes, times out slow peers and drains queues during closure. A regression
-  prevents reserved capacity from delivering after closure; Go fixtures remain.
+  prevents reserved capacity from delivering after closure.
+- 52 pinned-Go migration fixtures match header output, write counts, routing,
+  prefix stripping/default replay and short-input rejection across read chunks.
 
 Still to complete or broaden:
 
