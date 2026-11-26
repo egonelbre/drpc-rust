@@ -112,3 +112,33 @@ The `http_framing` target also exercises the optional bounded Serde JSON codec.
 A local 31-second run completed 397,511 inputs after finding and fixing a finite
 float round-trip discrepancy with serde_json's default parsing mode. The codec
 now enables `float_roundtrip`; `tests/encoding.rs` retains the failing value.
+
+The `flush` target shares a public-client fault harness with
+`conformance/tests/flush_schedules.rs`. The first byte selects send/close-send/
+close/error, an optional deadline, split size, and whether the initial stall is
+inside a write or flush. Up to 32 subsequent bytes control write budgets, flush
+stall/release/failure, remote close/error/cancel/close-send, time advancement,
+local cancellation, supervisor abort, and peer EOF. An observed transport stall
+synchronizes the first event; no sleep infers readiness.
+
+The finish waiter must not return while flush remains pending unless the transport
+has been dropped. Every schedule must join its sender, finish waiter and peer
+reader, close the client, drop the transport, and preserve its first terminal
+result. Outgoing bytes are bounded and decoded independently by the wire reader.
+This checks ownership, framing and teardown invariants, not a complete semantic
+state model. The separate Go flush fixtures define send-result compatibility.
+
+```
+ASAN_OPTIONS=quarantine_size_mb=32:thread_local_quarantine_size_kb=1024 cargo +nightly fuzz run flush -- -max_total_time=60 -timeout=10 -rss_limit_mb=512 -max_len=33
+```
+
+The deterministic suite runs 768 schedules. CI includes a short campaign and
+scheduled hardening includes a 20-minute campaign; configuration alone does not
+prove those remote jobs ran.
+
+The first local campaign completed 183,411 schedules in 31 seconds without a
+finding. Temporarily restoring the pre-fix driver made the deterministic suite
+fail on premature flush release; restoring the current driver made it pass.
+The flag-based invariant starts only once poll_flush actually returns Pending.
+It does not replace targeted interrupted-prefix flushing or retained-send outcome
+tests, which cover failures this harness would not necessarily observe.

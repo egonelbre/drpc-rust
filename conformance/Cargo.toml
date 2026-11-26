@@ -30,7 +30,7 @@ workspace = true
 
 [dev-dependencies.tokio]
 workspace = true
-features = ["net", "process", "io-util", "rt", "rt-multi-thread", "macros", "time"]
+features = ["net", "process", "io-util", "rt", "rt-multi-thread", "macros", "time", "test-util"]
 
 [dependencies]
 drpc-http = { path = "../crates/drpc-http", version = "0.1.0", features = ["json"] }

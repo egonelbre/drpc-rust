@@ -92,3 +92,10 @@ path = "fuzz_targets/http_request.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "flush"
+path = "fuzz_targets/flush.rs"
+test = false
+doc = false
+bench = false

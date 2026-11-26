@@ -140,3 +140,11 @@ remain 59 allocations/14,495 bytes per unary call and zero for framing. A
 31-second lifecycle fuzz run completed 73,184 inputs without a finding.
 The final 31-second connection-driver fuzz run completed 453,455 inputs without
 a finding; these short runs supplement rather than replace the long-soak gates.
+
+A shared public-client flush-fault harness now runs 768 deterministic schedules
+and backs a dedicated fuzz target. It varies write budgets, flush failures,
+terminal packets, deadlines, cancellation, EOF and supervisor abort, then checks
+finish ownership and joined teardown. A 31-second local campaign completed
+183,411 inputs; the full required-Go suite and Clippy pass. Restoring the old
+premature-flush-release implementation caused the new suite to fail as intended.
+Short and scheduled CI campaigns are configured but have not been run remotely.
