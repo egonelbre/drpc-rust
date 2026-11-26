@@ -13,3 +13,7 @@ serde_json = "1"
 
 [lints]
 workspace = true
+
+[dev-dependencies.tokio]
+workspace = true
+features = ["net", "process", "io-util", "rt", "macros", "time"]

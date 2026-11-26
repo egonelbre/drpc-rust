@@ -109,6 +109,14 @@ func execute(q Request) (r Response) {
 	return
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "serve" {
+		serveRPC()
+		return
+	}
+	if len(os.Args) > 2 && os.Args[1] == "client" {
+		clientRPC(os.Args[2])
+		return
+	}
 	enc := json.NewEncoder(os.Stdout)
 	if len(os.Args) > 1 && os.Args[1] == "vectors" {
 		rng := rand.New(rand.NewSource(83741))
