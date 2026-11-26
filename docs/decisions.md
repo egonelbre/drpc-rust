@@ -13,11 +13,11 @@ out-of-band abort does not depend on command queue capacity.
 
 DRPC serializes RPCs on a connection. Client clones queue opens; they do not
 multiplex wire streams. The driver's optional active-call slot is the permit.
-Completion removes that slot only after pending I/O and handler cleanup. No
-separate semaphore-release accounting or custom signal algorithm exists to model
-with Loom: synchronization uses Tokio channels/tokens and `OnceLock`. Async
-interleavings require paused-runtime and transport tests, not a duplicate Loom
-model disconnected from the implementation.
+Completion removes that slot only after pending I/O and handler cleanup. The
+optional `pool` feature counts queued and active client calls so cache users can
+observe when cancellation cleanup finishes. Loom checks the implementation's
+atomic acquisition and exactly-once release. Tokio notification and async
+interleavings remain covered by paused-runtime and transport tests.
 
 ## Prost at the generated boundary
 

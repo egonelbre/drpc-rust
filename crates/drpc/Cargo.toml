@@ -12,6 +12,8 @@ server = []
 # Internal codec access for the conformance and fuzz harnesses; not a stable API.
 conformance = []
 tracing = ["dep:tracing"]
+# Idle-call accounting for keyed connection caches; absent from default builds.
+pool = []
 
 [dependencies]
 bytes.workspace = true
@@ -20,6 +22,7 @@ tokio-util = { version = "0.7", features = ["rt"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"], optional = true }
 
 [dev-dependencies]
+loom = "0.7.3"
 proptest = "1"
 tokio = { workspace = true, features = ["test-util"] }
 

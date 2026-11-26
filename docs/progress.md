@@ -42,6 +42,8 @@ Completed slices:
   known/reserved/unknown kinds and both control bits; public Rust outcomes match.
 - Isolated TCP resource soak: 1,100 connections including warm-up, cancellation,
   reuse and abrupt disconnect; local descriptor/RSS/allocation budgets pass.
+- Optional pool readiness includes queued calls and cancellation cleanup, with
+  Loom acquisition/release models and paused-runtime waiter/drop regressions.
 
 Still to complete or broaden:
 
@@ -54,8 +56,8 @@ Still to complete or broaden:
 - Final public-interface and release-documentation audit.
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
-- M6 scope clarification: the plan gates pool/stats/migration/HTTP adapters on a
-  consumer; the user has been asked whether all should be included regardless.
+- M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
+  all-parts scope, starting with connection readiness for pooling.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.

@@ -420,7 +420,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     },
                 );
             }
-            active.state.finished.cancel();
+            active.state.mark_finished();
             self.active = None;
             #[cfg(feature = "server")]
             if let Some(server) = &mut self.server {

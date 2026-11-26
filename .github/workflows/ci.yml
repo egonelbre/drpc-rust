@@ -37,6 +37,14 @@ jobs:
           toolchain: '1.100.0'
       - run: cargo +1.100.0 test --workspace --locked
       - run: cargo +1.100.0 test -p drpc --no-default-features --locked
+  model:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p drpc --lib --features pool accounting::tests --locked
+        env:
+          RUSTFLAGS: --cfg drpc_loom
   audit:
     runs-on: ubuntu-latest
     steps:

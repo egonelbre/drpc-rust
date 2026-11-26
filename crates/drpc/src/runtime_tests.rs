@@ -1648,3 +1648,117 @@ async fn oversized_metadata_does_not_write_or_consume_a_stream_id() {
     .await
     .expect("metadata rejection leaked the connection permit");
 }
+
+#[cfg(feature = "pool")]
+#[tokio::test(start_paused = true)]
+async fn idle_waiters_wait_for_cancel_flush_and_release_only_once() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(256);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                soft_cancel: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(client.is_idle());
+        let mut peer = Peer::new(peer);
+        let stream = client.open("/wait", CallOptions::default()).await.unwrap();
+        peer.recv().await;
+        assert!(!client.is_idle());
+        gate.allow(0);
+        stream.cancel();
+        gate.blocked.notified().await;
+        let mut waiters = Vec::new();
+        for _ in 0..2 {
+            let client = client.clone();
+            waiters.push(tokio::spawn(async move { client.wait_idle().await }));
+        }
+        tokio::task::yield_now().await;
+        assert!(waiters.iter().all(|waiter| !waiter.is_finished()));
+        assert!(!client.is_idle());
+        let abandoned = {
+            let client = client.clone();
+            tokio::spawn(async move { client.wait_idle().await })
+        };
+        tokio::task::yield_now().await;
+        assert!(!abandoned.is_finished());
+        abandoned.abort();
+        assert!(abandoned.await.unwrap_err().is_cancelled());
+        assert!(!client.is_closed());
+        assert!(!client.is_idle());
+        gate.allow(usize::MAX);
+        assert_eq!(peer.recv().await.kind, Kind::Cancel);
+        for waiter in waiters {
+            waiter.await.unwrap().unwrap();
+        }
+        assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
+        assert!(client.is_idle());
+        let mut next = client.open("/next", CallOptions::default()).await.unwrap();
+        peer.recv().await;
+        drop(stream);
+        assert!(
+            !client.is_idle(),
+            "dropping a finished stream released another call"
+        );
+        next.close_send().await.unwrap();
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        peer.send(2, 1, Kind::CloseSend, Bytes::new()).await;
+        next.finish().await.unwrap();
+        client.wait_idle().await.unwrap();
+        client.shutdown().await.unwrap();
+        assert!(client.is_closed());
+        assert!(client.wait_idle().await.is_err());
+    })
+    .await
+    .expect("idle accounting or wakeup leaked");
+}
+
+#[cfg(feature = "pool")]
+#[tokio::test(start_paused = true)]
+async fn rejected_and_abandoned_opens_release_idle_accounting() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (io, peer) = tokio::io::duplex(256);
+        let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+        let mut peer = Peer::new(peer);
+        let mut first = client.open("/first", CallOptions::default()).await.unwrap();
+        peer.recv().await;
+        let mut queued = Box::pin(client.open("/abandoned", CallOptions::default()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), &mut queued)
+                .await
+                .is_err()
+        );
+        drop(queued);
+        first.close_send().await.unwrap();
+        peer.recv().await;
+        peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+        first.finish().await.unwrap();
+        client.wait_idle().await.unwrap();
+        assert!(client.is_idle());
+        let cancelled = Cancellation::new();
+        cancelled.cancel();
+        assert!(matches!(
+            client
+                .open(
+                    "/rejected",
+                    CallOptions {
+                        cancellation: cancelled,
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(Error::Cancelled)
+        ));
+        client.wait_idle().await.unwrap();
+        assert!(client.is_idle());
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("abandoned open leaked idle accounting");
+}

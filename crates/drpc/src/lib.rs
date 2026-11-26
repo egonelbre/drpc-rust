@@ -17,15 +17,17 @@ mod wire;
 
 mod transport;
 
+#[cfg(feature = "pool")]
+mod accounting;
 mod connection;
 mod driver;
 pub use connection::{
     CallOptions, Cancellation, Client, ConnectionOptions, RawStream, RecvHalf, SendHalf,
 };
 
-#[cfg(test)]
+#[cfg(all(test, not(drpc_loom)))]
 mod lifecycle_tests;
-#[cfg(test)]
+#[cfg(all(test, not(drpc_loom)))]
 mod runtime_tests;
 
 #[cfg(feature = "server")]

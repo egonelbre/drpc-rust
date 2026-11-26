@@ -18,3 +18,8 @@ difference. Do not copy the 2022 prototype implementation.
 
 Commit conventions are in `AGENTS.md`. Keep each commit buildable and limited
 to one logical change. CI gates missing Go as a failure rather than a skip.
+
+Run the pool pending-call counter models with
+`RUSTFLAGS='--cfg drpc_loom' cargo test -p drpc --lib --features pool accounting::tests`.
+This substitutes Loom atomics in the implementation under test. Tokio notification
+and cancellation behavior are covered separately by paused-runtime tests.
