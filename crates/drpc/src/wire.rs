@@ -1,6 +1,6 @@
 //! Internal bounded DRPC codec. No async runtime or transport dependencies.
 use crate::Error;
-use bytes::{Buf, Bytes, BytesMut};
+use bytes::Bytes;
 
 pub const MAX_FRAME_OVERHEAD: usize = 31;
 pub const DEFAULT_SPLIT: usize = 64 * 1024;
@@ -172,11 +172,22 @@ impl Limits {
     }
 }
 
+// Geometric growth avoids quadratic one-byte reads; clamp the requested capacity
+// before allocating instead of Vec's unconstrained doubling past the cap.
+fn grow_bounded(buffer: &mut Vec<u8>, additional: usize, limit: usize) {
+    let required = buffer.len() + additional;
+    if required > buffer.capacity() {
+        let capacity = required.max(buffer.capacity().saturating_mul(2)).min(limit);
+        buffer.reserve_exact(capacity - buffer.len());
+    }
+}
+
 /// Incremental packet assembly. All retained bytes belong to the reader, so callers
 /// can abandon a read attempt without losing framing or monotonicity state.
 pub struct Reader {
     limits: Limits,
-    input: BytesMut,
+    input: Vec<u8>,
+    consumed: usize,
     minimum: Id,
     partial: Option<Packet>,
     payload: Vec<u8>,
@@ -187,7 +198,8 @@ impl Reader {
     pub fn new(limits: Limits) -> Result<Self, Error> {
         Ok(Self {
             limits: limits.validate()?,
-            input: BytesMut::new(),
+            input: Vec::new(),
+            consumed: 0,
             minimum: Id {
                 stream: 1,
                 message: 1,
@@ -199,10 +211,10 @@ impl Reader {
         })
     }
     pub fn available(&self) -> usize {
-        self.limits.max_buffer - self.input.len()
+        self.limits.max_buffer - (self.input.len() - self.consumed)
     }
     pub fn is_partial(&self) -> bool {
-        !self.input.is_empty() || self.partial.is_some()
+        self.input.len() != self.consumed || self.partial.is_some()
     }
     pub fn feed(&mut self, input: &[u8]) -> Result<(), Error> {
         if let Some(e) = &self.failed {
@@ -213,6 +225,11 @@ impl Reader {
             self.failed = Some(e.clone());
             return Err(e);
         }
+        if self.consumed > 0 {
+            self.input.drain(..self.consumed);
+            self.consumed = 0;
+        }
+        grow_bounded(&mut self.input, input.len(), self.limits.max_buffer);
         self.input.extend_from_slice(input);
         Ok(())
     }
@@ -228,7 +245,9 @@ impl Reader {
     }
     fn assemble(&mut self) -> Result<Option<Packet>, Error> {
         loop {
-            let Some((frame, size)) = parse_frame(&self.input, self.limits.max_frame)? else {
+            let Some((frame, size)) =
+                parse_frame(&self.input[self.consumed..], self.limits.max_frame)?
+            else {
                 return Ok(None);
             };
             if self.exhausted || frame.id < self.minimum {
@@ -244,7 +263,10 @@ impl Reader {
                     data: Bytes::new(),
                 });
             }
-            let packet = self.partial.as_mut().expect("partial initialized above");
+            let packet = self
+                .partial
+                .as_mut()
+                .ok_or(Error::Protocol("missing partial packet"))?;
             if packet.kind != frame.kind {
                 return Err(Error::Protocol("packet kind change"));
             }
@@ -252,9 +274,10 @@ impl Reader {
                 return Err(Error::Protocol("packet limit exceeded"));
             }
             packet.control |= frame.control;
+            grow_bounded(&mut self.payload, frame.data.len(), self.limits.max_packet);
             self.payload.extend_from_slice(frame.data);
             let done = frame.done;
-            self.input.advance(size);
+            self.consumed += size;
             if done {
                 // Never wrap and admit replay after message u64::MAX, unlike Go.
                 if let Some(next) = self.minimum.message.checked_add(1) {
@@ -267,7 +290,10 @@ impl Reader {
                 } else {
                     self.exhausted = true;
                 }
-                let mut packet = self.partial.take().expect("partial initialized above");
+                let mut packet = self
+                    .partial
+                    .take()
+                    .ok_or(Error::Protocol("missing partial packet"))?;
                 packet.data = std::mem::take(&mut self.payload).into();
                 return Ok(Some(packet));
             }
@@ -303,7 +329,7 @@ impl Writer {
         if !self.is_empty() {
             return Err(Error::Configuration("write already in progress"));
         }
-        if packet.kind == Kind::Reserved || packet.kind.number() > 63 {
+        if packet.kind.number() == 0 || packet.kind.number() > 63 {
             return Err(Error::Configuration("invalid outgoing packet kind"));
         }
         self.packet = Some(packet);
@@ -513,5 +539,28 @@ mod tests {
                 loop { match reader.next_packet() { Ok(Some(_)) => {}, Ok(None) => break, Err(_) => return Ok(()) } }
             }
         }
+    }
+    #[test]
+    fn reserved_alias_and_overflowing_varints_are_rejected() {
+        let mut writer = Writer::new(0);
+        assert!(
+            writer
+                .start(Packet {
+                    id: Id {
+                        stream: 1,
+                        message: 1
+                    },
+                    kind: Kind::Unknown(0),
+                    control: false,
+                    data: Bytes::new()
+                })
+                .is_err()
+        );
+        assert!(read_varint(&[255, 255, 255, 255, 255, 255, 255, 255, 255, 2]).is_err());
+        assert!(read_varint(&[128; 10]).is_err());
+        assert_eq!(
+            read_varint(&[255, 255, 255, 255, 255, 255, 255, 255, 255, 1]).unwrap(),
+            Some((u64::MAX, 10))
+        );
     }
 }

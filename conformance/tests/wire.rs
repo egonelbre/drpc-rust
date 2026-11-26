@@ -84,7 +84,9 @@ fn go_golden_vectors_decode_with_every_chunk_size() {
     }
 }
 struct Oracle {
-    child: Child,
+    child: std::sync::Arc<std::sync::Mutex<Child>>,
+    watchdog_cancel: Option<std::sync::mpsc::Sender<()>>,
+    watchdog: Option<std::thread::JoinHandle<()>>,
     input: ChildStdin,
     output: BufReader<ChildStdout>,
 }
@@ -107,7 +109,7 @@ impl Oracle {
             return None;
         }
         let pin = std::fs::read_to_string(root.join("target/conformance/go-pin")).unwrap();
-        assert_eq!(pin.trim(), "8bb742481cf5b1b30e73287e61a75173b81f4a39");
+        assert_eq!(pin.trim(), include_str!("../go-pin").trim());
         let mut child = Command::new(binary)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -115,8 +117,21 @@ impl Oracle {
             .unwrap();
         let input = child.stdin.take().unwrap();
         let output = BufReader::new(child.stdout.take().unwrap());
+        let child = std::sync::Arc::new(std::sync::Mutex::new(child));
+        let watched = child.clone();
+        let (cancel, done) = std::sync::mpsc::channel();
+        let watchdog = std::thread::spawn(move || {
+            if done
+                .recv_timeout(std::time::Duration::from_secs(30))
+                .is_err()
+            {
+                let _ = watched.lock().unwrap().kill();
+            }
+        });
         Some(Self {
             child,
+            watchdog_cancel: Some(cancel),
+            watchdog: Some(watchdog),
             input,
             output,
         })
@@ -132,8 +147,14 @@ impl Oracle {
 }
 impl Drop for Oracle {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        if let Some(cancel) = self.watchdog_cancel.take() {
+            let _ = cancel.send(());
+        }
+        let _ = self.child.lock().unwrap().kill();
+        let _ = self.child.lock().unwrap().wait();
+        if let Some(watchdog) = self.watchdog.take() {
+            let _ = watchdog.join();
+        }
     }
 }
 #[test]
@@ -238,4 +259,68 @@ fn malformed_corpus_matches_go_except_documented_strictness() {
             hex(&input)
         );
     }
+}
+
+#[test]
+fn extreme_ids_at_limit_and_overlong_headers_have_explicit_policy() {
+    let Some(mut oracle) = Oracle::open() else {
+        return;
+    };
+    for id in [(1u64 << 63) - 1, 1 << 63, u64::MAX] {
+        for size in [4096, 4097] {
+            let packet = Packet {
+                id: Id {
+                    stream: id,
+                    message: id,
+                },
+                kind: Kind::Message,
+                control: false,
+                data: vec![42; size].into(),
+            };
+            let bytes = encoded(packet, 8192);
+            for chunk in [1, 4096, 8192] {
+                let go =
+                    oracle.query(json!({"op":"read","wire":hex(&bytes),"cap":4096,"chunk":chunk}));
+                let mut rust = Reader::new(Limits {
+                    max_frame: 4096,
+                    max_packet: 4096,
+                    max_buffer: 4127,
+                })
+                .unwrap();
+                let mut error = false;
+                for part in bytes.chunks(chunk) {
+                    if rust.feed(part).is_err() || rust.next_packet().is_err() {
+                        error = true;
+                        break;
+                    }
+                }
+                assert_eq!(error, size > 4096);
+                assert_eq!(go["error"].as_bool().unwrap_or(false), size > 4096);
+            }
+        }
+    }
+    // Noncanonical ten-byte encoding of a one-byte payload length makes a
+    // 31-byte header possible without allocating an impossibly large payload.
+    let mut bytes = vec![5];
+    append_varint(&mut bytes, u64::MAX);
+    append_varint(&mut bytes, u64::MAX);
+    bytes.extend_from_slice(&[0x81, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0x80, 0]);
+    bytes.push(42);
+    let go = oracle.query(json!({"op":"read","wire":hex(&bytes),"cap":1,"chunk":1}));
+    assert_eq!(go["error"], true); // Go's 28-byte guard fires before parse.
+    let mut rust = Reader::new(Limits {
+        max_frame: 1,
+        max_packet: 1,
+        max_buffer: 32,
+    })
+    .unwrap();
+    rust.feed(&bytes).unwrap();
+    assert_eq!(rust.next_packet().unwrap().unwrap().data.as_ref(), &[42]);
+    // Go truncates overflow in the tenth byte; Rust deliberately rejects it.
+    let mut bytes = vec![5];
+    bytes.extend_from_slice(&[255, 255, 255, 255, 255, 255, 255, 255, 255, 2]);
+    bytes.extend_from_slice(&[1, 0]);
+    let go = oracle.query(json!({"op":"read","wire":hex(&bytes)}));
+    assert!(!go["error"].as_bool().unwrap_or(false));
+    assert!(parse_frame(&bytes, 4096).is_err());
 }

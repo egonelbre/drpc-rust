@@ -27,6 +27,8 @@ type Request struct {
 	Wire   string `json:"wire"`
 	Packet Packet `json:"packet"`
 	Split  int    `json:"split"`
+	Cap    int    `json:"cap"`
+	Chunk  int    `json:"chunk"`
 }
 type Response struct {
 	Wire     string            `json:"wire,omitempty"`
@@ -40,6 +42,18 @@ type Response struct {
 func packet(p drpcwire.Packet) Packet {
 	return Packet{p.ID.Stream, p.ID.Message, uint8(p.Kind), p.Control, hex.EncodeToString(p.Data)}
 }
+
+type chunkReader struct {
+	r io.Reader
+	n int
+}
+
+func (r chunkReader) Read(p []byte) (int, error) {
+	if len(p) > r.n {
+		p = p[:r.n]
+	}
+	return r.r.Read(p)
+}
 func execute(q Request) (r Response) {
 	data, err := hex.DecodeString(q.Wire)
 	if err != nil {
@@ -48,7 +62,15 @@ func execute(q Request) (r Response) {
 	}
 	switch q.Op {
 	case "read":
-		rd := drpcwire.NewReaderWithOptions(bytes.NewReader(data), drpcwire.ReaderOptions{MaximumBufferSize: 4096})
+		cap := q.Cap
+		if cap == 0 {
+			cap = 4096
+		}
+		var input io.Reader = bytes.NewReader(data)
+		if q.Chunk > 0 {
+			input = chunkReader{input, q.Chunk}
+		}
+		rd := drpcwire.NewReaderWithOptions(input, drpcwire.ReaderOptions{MaximumBufferSize: cap})
 		for {
 			p, e := rd.ReadPacket()
 			if e == io.EOF {
