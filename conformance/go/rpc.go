@@ -112,6 +112,44 @@ func clientRPC(address string) {
 		panic("expected EOF")
 	}
 	_ = stream.Close()
+	// A server reply proves the handler is active before local cancellation.
+	callCtx, stopCall := context.WithCancel(ctx)
+	waiting, err := conn.NewStream(callCtx, "/cancel-ready", rawEncoding{})
+	if err != nil {
+		panic(err)
+	}
+	if err = waiting.MsgRecv(&out, rawEncoding{}); err != nil {
+		panic(err)
+	}
+	if string(out) != "ready" {
+		panic("missing cancellation readiness reply")
+	}
+	stopCall()
+	if err = waiting.MsgRecv(&out, rawEncoding{}); !errors.Is(err, context.Canceled) {
+		panic("cancelled receive did not report context cancellation")
+	}
+	// Do not let a newer Invoke mask a missed Cancel on the server. The Rust
+	// harness acknowledges this event only after cancellation and handler drop.
+	if err = json.NewEncoder(os.Stdout).Encode(map[string]bool{"cancelled": true}); err != nil {
+		panic(err)
+	}
+	var proceed struct {
+		Proceed bool `json:"proceed"`
+	}
+	if err = json.NewDecoder(os.Stdin).Decode(&proceed); err != nil {
+		panic(err)
+	}
+	if !proceed.Proceed {
+		panic("missing server cancellation acknowledgement")
+	}
+	_ = waiting.Close()
+	in := []byte("reused after Go cancellation")
+	if err = conn.Invoke(ctx, "/echo", rawEncoding{}, &in, &out); err != nil {
+		panic(err)
+	}
+	if !bytes.Equal(out, in) {
+		panic("post-cancellation echo mismatch")
+	}
 	typedClient(ctx, conn)
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true})
 }

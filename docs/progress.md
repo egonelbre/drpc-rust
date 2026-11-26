@@ -588,3 +588,14 @@ These reused accumulated corpora and overlap on the host, so counts are neither
 unique cases nor throughput comparisons. The new fresh HTTP seeds were replayed
 separately; no campaign was restarted or silently relabeled. Hosted Linux fuzz
 and cross-platform release checks remain outstanding.
+
+
+Go-client soft cancellation now has a live Rust-server trace with a readiness
+reply and a JSON-lines process barrier. Go asserts context.Canceled, then cannot
+close the old stream or send a newer Invoke until Rust observes the handler's
+cancelled context and exactly one handler drop. Only afterwards does Go reuse the
+same connection for echo and the generated matrix. This addresses a review
+finding: checking cleanup after reuse could let a newer Invoke mask an ignored
+Cancel packet. Temporarily ignoring Cancel fails at the pre-reuse watchdog; the
+source was restored. All 30 repeated runs, required-Go workspace tests, Clippy
+and both final reviews pass. No production path or allocation changed.

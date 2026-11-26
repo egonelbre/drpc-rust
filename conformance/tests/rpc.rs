@@ -2,7 +2,7 @@ use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Error};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
-    io::{AsyncBufReadExt, BufReader},
+    io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
     process::Command,
 };
@@ -111,6 +111,41 @@ async fn go_client_calls_rust_server() {
         Ok(())
     })
     .unwrap();
+    struct HandlerDrop {
+        count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        done: std::sync::Arc<tokio::sync::Notify>,
+    }
+    impl Drop for HandlerDrop {
+        fn drop(&mut self) {
+            self.count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.done.notify_one();
+        }
+    }
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let handler_done = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (witness, mut cancelled) = tokio::sync::mpsc::channel(1);
+    mux.register("/cancel-ready", {
+        let dropped = dropped.clone();
+        let handler_done = handler_done.clone();
+        move |ctx, mut stream| {
+            let guard = HandlerDrop {
+                count: dropped.clone(),
+                done: handler_done.clone(),
+            };
+            let witness = witness.clone();
+            async move {
+                let _guard = guard;
+                witness.send(ctx.cancellation.clone()).await.unwrap();
+                stream
+                    .send(Bytes::from_static(b"ready"))
+                    .await
+                    .map_err(|error| drpc::Status::new(0, error.to_string()))?;
+                ctx.cancellation.cancelled().await;
+                Ok(())
+            }
+        }
+    })
+    .unwrap();
     drpc_conformance::generated::matrix::echo_drpc::register(
         &mut mux,
         std::sync::Arc::new(drpc_conformance::fixture::EchoService),
@@ -120,27 +155,52 @@ async fn go_client_calls_rust_server() {
         let (io, _) = listener.accept().await.unwrap();
         drpc::serve_connection(io, std::sync::Arc::new(mux), drpc::ServerOptions::default()).await
     });
-    let child = Command::new(binary)
+    let mut child = Command::new(binary)
         .arg("client")
         .arg(address.to_string())
         .kill_on_drop(true)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
-    let result = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
-        .await
-        .expect("Go client timed out")
-        .unwrap();
-    assert!(
-        result.status.success(),
-        "{}",
-        String::from_utf8_lossy(&result.stderr)
-    );
-    assert_eq!(
-        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["ok"],
-        true
-    );
+    let mut output = BufReader::new(child.stdout.take().unwrap()).lines();
+    tokio::time::timeout(Duration::from_secs(15), async {
+        let event = output
+            .next_line()
+            .await
+            .unwrap()
+            .expect("Go client exited before cancellation");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&event).unwrap()["cancelled"],
+            true
+        );
+        // Go cannot close the stream or issue a newer Invoke until both
+        // witnesses fire, so only its Cancel packet can satisfy this barrier.
+        cancelled.recv().await.unwrap().cancelled().await;
+        handler_done.notified().await;
+        assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(b"{\"proceed\":true}\n")
+            .await
+            .unwrap();
+        let result = output
+            .next_line()
+            .await
+            .unwrap()
+            .expect("Go client exited before reuse");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&result).unwrap()["ok"],
+            true
+        );
+        assert!(child.wait().await.unwrap().success());
+        assert!(output.next_line().await.unwrap().is_none());
+    })
+    .await
+    .expect("Go cancellation, handler cleanup or reuse timed out");
     tokio::time::timeout(Duration::from_secs(5), server)
         .await
         .unwrap()

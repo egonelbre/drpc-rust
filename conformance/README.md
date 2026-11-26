@@ -169,3 +169,11 @@ publishable crate versions, required RPC shapes and release-support status.
 manifest when changing those contracts; the policy for fixture schema changes
 and release claims is in `docs/compatibility.md`. A green local conformance run
 does not turn the current unreleased manifest into a supported release.
+
+The live Go `client` mode uses a JSON-lines cancellation handshake with the Rust
+harness. After receiving the `/cancel-ready` handler's readiness message, it
+cancels that call and emits `{"cancelled":true}` on stdout. Rust waits for the
+handler context to cancel and the handler to drop before writing
+`{"proceed":true}` to stdin. Only then may Go close the old stream or issue the
+next Invoke. This prevents a newer stream ID from masking a missed Cancel packet.
+The final `{"ok":true}` follows successful reuse and the generated RPC matrix.
