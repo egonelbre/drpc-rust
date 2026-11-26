@@ -10,6 +10,128 @@ use std::{
 };
 
 #[tokio::test]
+async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let pool = Pool::new(Options {
+            capacity: Some(1),
+            ..Options::default()
+        })
+        .unwrap();
+        let dials = AtomicUsize::new(0);
+        let servers = Mutex::new(Vec::new());
+        let client = pool.get(1, |_| async {
+            dials.fetch_add(1, Ordering::SeqCst);
+            let (io, peer) = tokio::io::duplex(128);
+            servers
+                .lock()
+                .unwrap()
+                .push(tokio::spawn(drpc::serve_connection(
+                    peer,
+                    drpc_conformance::fixture::raw_router(),
+                    ServerOptions::default(),
+                )));
+            Client::attach(
+                io,
+                ConnectionOptions {
+                    soft_cancel: true,
+                    ..ConnectionOptions::default()
+                },
+            )
+        });
+        let first = client.open("/echo", CallOptions::default()).await.unwrap();
+        let second = client.open("/echo", CallOptions::default()).await.unwrap();
+        assert_eq!(
+            dials.load(Ordering::SeqCst),
+            2,
+            "cache capacity limited concurrency"
+        );
+        let (mut send, mut recv) = first.split();
+        let sender = tokio::spawn(async move {
+            send.send(Bytes::from_static(b"split")).await.unwrap();
+            send.close_send().await.unwrap();
+        });
+        assert_eq!(recv.recv().await.unwrap().unwrap(), "split");
+        assert!(recv.recv().await.unwrap().is_none());
+        recv.finish().await.unwrap();
+        sender.await.unwrap();
+        assert_eq!(
+            client
+                .unary(
+                    "/echo",
+                    CallOptions::default(),
+                    Bytes::from_static(b"reuse")
+                )
+                .await
+                .unwrap(),
+            "reuse"
+        );
+        assert_eq!(dials.load(Ordering::SeqCst), 2);
+        // The outstanding second call was never cached or evicted.
+        second.cancel();
+        assert!(matches!(second.finish().await, Err(Error::Cancelled)));
+        client
+            .unary("/echo", CallOptions::default(), Bytes::new())
+            .await
+            .unwrap();
+        assert_eq!(dials.load(Ordering::SeqCst), 2);
+        pool.close();
+        for server in servers.into_inner().unwrap() {
+            let _ = server.await.unwrap();
+        }
+    })
+    .await
+    .expect("pooled stream reuse stalled");
+}
+
+#[tokio::test]
+async fn dropped_finish_wait_and_last_half_still_return_the_connection() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let pool = Pool::new(Options::default()).unwrap();
+        let (io, peer) = tokio::io::duplex(128);
+        let server = tokio::spawn(drpc::serve_connection(
+            peer,
+            drpc_conformance::fixture::raw_router(),
+            ServerOptions::default(),
+        ));
+        let transport = Client::attach(
+            io,
+            ConnectionOptions {
+                soft_cancel: true,
+                ..ConnectionOptions::default()
+            },
+        )
+        .unwrap();
+        pool.put(1, transport.clone());
+        let client = pool.get(1, |_| async { panic!("unexpected dial") });
+        let stream = client.open("/echo", CallOptions::default()).await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), stream.finish())
+                .await
+                .is_err()
+        );
+        assert!(pool.take(&1).is_none());
+        let (mut send, recv) = stream.split();
+        drop(recv);
+        send.send(Bytes::from_static(b"send half survives"))
+            .await
+            .unwrap();
+        assert!(!transport.is_closed());
+        drop(send);
+        loop {
+            if let Some(returned) = pool.take(&1) {
+                assert!(returned.is_idle());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        transport.abort();
+        let _ = server.await.unwrap();
+    })
+    .await
+    .expect("stream drop stopped automatic cache return");
+}
+
+#[tokio::test]
 async fn dropping_pooled_unary_cancels_and_returns_after_cleanup() {
     tokio::time::timeout(Duration::from_secs(2), async {
         let entered = Arc::new(tokio::sync::Notify::new());

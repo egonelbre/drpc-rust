@@ -52,6 +52,15 @@ clones, without affecting other handles, the cache, or calls already started.
 Dropping a unary future cancels its RPC and returns the connection after cleanup.
 Successful calls return idle connections before completing.
 
-Logical pooled streams that return connections automatically when individual
-streams finish are still in progress. Use explicit leases for generated clients
-and streaming until those adapters are available.
+`open(path, options)` returns a `PooledStream` and checks out one connection for
+its lifetime. A monitor returns the connection after cleanup even if no caller
+waits for completion. `finish()` waits for both the terminal result and cache
+return, so the next call can reuse the connection immediately. Receive EOF alone
+does not establish call completion. Split streams have an owned raw sending half
+and pooled receiving half; only dropping the last half cancels the call. Dropping
+a `finish()` future does not cancel or prevent return.
+
+Each pooled stream allocates a monitor task and a watch channel for the return
+barrier. Message payloads remain owned `Bytes`; the wrapper adds no encoding or
+payload copies. Use explicit leases for generated clients until their logical
+pooled-client adapters are available.

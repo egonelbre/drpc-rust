@@ -76,5 +76,23 @@ async fn check_dial_cleanup() {
         .is_err()
     );
     assert_eq!(drops.load(Ordering::SeqCst), 3);
+    let options = CallOptions {
+        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(1)),
+        ..CallOptions::default()
+    };
+    assert!(matches!(
+        client.open("/wait", options).await,
+        Err(Error::Deadline)
+    ));
+    assert_eq!(drops.load(Ordering::SeqCst), 4);
+    assert!(
+        tokio::time::timeout(
+            Duration::from_millis(1),
+            client.open("/wait", CallOptions::default())
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(drops.load(Ordering::SeqCst), 5);
     assert!(pool.take(&1).is_none());
 }

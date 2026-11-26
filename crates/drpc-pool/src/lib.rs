@@ -14,6 +14,8 @@ mod lease;
 pub use lease::Lease;
 mod client;
 pub use client::PooledClient;
+mod stream;
+pub use stream::{PooledRecvHalf, PooledStream};
 
 /// Cache limits. Unlike Go's signed limits, `None` means unlimited and `Some(0)`
 /// disables caching. Expiration starts each time a connection is returned.

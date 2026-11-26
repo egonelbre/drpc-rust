@@ -56,6 +56,9 @@ Completed slices:
 - Logical pooled unary clients share cache entries while keeping independent
   close state; dialing observes call deadlines/cancellation, and dropped calls
   return their connection after soft-cancel cleanup.
+- Logical pooled streams return automatically after cleanup; finish waits for
+  cache return, including on owned receive halves. Concurrent checkout, split
+  ownership, dropped finish waits and last-half cancellation have runtime tests.
 
 Still to complete or broaden:
 
@@ -69,8 +72,8 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Logical pooled clients with automatic per-stream return remain;
-  the current lease API makes checkout scope explicit.
+  all-parts scope. Generated-client support for logical pooled handles and broader
+  Go logical-client traces remain; generated clients currently use explicit leases.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.

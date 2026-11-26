@@ -1,4 +1,4 @@
-use crate::{Lease, Pool};
+use crate::{Lease, Pool, PooledStream};
 use bytes::Bytes;
 use drpc::{CallOptions, Client, Error};
 use std::{
@@ -105,5 +105,28 @@ where
         let result = lease.client().unary(path, options, message).await;
         drop(lease);
         result
+    }
+
+    /// Open a stream on a checked-out connection. Cancellation and deadlines
+    /// include dialing. Dropping this future drops a pending dial or cancels an
+    /// activated open; the connection returns after cleanup.
+    ///
+    /// The returned stream owns call lifetime independently of this logical
+    /// handle. Its `finish()` waits until the connection has been returned to the
+    /// cache. Dropping its last half cancels the call and still returns the
+    /// connection after cleanup. A monitor task performs that automatic return.
+    pub async fn open(
+        &self,
+        path: impl Into<Bytes>,
+        options: CallOptions,
+    ) -> Result<PooledStream, Error> {
+        let lease = self.acquire(&options).await?;
+        let stream = lease.client().open(path, options).await?;
+        let (returned, receiver) = tokio::sync::watch::channel(false);
+        tokio::spawn(async move {
+            let _ = lease.release().await;
+            let _ = returned.send(true);
+        });
+        Ok(PooledStream::new(stream, receiver))
     }
 }
