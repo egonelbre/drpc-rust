@@ -1385,3 +1385,112 @@ async fn idle_transport_shutdown_is_attempted_and_bounded() {
         assert!(started.elapsed() <= grace + Duration::from_millis(1));
     }
 }
+
+#[tokio::test]
+async fn aborted_server_future_drops_transport_and_handler() {
+    struct HandlerGuard(Cancellation);
+    impl Drop for HandlerGuard {
+        fn drop(&mut self) {
+            self.0.cancel();
+        }
+    }
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let destroyed = Cancellation::new();
+    let mut mux = Mux::new();
+    mux.register("/wait", {
+        let entered = entered.clone();
+        let destroyed = destroyed.clone();
+        move |_, _stream| {
+            let entered = entered.clone();
+            let destroyed = destroyed.clone();
+            async move {
+                let _guard = HandlerGuard(destroyed);
+                entered.notify_one();
+                std::future::pending::<Result<(), Status>>().await
+            }
+        }
+    })
+    .unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    let gate = Gate::new();
+    let server = tokio::spawn(serve_connection(
+        Gated {
+            io,
+            gate: gate.clone(),
+        },
+        Arc::new(mux),
+        ServerOptions::default(),
+    ));
+    let client = Client::attach(peer, ConnectionOptions::default()).unwrap();
+    let _stream = client.open("/wait", CallOptions::default()).await.unwrap();
+    entered.notified().await;
+    server.abort();
+    assert!(server.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(1), destroyed.cancelled())
+        .await
+        .expect("handler leaked after server future abort");
+    assert!(gate.dropped.load(Ordering::SeqCst));
+    assert!(client.open("/again", CallOptions::default()).await.is_err());
+}
+
+#[tokio::test(start_paused = true)]
+async fn inactivity_timeout_excludes_active_calls_and_restarts_after_finish() {
+    let (io, peer) = tokio::io::duplex(128);
+    let idle = Duration::from_millis(10);
+    let server = tokio::spawn(serve_connection(
+        io,
+        echo_mux(),
+        ServerOptions {
+            connection: ConnectionOptions {
+                inactivity_timeout: Some(idle),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ));
+    let client = Client::attach(peer, ConnectionOptions::default()).unwrap();
+    let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
+    // A response synchronizes handler activation before advancing virtual time.
+    stream.send(Bytes::from_static(b"ready")).await.unwrap();
+    assert_eq!(stream.recv().await.unwrap().unwrap(), "ready");
+    tokio::time::advance(idle * 10).await;
+    stream
+        .send(Bytes::from_static(b"still active"))
+        .await
+        .unwrap();
+    assert_eq!(stream.recv().await.unwrap().unwrap(), "still active");
+    stream.close_send().await.unwrap();
+    assert!(stream.recv().await.unwrap().is_none());
+    stream.finish().await.unwrap();
+    let end = tokio::time::timeout(idle * 2, server)
+        .await
+        .expect("idle connection leaked")
+        .unwrap();
+    assert!(matches!(end, Err(Error::Deadline)));
+}
+
+#[tokio::test]
+async fn last_client_owner_drop_aborts_idle_transport() {
+    let (io, _peer) = tokio::io::duplex(64);
+    let gate = Gate::new();
+    let client = Client::attach(
+        Gated {
+            io,
+            gate: gate.clone(),
+        },
+        ConnectionOptions::default(),
+    )
+    .unwrap();
+    let last = client.clone();
+    drop(client);
+    tokio::task::yield_now().await;
+    assert!(!gate.dropped.load(Ordering::SeqCst));
+    drop(last);
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while !gate.dropped.load(Ordering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("last owner leaked its transport");
+}
