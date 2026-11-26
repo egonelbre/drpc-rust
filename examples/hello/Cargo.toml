@@ -1,0 +1,20 @@
+[package]
+name = "drpc-hello"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+drpc = { path = "../../crates/drpc", version = "0.1.0" }
+prost = "0.14.6"
+bytes.workspace = true
+tokio = { workspace = true, features = ["net"] }
+
+[build-dependencies]
+drpc-build = { path = "../../crates/drpc-build", version = "0.1.0" }
+protoc-bin-vendored = "3"
+
+[lints]
+workspace = true

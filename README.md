@@ -74,6 +74,9 @@ tracing sink omits payloads, paths, metadata and peer error text.
 
 ## Generated messages and services
 
+For a complete generated client/server project, follow
+[the tutorial](docs/tutorial.md) or run `cargo run -p drpc-hello`.
+
 Use `drpc-build` as a build dependency and `prost`, `bytes`, and `drpc` as normal
 dependencies. In `build.rs`:
 

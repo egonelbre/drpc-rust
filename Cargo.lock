@@ -372,6 +372,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "drpc-hello"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "drpc",
+ "drpc-build",
+ "prost",
+ "protoc-bin-vendored",
+ "tokio",
+]
+
+[[package]]
 name = "either"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

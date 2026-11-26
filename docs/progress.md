@@ -19,14 +19,29 @@ Completed slices:
 - Descriptor-driven generation, compile cases for nested/imported/extern types,
   protobuf wrappers, keywords, helper collisions and numeric/case-folding names.
 - Codec fuzz targets seeded from Go vectors; local smoke campaigns completed.
+- Hostile-peer and lifecycle-input fuzzing with virtual-time shutdown assertions
+  and independent wall-clock per-input limits; ASan RSS artifact replayed.
+- A 200,000-call stress run across 100 connections, including repeated cancellation
+  and reuse, completed locally. Scheduled CI repeats it on all supported platforms.
+- Separate timing and allocation benchmarks against the pinned Go reference;
+  zero writer-framing allocations and a warmed retained-allocation budget.
+- Borrowed lifecycle/byte events, explicit soft-cancel outcomes, optional structured
+  tracing, and protection against observer unwinding during cleanup.
+- Verified TLS example and hostname rejection; idle transport shutdown attempts
+  close notification within the existing drain deadline.
+- Dependency/license/advisory audit passes locally, including example dependencies.
+- MSRV, scheduled fuzz/stress and informational Go-main drift jobs configured.
+- Buildable generated-client/server tutorial, architecture decisions and unreleased
+  changelog with wire/API/MSRV compatibility policy.
 
 Still to complete or broaden:
 
-- Stateful hostile-peer and lifecycle fuzzing, exhaustive event coverage/model tests.
+- Exhaustive semantic state/event coverage and independently checked model traces.
+  Lifecycle-input fuzzing does not establish transition correctness.
 - Additional fault/fairness, shutdown/drop, deadline and cancellation matrix cases;
-  long stress/leak runs and allocator/copy measurements.
-- Observability hooks, TLS example, benchmarks and recorded performance budgets.
-- Dependency/license/advisory audit; release docs and public-item audit.
+  longer soak runs, OS resource stability and copy measurements.
+- Streaming/cancellation/build-cost benchmarks and consumer latency budgets.
+- Final public-interface and release-documentation audit.
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 scope clarification: the plan gates pool/stats/migration/HTTP adapters on a
