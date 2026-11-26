@@ -444,3 +444,12 @@ run passed in 132.86 seconds; the TCP resource soak passed 10,000 measured plus
 The runner exited zero and was removed; docs/linux-verification.md records the
 image digest, source revision, commands, results and log hash. Linux x86-64,
 Windows and hosted CI are not established by this Linux arm64 run.
+
+
+Scheduled hardening now defines 20 fail-fast repetitions of the core, pool,
+migration and HTTP unit/integration suites on each configured OS before the
+existing million-call and resource workloads. The exact repetition command passed
+locally 20 times; an injected Cargo exit42 stopped the extracted workflow shell
+after one invocation. YAML parsing, shell syntax, the required-Go workspace suite
+and both reviews pass. This adds a reproducible flakiness gate; it does not claim
+the hosted jobs ran or that repetition proves all interleavings safe.

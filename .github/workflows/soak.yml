@@ -13,6 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+      - name: Repeat core and adapter lifecycle suites
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in {1..20}; do
+            echo "Lifecycle repetition ${attempt}/20"
+            cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked
+          done
       - run: cargo test -p drpc-conformance --test stress --release -- --ignored
       - run: cargo bench -p drpc-conformance --bench allocations
       - run: cargo bench -p drpc-conformance --bench resources

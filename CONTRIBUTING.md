@@ -37,3 +37,18 @@ the unpacked archives with every crate feature. It uses local registry patches
 for unpublished sibling crates and the workspace lockfile/cache. Pass
 `--allow-dirty` only when intentionally verifying uncommitted changes. This check
 does not publish packages and does not certify a release.
+
+The scheduled platform jobs run 20 fail-fast repetitions of the core and adapter
+unit/integration suites before the million-call stress and TCP resource checks:
+
+```sh
+for attempt in $(seq 1 20); do
+    cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked || exit
+done
+```
+
+This covers public lifecycle, cancellation, timer, queue, fault and cleanup tests
+on the three configured platforms. It excludes conformance/Go fixtures, doc
+tests and the separate long stress workload; those retain their own checks.
+A passing repetition run reduces evidence of flakiness but does not prove all
+interleavings safe.
