@@ -15,6 +15,7 @@ Regenerate and verify the vectors:
 
 ```
 ./target/conformance/go-oracle vectors > conformance/vectors/wire.jsonl
+./target/conformance/go-oracle states > conformance/vectors/states.jsonl
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
@@ -23,3 +24,17 @@ and IDs 1, 127, 128, 2^63-1, 2^63, and u64::MAX. Rust consumes each using
 several chunk sizes. Rust emission is compared byte-for-byte and sent back
 through Go's Reader. Metadata is compared as a decoded map; status messages
 remain bytes. Malformed regressions are checked with both readers.
+
+The 72 state vectors come directly from the pinned Go `drpcstream.Stream`:
+four send/receive half-close combinations, nine packet kinds and both control-bit
+values. Rust exercises the same events through public streams over a duplex
+transport. A terminal sentinel makes ignored-event processing observable; receive
+and send outcomes, fatal protocol errors, delivered messages and terminal no-ops
+are compared. Reusable Rust connections must complete another RPC afterward.
+Live runs regenerate and compare these fixtures before using them; without Go,
+the checked-in traces still execute. This tests remote stream transitions, not
+the full manager or all concurrent local operations. Cancellation/grace and
+shutdown races retain separate runtime and live interoperability tests.
+Go has no public terminal-reason accessor. After receive EOF, send/receive
+outcomes can mask the exact terminal status, so Rust's separate first-terminal
+`finish()` assertions remain required; this oracle does not replace them.

@@ -121,6 +121,11 @@ func main() {
 		clientRPC(os.Args[2])
 		return
 	}
+	if len(os.Args) > 1 && os.Args[1] == "states" {
+		stateVectors()
+		return
+	}
+
 	enc := json.NewEncoder(os.Stdout)
 	if len(os.Args) > 1 && os.Args[1] == "vectors" {
 		rng := rand.New(rand.NewSource(83741))

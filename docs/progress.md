@@ -38,6 +38,8 @@ Completed slices:
 - Four-worker stress and 32 contending client clones; streaming/cancel benchmarks,
   tutorial build-cost measurements and unused-dependency CI checks.
 - Allocation-free status rejection/terminal no-op and pre-sized metadata writes.
+- 72 direct Go-stream state fixtures covering every half-close combination,
+  known/reserved/unknown kinds and both control bits; public Rust outcomes match.
 
 Still to complete or broaden:
 
