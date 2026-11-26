@@ -1494,3 +1494,21 @@ async fn last_client_owner_drop_aborts_idle_transport() {
     .await
     .expect("last owner leaked its transport");
 }
+
+#[tokio::test]
+async fn server_rejects_invalid_timer_duration_without_panicking() {
+    let (io, _peer) = tokio::io::duplex(64);
+    let result = serve_connection(
+        io,
+        echo_mux(),
+        ServerOptions {
+            connection: ConnectionOptions {
+                inactivity_timeout: Some(Duration::MAX),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    )
+    .await;
+    assert!(matches!(result, Err(Error::Configuration(_))));
+}

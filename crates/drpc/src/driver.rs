@@ -155,10 +155,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         mux: Arc<crate::server::Mux>,
     ) -> Result<Self, Error> {
         let (_, opens) = mpsc::channel(1);
-        let idle = options
+        let mut driver = Self::client(io, options, control, owner, opens)?;
+        // Reject invalid policy before allocating an inactivity timer.
+        let idle = driver
+            .options
             .inactivity_timeout
             .map(|d| Box::pin(tokio::time::sleep(d)));
-        let mut driver = Self::client(io, options, control, owner, opens)?;
         driver.server = Some(Server {
             mux,
             metadata: None,
