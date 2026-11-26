@@ -12,6 +12,8 @@ use tokio::{sync::Notify, task::AbortHandle, time::Instant};
 
 mod lease;
 pub use lease::Lease;
+mod client;
+pub use client::PooledClient;
 
 /// Cache limits. Unlike Go's signed limits, `None` means unlimited and `Some(0)`
 /// disables caching. Expiration starts each time a connection is returned.

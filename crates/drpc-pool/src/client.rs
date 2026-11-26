@@ -1,0 +1,109 @@
+use crate::{Lease, Pool};
+use bytes::Bytes;
+use drpc::{CallOptions, Client, Error};
+use std::{
+    future::Future,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+struct Inner<K, F> {
+    pool: Pool<K>,
+    key: K,
+    dial: F,
+    closed: AtomicBool,
+}
+
+/// A logical client that checks out a connection for each RPC.
+///
+/// Clones share the logical close state. Closing this handle rejects subsequent
+/// calls but does not close the shared pool or interrupt calls already started.
+/// Connections are dialed lazily and shared with other handles using the same
+/// pool key. Cache limits do not bound concurrent calls or dials.
+pub struct PooledClient<K, F> {
+    inner: Arc<Inner<K, F>>,
+}
+
+impl<K, F> Clone for PooledClient<K, F> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+
+impl<K: Eq + Clone + Send + 'static> Pool<K> {
+    /// Create a logical client without dialing. The dial function receives an
+    /// owned key on each cache miss and may be called concurrently.
+    pub fn get<F, Fut>(&self, key: K, dial: F) -> PooledClient<K, F>
+    where
+        F: Fn(K) -> Fut,
+        Fut: Future<Output = Result<Client, Error>>,
+    {
+        PooledClient {
+            inner: Arc::new(Inner {
+                pool: self.clone(),
+                key,
+                dial,
+                closed: AtomicBool::new(false),
+            }),
+        }
+    }
+}
+
+impl<K, F> PooledClient<K, F> {
+    /// Reject subsequent calls through this handle and its clones. Does not
+    /// cancel in-flight calls, evict connections, or close other pool handles.
+    pub fn close(&self) {
+        self.inner.closed.store(true, Ordering::Release);
+    }
+
+    /// Whether this logical handle has been closed.
+    pub fn is_closed(&self) -> bool {
+        self.inner.closed.load(Ordering::Acquire)
+    }
+}
+
+impl<K: Eq + Clone + Send + 'static, F, Fut> PooledClient<K, F>
+where
+    F: Fn(K) -> Fut,
+    Fut: Future<Output = Result<Client, Error>>,
+{
+    async fn acquire(&self, options: &CallOptions) -> Result<Lease<K>, Error> {
+        if self.is_closed() {
+            return Err(Error::Closed);
+        }
+        let deadline = async {
+            if let Some(at) = options.deadline {
+                tokio::time::sleep_until(at).await;
+            } else {
+                std::future::pending::<()>().await;
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = options.cancellation.cancelled() => Err(Error::Cancelled),
+            _ = deadline => Err(Error::Deadline),
+            lease = self.inner.pool.acquire(self.inner.key.clone(), &self.inner.dial) => lease,
+        }
+    }
+
+    /// Perform a unary RPC using a temporarily checked-out connection.
+    /// Cancellation and deadlines cover dialing as well as the call. Dropping
+    /// the future drops an in-progress dial or cancels an activated RPC through
+    /// the underlying client; its connection returns after cleanup. A successful
+    /// call returns its idle connection before this method completes.
+    pub async fn unary(
+        &self,
+        path: impl Into<Bytes>,
+        options: CallOptions,
+        message: Bytes,
+    ) -> Result<Bytes, Error> {
+        let lease = self.acquire(&options).await?;
+        let result = lease.client().unary(path, options, message).await;
+        drop(lease);
+        result
+    }
+}

@@ -44,5 +44,14 @@ calls finish or the runtime shuts down. Calls that never finish can retain that
 task, just as they retain their connection. Do not use escaped client clones
 after the lease is released.
 
-Logical pooled clients that return connections automatically when individual
-streams finish are still in progress; leases currently define the checkout scope.
+`get(key, dial)` constructs a logical `PooledClient` without dialing. Its `unary`
+method checks out a connection for each call, applying the call's deadline and
+cancellation during dialing too. Handles with the same key share cached
+connections. `close()` rejects subsequent calls through the handle and its
+clones, without affecting other handles, the cache, or calls already started.
+Dropping a unary future cancels its RPC and returns the connection after cleanup.
+Successful calls return idle connections before completing.
+
+Logical pooled streams that return connections automatically when individual
+streams finish are still in progress. Use explicit leases for generated clients
+and streaming until those adapters are available.

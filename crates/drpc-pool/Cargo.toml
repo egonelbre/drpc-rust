@@ -7,6 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
+bytes.workspace = true
 drpc = { path = "../drpc", default-features = false, features = ["pool"] }
 tokio.workspace = true
 

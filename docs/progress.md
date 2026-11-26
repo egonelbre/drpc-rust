@@ -53,6 +53,9 @@ Completed slices:
   cancellation cleanup. Generated unary/streaming clients reuse leases, and
   warmed acquire/drop cycles allocate nothing. Dropped dial/release futures and
   active lease drop outside Tokio have regression coverage.
+- Logical pooled unary clients share cache entries while keeping independent
+  close state; dialing observes call deadlines/cancellation, and dropped calls
+  return their connection after soft-cancel cleanup.
 
 Still to complete or broaden:
 

@@ -389,6 +389,7 @@ dependencies = [
 name = "drpc-pool"
 version = "0.1.0"
 dependencies = [
+ "bytes",
  "drpc",
  "stats_alloc",
  "tokio",
