@@ -61,6 +61,8 @@ pub struct ConnectionOptions {
     pub shutdown_grace: Duration,
     /// Server wait for the next invoke, excluding time inside an active RPC.
     pub inactivity_timeout: Option<Duration>,
+    /// Optional borrowed-event sink; disabled by default with no event allocation.
+    pub observer: Option<Arc<dyn crate::observe::Observer>>,
 }
 impl Default for ConnectionOptions {
     fn default() -> Self {
@@ -75,6 +77,7 @@ impl Default for ConnectionOptions {
             cancel_write_timeout: Duration::from_secs(1),
             shutdown_grace: Duration::from_secs(1),
             inactivity_timeout: None,
+            observer: None,
         }
     }
 }

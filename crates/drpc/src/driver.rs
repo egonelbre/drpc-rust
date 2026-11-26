@@ -2,6 +2,7 @@ use crate::{
     Error, Status,
     connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
     metadata,
+    observe::{CancelOutcome, Event, Observer, emit},
     transport::{ReadProgress, Transport, WriteProgress},
     wire::{Id, Kind, Packet},
 };
@@ -51,12 +52,26 @@ struct Active {
     deadline: Option<Pin<Box<Sleep>>>,
     cancel_deadline: Option<Pin<Box<Sleep>>>,
     cancel_reason: Option<Error>,
+    cancel_reported: bool,
     #[cfg(feature = "server")]
     handler: Option<tokio::task::JoinHandle<Result<(), Status>>>,
     #[cfg(feature = "server")]
     fatal: bool,
 }
 impl Active {
+    fn report_cancel(&mut self, observer: &mut Option<Arc<dyn Observer>>, outcome: CancelOutcome) {
+        if !self.cancel_reported {
+            self.cancel_reported = true;
+            emit(
+                observer,
+                Event::SoftCancelled {
+                    stream: self.id,
+                    outcome,
+                },
+            );
+        }
+    }
+
     fn end_receive(&mut self, result: Result<(), Error>) {
         let _ = self.state.receive_end.set(result);
         self.messages = None;
@@ -99,6 +114,7 @@ pub(crate) struct Driver<T> {
     active: Option<Active>,
     last_stream: u64,
     turn: usize,
+    started: bool,
     draining: CancelWait,
     shutdown_deadline: Option<Pin<Box<Sleep>>>,
     #[cfg(feature = "server")]
@@ -123,6 +139,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             active: None,
             last_stream: 0,
             turn: 0,
+            started: false,
             draining,
             shutdown_deadline: None,
             #[cfg(feature = "server")]
@@ -168,6 +185,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         self.transport.as_mut().ok_or(Error::Closed)
     }
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if !self.started {
+            self.started = true;
+            emit(&mut self.options.observer, Event::Connected);
+        }
         for _ in 0..64 {
             if let Err(e) = self.tick(cx) {
                 return Poll::Ready(Err(e));
@@ -255,6 +276,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if let Some(timer) = &mut active.cancel_deadline
             && timer.as_mut().poll(cx).is_ready()
         {
+            active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
             return Err(active.cancel_reason.clone().unwrap_or(Error::Cancelled));
         }
         if active.cancel_reason.is_none()
@@ -278,6 +300,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     || !self.options.soft_cancel
                     || !active.invoked
                 {
+                    if self.options.soft_cancel {
+                        let outcome = if !active.invoked {
+                            CancelOutcome::BeforeInvoke
+                        } else {
+                            CancelOutcome::Busy
+                        };
+                        active.report_cancel(&mut self.options.observer, outcome);
+                    }
                     return Err(if self.shutdown_deadline.is_some() {
                         Error::Shutdown
                     } else {
@@ -285,6 +315,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     });
                 }
                 if active.pending.is_some() && self.options.soft_cancel_grace.is_zero() {
+                    active.report_cancel(&mut self.options.observer, CancelOutcome::Busy);
                     return Err(reason);
                 }
                 let grace = if self.options.soft_cancel_grace.is_zero() {
@@ -350,6 +381,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             #[cfg(feature = "server")]
             if active.fatal {
                 return Err(Error::Protocol("handler panicked"));
+            }
+            if let Some(result) = active.state.terminal.get() {
+                emit(
+                    &mut self.options.observer,
+                    Event::CallFinished {
+                        stream: active.id,
+                        result,
+                    },
+                );
             }
             active.state.finished.cancel();
             self.active = None;
@@ -445,11 +485,18 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .map(|d| Box::pin(tokio::time::sleep_until(d))),
                 cancel_deadline: None,
                 cancel_reason: None,
+                cancel_reported: false,
                 #[cfg(feature = "server")]
                 handler: None,
                 #[cfg(feature = "server")]
                 fatal: false,
             });
+            emit(
+                &mut self.options.observer,
+                Event::CallStarted {
+                    stream: self.last_stream,
+                },
+            );
             return Poll::Ready(Ok(()));
         }
         let active = self.active.as_mut().ok_or(Error::Closed)?;
@@ -532,7 +579,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         match self.transport()?.poll_write(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
-            Poll::Ready(Ok(WriteProgress::Progress)) => Poll::Ready(Ok(())),
+            Poll::Ready(Ok(WriteProgress::Progress(bytes))) => {
+                emit(&mut self.options.observer, Event::Written { bytes });
+                Poll::Ready(Ok(()))
+            }
             Poll::Ready(Ok(WriteProgress::Flushed)) => {
                 let active = self
                     .active
@@ -540,6 +590,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .ok_or(Error::Protocol("write without active stream"))?;
                 if let Some(pending) = active.pending.take() {
                     if pending.kind == Kind::Cancel {
+                        active.report_cancel(&mut self.options.observer, CancelOutcome::Clean);
                         active.cancel_reason = None;
                         active.cancel_deadline = None;
                     }
@@ -600,7 +651,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Ready(Ok(ReadProgress::Eof)) => Poll::Ready(Err(Error::Closed)),
-            Poll::Ready(Ok(ReadProgress::Progress)) => Poll::Ready(Ok(())),
+            Poll::Ready(Ok(ReadProgress::Progress(bytes))) => {
+                if bytes != 0 {
+                    emit(&mut self.options.observer, Event::Read { bytes });
+                }
+                Poll::Ready(Ok(()))
+            }
             Poll::Ready(Ok(ReadProgress::Packet(packet))) => Poll::Ready(self.handle(packet)),
         }
     }
@@ -733,21 +789,40 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             deadline: None,
             cancel_deadline: None,
             cancel_reason: None,
+            cancel_reported: false,
             handler: Some(handler),
             fatal: false,
         });
+        emit(
+            &mut self.options.observer,
+            Event::CallStarted {
+                stream: self.last_stream,
+            },
+        );
         Ok(())
     }
 }
 impl<T> Drop for Driver<T> {
     fn drop(&mut self) {
         let reason = self.control.reason.get_or_init(|| Error::Closed).clone();
-        if let Some(active) = self.active.take() {
+        if let Some(mut active) = self.active.take() {
+            if active.cancel_reason.is_some() {
+                active.report_cancel(&mut self.options.observer, CancelOutcome::Failed);
+            }
             #[cfg(feature = "server")]
             if let Some(handler) = active.handler {
                 handler.abort();
             }
             active.state.finish(reason.clone());
+            if let Some(result) = active.state.terminal.get() {
+                emit(
+                    &mut self.options.observer,
+                    Event::CallFinished {
+                        stream: active.id,
+                        result,
+                    },
+                );
+            }
             if let Some((reply, _)) = active.opened {
                 let _ = reply.send(Err(reason.clone()));
             }
@@ -762,6 +837,12 @@ impl<T> Drop for Driver<T> {
             let _ = open.reply.send(Err(reason.clone()));
         }
         drop(self.transport.take());
+        if self.started {
+            emit(
+                &mut self.options.observer,
+                Event::Disconnected { reason: &reason },
+            );
+        }
         self.control.finished.cancel();
     }
 }

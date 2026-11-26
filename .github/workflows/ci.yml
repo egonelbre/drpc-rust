@@ -20,10 +20,10 @@ jobs:
           ref: 8bb742481cf5b1b30e73287e61a75173b81f4a39
           path: target/upstream-drpc
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
       - shell: bash
         run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh
-      - run: cargo test --workspace
+      - run: cargo test --workspace --all-features
         env:
           DRPC_INTEROP: required
       - run: cargo bench -p drpc-conformance --bench allocations

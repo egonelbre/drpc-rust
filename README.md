@@ -51,6 +51,19 @@ stop accepting connections, cancel the shared `ServerOptions.shutdown` token,
 and await your connection tasks. Dropping `serve_connection` aborts its driver
 and handler. Explicit shutdown waits for handler cleanup.
 
+## Observability
+
+Set `ConnectionOptions.observer` to an `Arc<dyn drpc::observe::Observer>` for
+borrowed lifecycle and wire-byte events. Delivery itself does not allocate.
+Observers run synchronously, so they must not block or panic. Read counts include
+read-ahead and headers; they are connection totals, not per-RPC payload sizes.
+Soft-cancel outcome events distinguish clean reuse, busy fallback, cancellation
+before Invoke, timeout, and interrupted cancellation for metrics counters.
+With the optional `tracing` feature, attach
+`drpc::observe::TracingObserver { connection: your_connection_id }` to emit
+structured lifecycle events at DEBUG and byte counts at TRACE. The provided
+tracing sink omits payloads, paths, metadata and peer error text.
+
 ## Generated messages and services
 
 Use `drpc-build` as a build dependency and `prost`, `bytes`, and `drpc` as normal

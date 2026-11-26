@@ -10,12 +10,12 @@ use std::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 pub(crate) enum ReadProgress {
-    Progress,
+    Progress(usize),
     Packet(Packet),
     Eof,
 }
 pub(crate) enum WriteProgress {
-    Progress,
+    Progress(usize),
     Flushed,
 }
 
@@ -89,7 +89,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
             Poll::Ready(Ok(n)) => match self.writer.advance(n) {
-                Ok(()) => Poll::Ready(Ok(WriteProgress::Progress)),
+                Ok(()) => Poll::Ready(Ok(WriteProgress::Progress(n))),
                 Err(e) => Poll::Ready(Err(self.fail(e))),
             },
         }
@@ -103,7 +103,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             Ok(true) => {
                 return match self.reader.step() {
                     Ok(Some(p)) => Poll::Ready(Ok(ReadProgress::Packet(p))),
-                    Ok(None) => Poll::Ready(Ok(ReadProgress::Progress)),
+                    Ok(None) => Poll::Ready(Ok(ReadProgress::Progress(0))),
                     Err(e) => Poll::Ready(Err(self.fail(e))),
                 };
             }
@@ -126,7 +126,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
                 }
             }
             Poll::Ready(Ok(())) => match self.reader.feed(read.filled()) {
-                Ok(()) => Poll::Ready(Ok(ReadProgress::Progress)),
+                Ok(()) => Poll::Ready(Ok(ReadProgress::Progress(read.filled().len()))),
                 Err(e) => Poll::Ready(Err(self.fail(e))),
             },
         }

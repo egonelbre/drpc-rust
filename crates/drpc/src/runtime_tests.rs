@@ -88,9 +88,11 @@ async fn unary_calls_reuse_a_connection_with_one_byte_transport_capacity() {
 
 #[tokio::test]
 async fn cancel_control_packet_preserves_connection_for_next_call() {
+    let observer = Arc::new(CancelEvents::default());
     let (io, peer) = tokio::io::duplex(64);
     let options = ConnectionOptions {
         soft_cancel: true,
+        observer: Some(observer.clone()),
         ..Default::default()
     };
     let client = Client::attach(io, options).unwrap();
@@ -115,6 +117,10 @@ async fn cancel_control_packet_preserves_connection_for_next_call() {
     );
     let _peer = server.await.unwrap();
     client.shutdown().await.unwrap();
+    assert_eq!(
+        *observer.0.lock().unwrap(),
+        [crate::observe::CancelOutcome::Clean]
+    );
 }
 
 #[tokio::test]
@@ -277,6 +283,7 @@ impl AsyncWrite for Wedged {
 }
 #[tokio::test(start_paused = true)]
 async fn wedged_invoke_is_hard_cancelled_even_with_soft_cancel() {
+    let observer = Arc::new(CancelEvents::default());
     let dropped = Arc::new(AtomicBool::new(false));
     let client = Client::attach(
         Wedged {
@@ -285,6 +292,7 @@ async fn wedged_invoke_is_hard_cancelled_even_with_soft_cancel() {
         },
         ConnectionOptions {
             soft_cancel: true,
+            observer: Some(observer.clone()),
             ..Default::default()
         },
     )
@@ -301,6 +309,10 @@ async fn wedged_invoke_is_hard_cancelled_even_with_soft_cancel() {
     assert!(matches!(result, Err(Error::Deadline)));
     tokio::task::yield_now().await;
     assert!(dropped.load(Ordering::SeqCst));
+    assert_eq!(
+        *observer.0.lock().unwrap(),
+        [crate::observe::CancelOutcome::BeforeInvoke]
+    );
 }
 #[tokio::test]
 async fn zero_byte_write_is_a_sticky_transport_failure() {
@@ -481,6 +493,7 @@ async fn grace_finishes_only_current_frame_then_sends_cancel_and_reuses() {
 
 #[tokio::test(start_paused = true)]
 async fn grace_bounds_a_cancel_write_that_never_wakes() {
+    let observer = Arc::new(CancelEvents::default());
     let gate = Gate::new();
     let (io, peer) = tokio::io::duplex(128);
     let client = Client::attach(
@@ -490,6 +503,7 @@ async fn grace_bounds_a_cancel_write_that_never_wakes() {
         },
         ConnectionOptions {
             soft_cancel: true,
+            observer: Some(observer.clone()),
             soft_cancel_grace: Duration::from_millis(10),
             ..Default::default()
         },
@@ -503,6 +517,10 @@ async fn grace_bounds_a_cancel_write_that_never_wakes() {
     assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
     assert!(gate.dropped.load(Ordering::SeqCst));
     assert!(client.open("/again", CallOptions::default()).await.is_err());
+    assert_eq!(
+        *observer.0.lock().unwrap(),
+        [crate::observe::CancelOutcome::TimedOut]
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -1098,4 +1116,194 @@ async fn always_ready_peer_and_sender_cannot_starve_deadlines() {
     assert!(matches!(recv.finish().await, Err(Error::Deadline)));
     sender.await.unwrap();
     assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test]
+async fn observer_reports_balanced_lifecycle_and_exact_wire_counts() {
+    use crate::observe::{Event, Observer};
+    use std::sync::{Arc, Mutex};
+    #[derive(Debug, Default)]
+    struct Events(Mutex<Vec<(u8, usize)>>);
+    impl Observer for Events {
+        fn event(&self, event: &Event<'_>) {
+            let value = match event {
+                Event::Connected => (0, 0),
+                Event::CallStarted { stream } => (1, *stream as usize),
+                Event::CallFinished { stream, result } => {
+                    assert!(result.is_ok());
+                    (2, *stream as usize)
+                }
+                Event::SoftCancelled { .. } => panic!("unexpected cancellation"),
+                Event::Read { bytes } => (3, *bytes),
+                Event::Written { bytes } => (4, *bytes),
+                Event::Disconnected { .. } => (5, 0),
+            };
+            self.0.lock().unwrap().push(value);
+        }
+    }
+    let events = Arc::new(Events::default());
+    let (io, peer) = tokio::io::duplex(1);
+    let client = Client::attach(
+        io,
+        ConnectionOptions {
+            observer: Some(events.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let mut peer = Peer::new(peer);
+        peer.echo(1).await;
+        peer.echo(2).await;
+        peer
+    });
+    for _ in 0..2 {
+        assert_eq!(
+            client
+                .unary("/echo", CallOptions::default(), Bytes::from_static(b"x"))
+                .await
+                .unwrap(),
+            "x"
+        );
+    }
+    let _peer = server.await.unwrap();
+    client.shutdown().await.unwrap();
+    let events = events.0.lock().unwrap();
+    let lifecycle: Vec<_> = events
+        .iter()
+        .copied()
+        .filter(|(kind, _)| *kind != 3 && *kind != 4)
+        .collect();
+    assert_eq!(lifecycle, [(0, 0), (1, 1), (2, 1), (1, 2), (2, 2), (5, 0)]);
+    // Four one-byte header fields per frame: Invoke(5), Message(1), CloseSend(0).
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| *kind == 4)
+            .map(|(_, n)| n)
+            .sum::<usize>(),
+        36
+    );
+    // Peer splits the one-byte response into one frame and then CloseSend.
+    assert_eq!(
+        events
+            .iter()
+            .filter(|(kind, _)| *kind == 3)
+            .map(|(_, n)| n)
+            .sum::<usize>(),
+        18
+    );
+}
+
+#[derive(Debug, Default)]
+struct CancelEvents(Mutex<Vec<crate::observe::CancelOutcome>>);
+impl crate::observe::Observer for CancelEvents {
+    fn event(&self, event: &crate::observe::Event<'_>) {
+        if let crate::observe::Event::SoftCancelled { outcome, .. } = event {
+            self.0.lock().unwrap().push(*outcome);
+        }
+    }
+}
+
+#[tokio::test]
+async fn panicking_observers_cannot_interrupt_cleanup() {
+    use crate::observe::{Event, Observer};
+    #[derive(Debug)]
+    struct Panics {
+        disconnect: bool,
+        calls: AtomicUsize,
+    }
+    impl Observer for Panics {
+        fn event(&self, event: &Event<'_>) {
+            if self.disconnect == matches!(event, Event::Disconnected { .. }) {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                panic!("instrumentation failure");
+            }
+        }
+    }
+    for disconnect in [false, true] {
+        let observer = Arc::new(Panics {
+            disconnect,
+            calls: AtomicUsize::new(0),
+        });
+        let (io, _peer) = tokio::io::duplex(64);
+        let client = Client::attach(
+            io,
+            ConnectionOptions {
+                observer: Some(observer.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tokio::task::yield_now().await;
+        tokio::time::timeout(Duration::from_secs(1), client.shutdown())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(observer.calls.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[tokio::test]
+async fn observer_distinguishes_busy_and_interrupted_soft_cancel() {
+    use crate::observe::CancelOutcome;
+    for busy in [true, false] {
+        let observer = Arc::new(CancelEvents::default());
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                soft_cancel: true,
+                observer: Some(observer.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let token = Cancellation::new();
+        let stream = client
+            .open(
+                "/wait",
+                CallOptions {
+                    cancellation: token.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let mut peer = Peer::new(peer);
+        peer.recv().await;
+        gate.allow(0);
+        let (mut send, receive) = stream.split();
+        let sender = if busy {
+            let task = tokio::spawn(async move { send.send(Bytes::from_static(b"pending")).await });
+            gate.blocked.notified().await;
+            Some(task)
+        } else {
+            drop(send);
+            None
+        };
+        token.cancel();
+        if !busy {
+            // Synchronize on the actual Cancel write attempt before aborting.
+            gate.blocked.notified().await;
+            client.abort();
+        }
+        assert!(receive.finish().await.is_err());
+        if let Some(sender) = sender {
+            assert!(sender.await.unwrap().is_err());
+        }
+        let _ = client.shutdown().await;
+        assert_eq!(
+            *observer.0.lock().unwrap(),
+            [if busy {
+                CancelOutcome::Busy
+            } else {
+                CancelOutcome::Failed
+            }]
+        );
+    }
 }
