@@ -13,6 +13,7 @@ import (
 	"storj.io/drpc/drpcerr"
 	"storj.io/drpc/drpcmanager"
 	"storj.io/drpc/drpcserver"
+	"sync"
 	"time"
 )
 
@@ -67,15 +68,31 @@ func serveRPC() {
 		go func() { _ = server.ServeOne(context.Background(), conn) }()
 	}
 }
+
+type firstReadConn struct {
+	net.Conn
+	ready chan struct{}
+	once  sync.Once
+}
+
+func (conn *firstReadConn) Read(buffer []byte) (int, error) {
+	n, err := conn.Conn.Read(buffer)
+	if n > 0 {
+		conn.once.Do(func() { close(conn.ready) })
+	}
+	return n, err
+}
 func clientRPC(address string) {
 	transport, err := net.DialTimeout("tcp", address, 5*time.Second)
 	if err != nil {
 		panic(err)
 	}
-	conn := drpcconn.NewWithOptions(transport, drpcconn.Options{Manager: drpcmanager.Options{SoftCancel: true, SoftCancelGrace: time.Second}})
+	observed := &firstReadConn{Conn: transport, ready: make(chan struct{})}
+	conn := drpcconn.NewWithOptions(observed, drpcconn.Options{Manager: drpcmanager.Options{SoftCancel: true, SoftCancelGrace: time.Second}})
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
+	typedEarlyResult(ctx, conn, observed.ready)
 	for _, size := range []int{0, 5, 128 * 1024, 4 * 1024 * 1024} {
 		in := bytes.Repeat([]byte{42}, size)
 		var out []byte

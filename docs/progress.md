@@ -609,3 +609,14 @@ checks context.Canceled. Both issue a successful unary call on the same
 connection afterwards. All 30 repeated bidirectional runs, required-Go workspace
 tests, Clippy and both reviews pass. The separate process handshake remains the
 proof of peer Cancel processing before reuse. Production paths are unchanged.
+
+
+Generated client-stream early-result traces now run as the first RPC in both
+live Go/Rust directions. An opt-in handler returns after its first request. A
+transport read witness must observe response bytes before the caller invokes
+finish/CloseAndRecv, which otherwise half-closes automatically. Exact result
+contents and subsequent unary reuse are checked. Changing the Rust handler back
+to EOF-dependent completion fails before client half-close. All 30 repeated
+bidirectional runs, required-Go workspace tests, Clippy and both reviews pass.
+The witness proves response start, not whole-response delivery at that point.
+No production path changed.

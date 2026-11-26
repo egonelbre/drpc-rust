@@ -7,6 +7,49 @@ use tokio::{
     process::Command,
 };
 
+// Only the first RPC uses this witness, so old-stream bytes cannot satisfy it.
+struct FirstRead {
+    io: TcpStream,
+    ready: Option<std::sync::Arc<tokio::sync::Notify>>,
+}
+impl tokio::io::AsyncRead for FirstRead {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        let before = buf.filled().len();
+        let result = std::pin::Pin::new(&mut self.io).poll_read(cx, buf);
+        if buf.filled().len() > before
+            && let Some(ready) = self.ready.take()
+        {
+            ready.notify_one();
+        }
+        result
+    }
+}
+impl tokio::io::AsyncWrite for FirstRead {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.io).poll_write(cx, buf)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
 fn oracle() -> Option<PathBuf> {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
         "../target/conformance/go-oracle.exe"
@@ -43,7 +86,19 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
     let ready: serde_json::Value = serde_json::from_str(&line).unwrap();
     tokio::time::timeout(Duration::from_secs(15),async{
         let io=TcpStream::connect(ready["address"].as_str().unwrap()).await.unwrap();
+        let response_started = std::sync::Arc::new(tokio::sync::Notify::new());
+        let io = FirstRead { io, ready: Some(response_started.clone()) };
         let client=Client::attach(io,ConnectionOptions{soft_cancel:true,soft_cancel_grace:Duration::from_millis(50),..Default::default()}).unwrap();
+        use drpc_conformance::generated::matrix::{Payload,echo_drpc::EchoClient};
+        let typed = EchoClient::new(client.clone());
+        let mut options = CallOptions::default();
+        options.metadata.insert(Bytes::from_static(b"return-after-first"), Bytes::from_static(b"true"));
+        let input = Payload { body: b"early result".to_vec() };
+        let mut upload = typed.clone().with_options(options).client_stream().await.unwrap();
+        upload.send(&input).await.unwrap();
+        response_started.notified().await;
+        assert_eq!(upload.finish().await.unwrap(), input);
+        assert_eq!(typed.unary(&input).await.unwrap(), input);
         for size in [0,5,128*1024,4*1024*1024] {
             let input=Bytes::from(vec![42;size]);
             assert_eq!(client.unary("/echo",CallOptions::default(),input.clone()).await.unwrap(),input);
@@ -54,7 +109,6 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         let stream=client.open("/wait",CallOptions::default()).await.unwrap();stream.cancel();assert!(matches!(stream.finish().await,Err(Error::Cancelled)));
         assert_eq!(client.unary("/echo",CallOptions::default(),Bytes::from_static(b"reused")).await.unwrap(),"reused");
         assert!(matches!(client.unary("/error",CallOptions::default(),Bytes::new()).await,Err(Error::Remote(s)) if s.code==12));
-        use drpc_conformance::generated::matrix::{Payload,echo_drpc::EchoClient};
         let typed=EchoClient::new(client.clone());let input=Payload{body:b"generated".to_vec()};
         assert_eq!(typed.unary(&input).await.unwrap(),input);
         let mut download=typed.server_stream(&input).await.unwrap();let mut count=0;

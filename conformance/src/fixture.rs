@@ -4,6 +4,7 @@ use drpc::{Ctx, Status};
 /// Server streaming defaults to three replies; test metadata `response-count`
 /// can select zero, one or seventeen replies without changing the proto schema.
 /// `pause-after-first=true` holds the handler until cancellation after one reply.
+/// `return-after-first=true` makes client streaming respond before request EOF.
 pub struct EchoService;
 impl Echo for EchoService {
     async fn unary(&self, _ctx: Ctx, input: Payload) -> Result<Payload, Status> {
@@ -41,12 +42,19 @@ impl Echo for EchoService {
     }
     async fn client_stream(
         &self,
-        _ctx: Ctx,
+        ctx: Ctx,
         mut input: ClientStreamServerRecv,
     ) -> Result<Payload, Status> {
         let mut body = Vec::new();
         while let Some(message) = input.recv().await? {
             body.extend_from_slice(&message.body);
+            if ctx
+                .metadata
+                .get(b"return-after-first".as_slice())
+                .is_some_and(|value| value.as_ref() == b"true")
+            {
+                return Ok(Payload { body });
+            }
         }
         Ok(Payload { body })
     }

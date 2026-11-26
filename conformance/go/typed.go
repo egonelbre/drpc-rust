@@ -43,6 +43,7 @@ func (typedEcho) ServerStream(in *generated.Payload, stream generated.DRPCEcho_S
 }
 func (typedEcho) ClientStream(stream generated.DRPCEcho_ClientStreamStream) error {
 	var out generated.Payload
+	metadata, _ := drpcmetadata.Get(stream.Context())
 	for {
 		in, err := stream.Recv()
 		if err == io.EOF {
@@ -52,6 +53,9 @@ func (typedEcho) ClientStream(stream generated.DRPCEcho_ClientStreamStream) erro
 			return err
 		}
 		out.Body = append(out.Body, in.Body...)
+		if metadata["return-after-first"] == "true" {
+			return stream.SendAndClose(&out)
+		}
 	}
 }
 func (typedEcho) Bidi(stream generated.DRPCEcho_BidiStream) error {
@@ -218,4 +222,39 @@ func typedClient(ctx context.Context, conn drpc.Conn) {
 		panic("early-stop reuse mismatch")
 	}
 
+}
+
+// Run as the first RPC so any bytes read from the server must be its response.
+func typedEarlyResult(ctx context.Context, conn drpc.Conn, responseStarted <-chan struct{}) {
+	client := generated.NewDRPCEchoClient(conn)
+	upload, err := client.ClientStream(drpcmetadata.Add(ctx, "return-after-first", "true"))
+	if err != nil {
+		panic(err)
+	}
+	input := &generated.Payload{Body: []byte("early result")}
+	if err = upload.Send(input); err != nil {
+		panic(err)
+	}
+	// CloseAndRecv would itself half-close. Wait for server response bytes
+	// before calling it, so a handler waiting for EOF cannot pass this case.
+	select {
+	case <-responseStarted:
+	case <-ctx.Done():
+		panic("server did not respond before client half-close")
+	}
+	out, err := upload.CloseAndRecv()
+	if err != nil {
+		panic(err)
+	}
+	if !bytes.Equal(out.Body, input.Body) {
+		panic("early result mismatch")
+	}
+	_ = upload.Close()
+	out, err = client.Unary(ctx, input)
+	if err != nil {
+		panic(err)
+	}
+	if !bytes.Equal(out.Body, input.Body) {
+		panic("early result reuse mismatch")
+	}
 }
