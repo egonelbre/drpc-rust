@@ -6,6 +6,7 @@ use std::{alloc::System, hint::black_box};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn main() {
+    framing();
     let mut output = Vec::with_capacity(128);
     let region = Region::new(GLOBAL);
     for _ in 0..10_000 {
@@ -28,4 +29,23 @@ fn main() {
     let region = Region::new(GLOBAL);
     assert!(metadata::decode(&entries, 100, 2).is_err());
     assert_eq!(region.change().allocations, 0);
+}
+
+fn framing() {
+    use drpc_http::grpc_web::{self, Frame};
+    let payload = [b'x'; 2048];
+    let mut output = Vec::with_capacity(4096);
+    let region = Region::new(GLOBAL);
+    for _ in 0..10_000 {
+        let frame = Frame::message(black_box(&payload)).unwrap();
+        output.clear();
+        frame.write_to(&mut output, false).unwrap();
+        black_box(grpc_web::decode(&output, 4096).unwrap().unwrap());
+        output.clear();
+        frame.write_to(&mut output, true).unwrap();
+    }
+    let stats = region.change();
+    assert_eq!(stats.allocations, 0);
+    assert_eq!(stats.reallocations, 0);
+    println!("HTTP framing: 10,000 binary/text writes and binary reads allocate nothing");
 }

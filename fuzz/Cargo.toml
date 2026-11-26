@@ -13,6 +13,7 @@ cargo-fuzz = true
 ignored = ["bytes", "drpc-pool"]
 
 [dependencies]
+base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 drpc-http = { path = "../crates/drpc-http" }
 bytes = "1"
 drpc-pool = { path = "../crates/drpc-pool" }
@@ -71,6 +72,13 @@ bench = false
 [[bin]]
 name = "http_metadata"
 path = "fuzz_targets/http_metadata.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "http_framing"
+path = "fuzz_targets/http_framing.rs"
 test = false
 doc = false
 bench = false

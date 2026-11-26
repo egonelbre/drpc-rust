@@ -80,3 +80,8 @@ task/queue policy and async drop behavior have separate regression tests.
 `http-metadata` records 269 results from pinned `drpchttp.Context`, including all
 256 percent-escaped byte values. Oracle recovery records upstream panics as a
 separate field; Rust must reject those inputs without panicking.
+
+`http-framing` records 50 outputs from Go's actual HTTP handler across exact and
+fallback content types, empty/short payloads and base64 scratch boundaries.
+JSON encoding is passed through by the oracle to isolate framing; JSON message
+conversion and HTTP service dispatch are separate work.

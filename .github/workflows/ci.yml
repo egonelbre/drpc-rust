@@ -70,6 +70,7 @@ jobs:
       - run: cargo +nightly fuzz run packet -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
       - run: cargo +nightly fuzz run metadata_status -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
       - run: cargo +nightly fuzz run http_metadata -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
+      - run: cargo +nightly fuzz run http_framing -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
       - run: cargo +nightly fuzz run connection -- -max_total_time=30 -timeout=10 -rss_limit_mb=512 -max_len=8192
       - run: cargo +nightly fuzz run lifecycle -- -max_total_time=30 -timeout=10 -rss_limit_mb=512 -max_len=256
       - run: cargo +nightly fuzz run pool -- -max_total_time=30 -timeout=10 -rss_limit_mb=512 -max_len=64

@@ -22,7 +22,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [frame, packet, metadata_status, http_metadata, connection, lifecycle, pool]
+        target: [frame, packet, metadata_status, http_metadata, http_framing, connection, lifecycle, pool]
         include:
           - target: lifecycle
             max_len: 256

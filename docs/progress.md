@@ -81,6 +81,9 @@ Completed slices:
 - HTTP metadata primitives match 269 pinned-Go cases, preserve literal plus and
   binary fields, and reject malformed input before allocating. Reused header
   writes and plain-field reads allocate nothing. HTTP dispatch remains pending.
+- HTTP protocol selection and grpc-web frame output match 50 pinned-Go handler
+  cases. Inline headers, borrowed binary parsing and stack-buffer text encoding
+  pass allocation checks; service dispatch and request body handling remain.
 
 Still to complete or broaden:
 

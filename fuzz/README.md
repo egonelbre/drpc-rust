@@ -72,3 +72,10 @@ quarantine and 512 MiB process limit. Independent Go semantics are covered by th
 269-case oracle, including an upstream malformed-escape panic that Rust rejects.
 After replacing internal invariant panics with error propagation, a second
 31-second campaign completed 292,414 inputs without failure.
+
+The `http_framing` target checks arbitrary frame headers and length bounds,
+binary frame round trips, and chunked text output against one-shot base64. Its
+first local ASan campaign completed 2,147,181 inputs in 31 seconds without failure
+(maximum input 8 KiB, 32 MiB quarantine, 512 MiB process limit). CI includes both
+short and scheduled campaigns. Request flags remain raw, matching Go's ignored
+flags; this target does not claim to test an HTTP service or message decoding.
