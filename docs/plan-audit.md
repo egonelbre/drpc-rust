@@ -1,7 +1,8 @@
 # Plan requirement audit
 
 This checklist separates implementation evidence from outstanding verification.
-It is not a release certification. The source baseline for this pass is `215922b`.
+It is not a release certification. The initial audit used source baseline
+`215922b`; subsequent gap closures are recorded in `progress.md`.
 The implementation targets every applicable part of `.plan`; the user's explicit
 all-parts request includes M6 pool, stats, migration and HTTP. The current Go
 baseline and soft-cancel grace rules in `compatibility.md` supersede the original
@@ -26,7 +27,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M2/M3: fairness under ready I/O | 32 acknowledged sends with concurrent read progress, then deadline/cancel/shutdown | Covered locally |
 | M2/M3: faults at selected byte offsets | 136 EOF/reset/zero-write cases over single/split packets; mutation rejects truncated EOF treated as clean closure | Covered locally |
 | M2: dropped queued open consumes no ID | `dropping_a_queued_open_does_not_consume_stream_id`, admission/accounting tests | Covered locally |
-| M2: dropped activated open cancels setup | `OpenGuard` implementation; Invoke/metadata flush and deadline tests exercise adjacent paths | Direct future-drop trace still missing |
+| M2: dropped activated open cancels setup | Six metadata/Invoke write/flush stalls verify destruction; an unconsumed post-flush reply verifies Cancel and reuse | Covered locally |
 | M2/M3: send/recv/terminal future drop semantics | Accepted send and terminal output tests; receive retention; three raw-unary drop traces and pooled drop tests | Covered for listed operations; not an automatic API-completeness check |
 | M3: full soft cancellation and positive grace | Frame-boundary interruption, busy/pre-Invoke hard cancellation, bounded Cancel write/flush and reuse tests; Go fixtures | Covered locally |
 | M3: deadlines in queue, during send/receive and across reuse | Paused-time runtime tests and public admission assertions | Covered locally |
@@ -49,30 +50,27 @@ every interleaving is proven or every supported-platform gate has run.
 
 ## Concrete remaining work
 
-1. Add direct public traces for dropping an activated open during setup, including
-   a pending Invoke flush. Distinguish connection destruction before Invoke
-   completion from reusable cancellation after activation.
-2. Add the explicit slow-consumer/full-duplex trace: fill delivery capacity, show
+1. Add the explicit slow-consumer/full-duplex trace: fill delivery capacity, show
    reads stop and peer terminal processing waits, demonstrate outbound progress,
    then resume receive and verify the terminal result and cleanup. Document the
    terminal-delay behavior for callers.
-3. Remove readiness sleeps from the migration TCP tests or replace their setup
+2. Remove readiness sleeps from the migration TCP tests or replace their setup
    with an observable acceptance/inspection barrier. A timeout may bound failure;
    elapsed time must not establish readiness.
-4. Finish the requirement-by-requirement review of the remaining plan details.
+3. Finish the requirement-by-requirement review of the remaining plan details.
    This table is an index to inspected evidence, not a substitute for checking
    individual event classes, public async methods and fixture scope.
-5. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
+4. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Local Linux arm64 results are recorded at source revision `5477746`; subsequent
    changes are not automatically covered by that run. Linux x86-64 remains
    unverified. The checkout's `origin` URL is blank; no hosted repository was
    supplied in response to the pending clarification.
-6. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
+5. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
    31- and 181-second campaigns do not establish the configured 20-minute runs.
-7. Set consumer-specific latency budgets and complete end-to-end copy accounting
+6. Set consumer-specific latency budgets and complete end-to-end copy accounting
    where tooling permits. Current allocation and retained-memory gates remain
    enforceable; measured timing alone does not define a consumer budget.
-8. Obtain the plan's Go-maintainer protocol review and real-consumer interface
+7. Obtain the plan's Go-maintainer protocol review and real-consumer interface
    sign-off. Neither is established by agent reviews or a locally built example.
    Decide release ownership/security contact and the intended generated-interface
    freeze before publishing. No publication is requested or performed here.

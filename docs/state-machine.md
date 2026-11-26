@@ -209,3 +209,13 @@ positive grace, the partial frame finishes before Cancel advances the packet ID;
 the peer receives no complete request. Receive-wait cases verify the request and
 CloseSend already arrived. All three inspect the Cancel packet and prove
 subsequent connection reuse. These checks use public I/O and paused time.
+
+
+Activated-open drop tests cover metadata and Invoke stalls during both write and
+flush, with and without preceding metadata. Dropping the future must destroy
+the transport without releasing the stall, even with a ten-second soft-cancel
+grace. Peer EOF, exact retained output and Cancelled reuse rejection establish
+that the open guard caused teardown. A separate current-thread flush notification
+leaves a successfully acknowledged open reply unconsumed; dropping that future
+must send Cancel and allow stream-2 reuse. These seven cases distinguish setup
+abandonment from abandonment after Invoke completion.

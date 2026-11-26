@@ -500,3 +500,11 @@ Positive grace completes only the partial frame, with no complete request
 delivered. All 100 repeated runs (300 scenarios), required-Go workspace tests,
 client-only tests, Clippy and both reviews pass. README drop semantics now
 explicitly distinguish unary ownership from dropping an accepted send future.
+
+
+The activated-open drop audit gap is closed by seven direct public traces: six
+metadata/Invoke write/flush stalls, plus an unconsumed successful open reply.
+Stalled setup is destroyed without releasing its gate, despite long soft grace;
+post-flush abandonment sends Cancel and reuses the connection. All 50 repeated
+runs (350 cases), required-Go tests, client-only tests, Clippy and both reviews
+pass. Only tests and documentation changed.

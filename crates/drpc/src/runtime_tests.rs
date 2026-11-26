@@ -496,6 +496,7 @@ struct Gate {
     flush: AtomicUsize,
     waker: Mutex<Option<std::task::Waker>>,
     blocked: tokio::sync::Notify,
+    flushed: tokio::sync::Notify,
     dropped: AtomicBool,
 }
 impl Gate {
@@ -505,6 +506,7 @@ impl Gate {
             flush: AtomicUsize::new(0),
             waker: Mutex::new(None),
             blocked: tokio::sync::Notify::new(),
+            flushed: tokio::sync::Notify::new(),
             dropped: AtomicBool::new(false),
         })
     }
@@ -563,7 +565,11 @@ impl AsyncWrite for Gated {
             2 => return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into())),
             _ => {}
         }
-        Pin::new(&mut self.io).poll_flush(cx)
+        let result = Pin::new(&mut self.io).poll_flush(cx);
+        if matches!(result, Poll::Ready(Ok(()))) {
+            self.gate.flushed.notify_one();
+        }
+        result
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         Pin::new(&mut self.io).poll_shutdown(cx)
@@ -3236,4 +3242,153 @@ async fn dropped_unary_partial_send_finishes_frame_then_cancels_and_reuses() {
     })
     .await
     .expect("dropped unary partial send prevented reuse");
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_activated_open_during_setup_destroys_transport() {
+    use std::future::{Future, poll_fn};
+
+    // No metadata, metadata itself stalled, and Invoke stalled after metadata.
+    for (with_metadata, at_invoke) in [(false, true), (true, false), (true, true)] {
+        for in_flush in [false, true] {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let gate = Gate::new();
+                if (with_metadata && at_invoke) || in_flush {
+                    gate.flush.store(1, Ordering::SeqCst);
+                } else {
+                    gate.allow(1);
+                }
+                let (io, peer) = tokio::io::duplex(256);
+                let client = Client::attach(
+                    Gated {
+                        io,
+                        gate: gate.clone(),
+                    },
+                    ConnectionOptions {
+                        soft_cancel: true,
+                        soft_cancel_grace: Duration::from_secs(10),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let mut options = CallOptions::default();
+                if with_metadata {
+                    options.metadata.insert("key".into(), "value".into());
+                }
+                let mut peer = Peer::new(peer);
+                let mut opening = Box::pin(client.open("/abandoned", options));
+                poll_fn(|cx| {
+                    assert!(opening.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                gate.blocked.notified().await;
+                if with_metadata && at_invoke {
+                    assert_eq!(peer.recv().await.kind, Kind::InvokeMetadata);
+                    // Complete only metadata's flush, then park Invoke before
+                    // its first byte so the desired next stall can be armed.
+                    gate.flush.store(0, Ordering::SeqCst);
+                    gate.allow(0);
+                    gate.blocked.notified().await;
+                    if in_flush {
+                        gate.flush.store(1, Ordering::SeqCst);
+                    }
+                    gate.allow(if in_flush { usize::MAX } else { 1 });
+                    gate.blocked.notified().await;
+                }
+                let kind = if at_invoke {
+                    Kind::Invoke
+                } else {
+                    Kind::InvokeMetadata
+                };
+                if in_flush {
+                    assert_eq!(peer.recv().await.kind, kind);
+                } else {
+                    assert_eq!(gate.remaining.load(Ordering::SeqCst), 0);
+                }
+                assert!(!gate.dropped.load(Ordering::SeqCst));
+                // Dropping setup must close immediately, even with long soft
+                // grace. Do not release the write/flush gate or call shutdown
+                // until peer EOF proves OpenGuard initiated the teardown.
+                drop(opening);
+                let mut tail = Vec::new();
+                peer.io.read_to_end(&mut tail).await.unwrap();
+                if in_flush {
+                    assert!(tail.is_empty());
+                } else {
+                    assert_eq!(tail, [kind.number() << 1 | 1]);
+                }
+                assert!(gate.dropped.load(Ordering::SeqCst));
+                assert!(client.is_closed());
+                assert!(matches!(
+                    client.open("/again", CallOptions::default()).await,
+                    Err(Error::Cancelled)
+                ));
+                assert!(matches!(client.shutdown().await, Err(Error::Cancelled)));
+            })
+            .await
+            .expect("dropping activated open did not tear down setup");
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn dropping_open_after_invoke_flush_cancels_and_reuses() {
+    use std::future::{Future, poll_fn};
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let gate = Gate::new();
+        gate.flush.store(1, Ordering::SeqCst);
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                soft_cancel: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let mut opening = Box::pin(client.open("/abandoned", CallOptions::default()));
+        poll_fn(|cx| {
+            assert!(opening.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        gate.blocked.notified().await;
+        assert_eq!(peer.recv().await.kind, Kind::Invoke);
+        gate.flush.store(0, Ordering::SeqCst);
+        gate.allow(usize::MAX);
+        // On this current-thread runtime, poll_flush and its driver-side
+        // acknowledgement finish before this notified task resumes. Leave the
+        // opening future unpolled, so the completed reply is never consumed.
+        gate.flushed.notified().await;
+        drop(opening);
+        let cancel = peer.recv().await;
+        assert_eq!(cancel.kind, Kind::Cancel);
+        assert!(cancel.control);
+        assert_eq!(
+            cancel.id,
+            Id {
+                stream: 1,
+                message: 2
+            }
+        );
+        let (result, ()) = tokio::join!(
+            client.unary(
+                "/echo",
+                CallOptions::default(),
+                Bytes::from_static(b"reused")
+            ),
+            peer.echo(2),
+        );
+        assert_eq!(result.unwrap(), "reused");
+        assert!(!gate.dropped.load(Ordering::SeqCst));
+        client.shutdown().await.unwrap();
+        assert!(gate.dropped.load(Ordering::SeqCst));
+    })
+    .await
+    .expect("unconsumed open reply leaked its activated stream");
 }
