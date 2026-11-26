@@ -245,6 +245,30 @@ impl Reader {
     }
     fn assemble(&mut self) -> Result<Option<Packet>, Error> {
         loop {
+            if let Some(packet) = self.step()? {
+                return Ok(Some(packet));
+            }
+            if !self.has_frame()? {
+                return Ok(None);
+            }
+        }
+    }
+    pub fn has_frame(&self) -> Result<bool, Error> {
+        Ok(parse_frame(&self.input[self.consumed..], self.limits.max_frame)?.is_some())
+    }
+    /// Consume at most one frame, allowing a driver to budget parser work.
+    pub fn step(&mut self) -> Result<Option<Packet>, Error> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        let result = self.step_inner();
+        if let Err(e) = &result {
+            self.failed = Some(e.clone());
+        }
+        result
+    }
+    fn step_inner(&mut self) -> Result<Option<Packet>, Error> {
+        {
             let Some((frame, size)) =
                 parse_frame(&self.input[self.consumed..], self.limits.max_frame)?
             else {
@@ -298,16 +322,20 @@ impl Reader {
                 return Ok(Some(packet));
             }
         }
+        Ok(None)
     }
 }
 
 /// One packet's resumable write progress. Only one bounded frame is encoded at a
 /// time; acknowledgments advance the cursor, never discarding an unwritten suffix.
+/// Headers live inline and payloads are written directly from the owned Bytes.
 pub struct Writer {
     split: usize,
     packet: Option<Packet>,
     offset: usize,
-    frame: Vec<u8>,
+    header: [u8; MAX_FRAME_OVERHEAD],
+    header_len: usize,
+    frame_start: usize,
     position: usize,
     failed: Option<Error>,
 }
@@ -317,7 +345,9 @@ impl Writer {
             split: if split == 0 { DEFAULT_SPLIT } else { split },
             packet: None,
             offset: 0,
-            frame: Vec::new(),
+            header: [0; MAX_FRAME_OVERHEAD],
+            header_len: 0,
+            frame_start: 0,
             position: 0,
             failed: None,
         }
@@ -337,27 +367,42 @@ impl Writer {
         self.prepare()
     }
     fn prepare(&mut self) -> Result<(), Error> {
-        self.frame.clear();
+        self.header_len = 0;
         self.position = 0;
         let Some(packet) = &self.packet else {
             return Ok(());
         };
+        self.frame_start = self.offset;
         let end = self.offset + self.split.min(packet.data.len() - self.offset);
-        append_frame(
-            &mut self.frame,
-            Frame {
-                id: packet.id,
-                kind: packet.kind,
-                control: packet.control,
-                done: end == packet.data.len(),
-                data: &packet.data[self.offset..end],
-            },
-        )?;
+        self.header[0] = (packet.kind.number() << 1)
+            | u8::from(end == packet.data.len())
+            | (u8::from(packet.control) << 7);
+        self.header_len = 1;
+        for mut value in [
+            packet.id.stream,
+            packet.id.message,
+            (end - self.offset) as u64,
+        ] {
+            while value >= 128 {
+                self.header[self.header_len] = (value as u8 & 127) | 128;
+                self.header_len += 1;
+                value >>= 7;
+            }
+            self.header[self.header_len] = value as u8;
+            self.header_len += 1;
+        }
         self.offset = end;
         Ok(())
     }
+    /// Header storage is inline; payload slices borrow the owned Bytes directly.
     pub fn remaining(&self) -> &[u8] {
-        &self.frame[self.position..]
+        if self.position < self.header_len {
+            &self.header[self.position..self.header_len]
+        } else if let Some(packet) = &self.packet {
+            &packet.data[self.frame_start + self.position - self.header_len..self.offset]
+        } else {
+            &[]
+        }
     }
     pub fn is_empty(&self) -> bool {
         self.packet.is_none()
@@ -371,7 +416,7 @@ impl Writer {
             return Err(Error::Configuration("cannot discard a partial frame"));
         }
         self.packet = None;
-        self.frame.clear();
+        self.header_len = 0;
         self.position = 0;
         Ok(())
     }
@@ -385,7 +430,7 @@ impl Writer {
             ));
         }
         self.position += written;
-        if self.position == self.frame.len() {
+        if self.position == self.header_len + self.offset - self.frame_start {
             if self
                 .packet
                 .as_ref()
