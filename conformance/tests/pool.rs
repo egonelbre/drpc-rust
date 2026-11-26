@@ -28,8 +28,126 @@ fn limit(go: i32) -> Option<usize> {
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct LogicalStep {
+    op: String,
+    handle: usize,
+    slot: usize,
+    dials: usize,
+    error: bool,
+    closed: Vec<bool>,
+}
+#[derive(Debug, Deserialize)]
+struct LogicalVector {
+    capacity: i32,
+    key_capacity: i32,
+    steps: Vec<LogicalStep>,
+}
+
 #[tokio::test]
-async fn cache_traces_match_pinned_go_pool() {
+async fn logical_clients_match_go_dialing_and_completion_return() {
+    check_oracle(
+        "pool-clients",
+        include_bytes!("../vectors/pool-clients.jsonl"),
+    )
+    .await;
+    let vectors: Vec<LogicalVector> = include_str!("../vectors/pool-clients.jsonl")
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(vectors.len(), 12);
+    let combinations: std::collections::BTreeSet<_> = vectors
+        .iter()
+        .map(|vector| (vector.capacity, vector.key_capacity))
+        .collect();
+    let expected = [-1, 0, 1, 2]
+        .into_iter()
+        .flat_map(|capacity| [-1, 0, 1].map(|key| (capacity, key)))
+        .collect();
+    assert_eq!(combinations, expected);
+    for vector in vectors {
+        assert_eq!(vector.steps.len(), 21);
+        tokio::time::timeout(Duration::from_secs(10), compare_logical(&vector))
+            .await
+            .expect("logical pool trace hung");
+    }
+}
+
+async fn compare_logical(vector: &LogicalVector) {
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+    let pool = Pool::new(Options {
+        capacity: limit(vector.capacity),
+        key_capacity: limit(vector.key_capacity),
+        ..Options::default()
+    })
+    .unwrap();
+    let dials = AtomicUsize::new(0);
+    let servers = Mutex::new(Vec::new());
+    let dial = |_| async {
+        dials.fetch_add(1, Ordering::SeqCst);
+        let (io, peer) = tokio::io::duplex(128);
+        servers
+            .lock()
+            .unwrap()
+            .push(tokio::spawn(drpc::serve_connection(
+                peer,
+                drpc_conformance::fixture::raw_router(),
+                ServerOptions::default(),
+            )));
+        Client::attach(io, ConnectionOptions::default())
+    };
+    let handles = [pool.get(0, dial), pool.get(0, dial), pool.get(1, dial)];
+    let mut streams: [Option<drpc_pool::PooledStream>; 3] = std::array::from_fn(|_| None);
+    for (index, step) in vector.steps.iter().enumerate() {
+        let mut error = false;
+        match step.op.as_str() {
+            "created" => {}
+            "unary" => {
+                error = handles[step.handle]
+                    .unary("/echo", CallOptions::default(), Bytes::new())
+                    .await
+                    .is_err();
+            }
+            "open" => {
+                match handles[step.handle]
+                    .open("/echo", CallOptions::default())
+                    .await
+                {
+                    Ok(stream) => {
+                        streams[step.slot] = Some(stream);
+                    }
+                    Err(_) => error = true,
+                }
+            }
+            "close" => handles[step.handle].close(),
+            "finish" => {
+                let mut stream = streams[step.slot].take().unwrap();
+                stream.close().await.unwrap();
+                let _ = stream.finish().await;
+            }
+            "clear" => pool.close(),
+            other => panic!("unknown logical pool action {other}"),
+        }
+        let closed: Vec<_> = handles.iter().map(|handle| handle.is_closed()).collect();
+        assert_eq!(
+            (dials.load(Ordering::SeqCst), error, closed),
+            (step.dials, step.error, step.closed.clone()),
+            "limits ({}, {}), step {index}: {step:?}",
+            vector.capacity,
+            vector.key_capacity
+        );
+    }
+    assert!(streams.iter().all(Option::is_none));
+    pool.close();
+    for server in servers.into_inner().unwrap() {
+        let _ = server.await.unwrap();
+    }
+}
+
+async fn check_oracle(mode: &str, fixture: &[u8]) {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
     let binary = root.join(if cfg!(windows) {
         "target/conformance/go-oracle.exe"
@@ -45,7 +163,7 @@ async fn cache_traces_match_pinned_go_pool() {
         );
         let output = tokio::time::timeout(
             Duration::from_secs(30),
-            Command::new(binary).arg("pool").kill_on_drop(true).output(),
+            Command::new(binary).arg(mode).kill_on_drop(true).output(),
         )
         .await
         .expect("Go pool oracle hung")
@@ -56,8 +174,7 @@ async fn cache_traces_match_pinned_go_pool() {
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(
-            output.stdout,
-            include_bytes!("../vectors/pool.jsonl"),
+            output.stdout, fixture,
             "review Go pool behavior before regenerating fixtures"
         );
     } else {
@@ -68,6 +185,11 @@ async fn cache_traces_match_pinned_go_pool() {
         );
         eprintln!("Skipping live Go pool regeneration; checked-in cache traces still run");
     }
+}
+
+#[tokio::test]
+async fn cache_traces_match_pinned_go_pool() {
+    check_oracle("pool", include_bytes!("../vectors/pool.jsonl")).await;
     let vectors: Vec<Vector> = include_str!("../vectors/pool.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

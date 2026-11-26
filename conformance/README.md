@@ -17,6 +17,7 @@ Regenerate and verify the vectors:
 ./target/conformance/go-oracle vectors > conformance/vectors/wire.jsonl
 ./target/conformance/go-oracle states > conformance/vectors/states.jsonl
 ./target/conformance/go-oracle pool > conformance/vectors/pool.jsonl
+./target/conformance/go-oracle pool-clients > conformance/vectors/pool-clients.jsonl
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
@@ -48,5 +49,14 @@ selected transports for their identity through an RPC. Every step compares the
 selected ID and all closed connections. Traces cover busy-entry skipping,
 release, FIFO eviction, closed entries and clearing followed by reuse. Expiration
 uses separate paused-runtime tests; these traces do not model time or concurrent
-pool operations. Lazy dialing and automatic stream-return behavior remain to be
-covered with the higher-level pooled client.
+pool operations.
+
+The logical-client oracle adds 252 operations across 12 capacity policies. It
+runs Go's actual `Get`, `Invoke`, `NewStream`, logical close and completion-return
+monitor, with controlled underlying RPC completion signals. Rust replays the
+same operations over real echo transports, comparing dial counts, error presence
+and every logical handle's closed state after each step. It checks lazy dialing,
+same-key sharing, concurrent checkout, completion-before-reuse, independent
+logical close, and clearing without interrupting active streams. These fixtures
+do not model Go context values or timing races; those differ from Rust's explicit
+call options and cancellation/drop tests.
