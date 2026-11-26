@@ -361,6 +361,7 @@ dependencies = [
  "criterion",
  "drpc",
  "drpc-build",
+ "drpc-migrate",
  "drpc-pool",
  "prost",
  "prost-types",
@@ -382,6 +383,15 @@ dependencies = [
  "drpc-build",
  "prost",
  "protoc-bin-vendored",
+ "tokio",
+]
+
+[[package]]
+name = "drpc-migrate"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "stats_alloc",
  "tokio",
 ]
 
