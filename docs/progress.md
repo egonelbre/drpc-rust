@@ -527,3 +527,12 @@ barrier without readiness sleeps or production hooks. Both tests also wait for
 zero live tasks after termination, under their existing failure watchdogs. All
 100 repetitions (200 scenarios), required-Go workspace tests, Clippy and both
 reviews pass. The count proves acceptance, not that prefix inspection has polled.
+
+
+The command-capacity drop matrix verifies send, CloseSend, Close and Error before
+enqueue. One partial frame keeps the driver busy, a second accepted Message fills
+the capacity-one command queue, and the third operation times out awaiting a
+reservation. Exact peer packet kinds, payloads and IDs prove it emits nothing and
+consumes no ID; marker delivery, clean finish and stream-2 reuse prove it leaves
+the stream usable. All 100 repetitions (400 cases), required-Go workspace tests,
+client-only tests, Clippy and both reviews pass. No production path changed.

@@ -3490,3 +3490,93 @@ async fn slow_receiver_stops_reads_but_allows_sends_and_delays_peer_terminal() {
         .expect("slow receiver stalled outbound progress or cleanup");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn dropped_operations_waiting_for_command_capacity_do_not_reach_the_peer() {
+    for kind in [Kind::Message, Kind::CloseSend, Kind::Close, Kind::Error] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let gate = Gate::new();
+            let (io, peer) = tokio::io::duplex(256);
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                ConnectionOptions::default(),
+            )
+            .unwrap();
+            let mut peer = Peer::new(peer);
+            let mut stream = client.open("/queue", CallOptions::default()).await.unwrap();
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            gate.allow(2);
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(1),
+                    stream.send(Bytes::from_static(b"writing"))
+                )
+                .await
+                .is_err()
+            );
+            gate.blocked.notified().await;
+            // The first command owns a partial frame. The second occupies the
+            // capacity-one queue until that write completes.
+            assert!(
+                tokio::time::timeout(
+                    Duration::from_millis(1),
+                    stream.send(Bytes::from_static(b"queued"))
+                )
+                .await
+                .is_err()
+            );
+            let unaccepted = async {
+                match kind {
+                    Kind::Message => stream.send(Bytes::from_static(b"abandoned")).await,
+                    Kind::CloseSend => stream.close_send().await,
+                    Kind::Close => stream.close().await,
+                    Kind::Error => stream.send_error(Status::new(77, "abandoned")).await,
+                    _ => unreachable!(),
+                }
+            };
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), unaccepted)
+                    .await
+                    .is_err()
+            );
+            gate.allow(usize::MAX);
+            stream.send(Bytes::from_static(b"marker")).await.unwrap();
+            stream.close_send().await.unwrap();
+            // Exact packet order and IDs distinguish an unaccepted operation
+            // from a dropped reply to an accepted command.
+            for (message, data) in [(2, "writing"), (3, "queued"), (4, "marker")] {
+                let packet = peer.recv().await;
+                assert_eq!(packet.kind, Kind::Message);
+                assert_eq!(packet.id, Id { stream: 1, message });
+                assert_eq!(packet.data, data);
+            }
+            let closed = peer.recv().await;
+            assert_eq!(closed.kind, Kind::CloseSend);
+            assert_eq!(
+                closed.id,
+                Id {
+                    stream: 1,
+                    message: 5
+                }
+            );
+            peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+            stream.finish().await.unwrap();
+            let (result, ()) = tokio::join!(
+                client.unary(
+                    "/echo",
+                    CallOptions::default(),
+                    Bytes::from_static(b"reused")
+                ),
+                peer.echo(2),
+            );
+            assert_eq!(result.unwrap(), "reused");
+            client.shutdown().await.unwrap();
+            assert!(gate.dropped.load(Ordering::SeqCst));
+        })
+        .await
+        .expect("abandoned queue reservation disturbed delivery or reuse");
+    }
+}
