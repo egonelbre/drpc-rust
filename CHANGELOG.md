@@ -62,3 +62,11 @@ Supervisor abort now drops the transport before waking `finish()` waiters,
 returning the call's pool permit, or publishing `CallFinished`. Previously these
 could become visible while the aborted driver still owned pending transport I/O.
 Ordinary error cleanup already used the corrected ordering.
+
+## Named unimplemented status code
+
+`drpc::UNIMPLEMENTED` exposes Go's code 12 as a public `u64` constant. Runtime
+unknown-method errors and generated defaults use the same constant; wire status
+values and messages are unchanged. Newly regenerated bindings require a runtime
+that exports this constant, so update `drpc` together with `drpc-build` when
+regenerating. Existing bindings with the numeric code continue to work.

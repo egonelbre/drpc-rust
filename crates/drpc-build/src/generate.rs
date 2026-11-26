@@ -119,8 +119,12 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
         let server_send = format_ident!("{prefix}ServerSend");
         let server_bidi = format_ident!("{prefix}ServerStream");
         let http_inner = format_ident!("{prefix}ServerSendInner");
-        let unimplemented =
-            quote!(async { Err(::drpc::Status::new(12, "method not implemented")) });
+        let unimplemented = quote!(async {
+            Err(::drpc::Status::new(
+                ::drpc::UNIMPLEMENTED,
+                "method not implemented",
+            ))
+        });
         let decode_input = quote! {
             let input=stream.recv().await.map_err(status)?.ok_or_else(||::drpc::Status::new(0,"missing request"))?;
             let input: #input=decode(input).map_err(status)?;
@@ -233,7 +237,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
         if http {
             if method.client_streaming {
                 http_registrations.push(quote! {
-                    mux.register(#constant, |_,_,_| async { Err(::drpc_http::service::RpcError::new(12,"HTTP client streaming is not supported")) })?;
+                    mux.register(#constant, |_,_,_| async { Err(::drpc_http::service::RpcError::new(::drpc::UNIMPLEMENTED,"HTTP client streaming is not supported")) })?;
                 });
             } else {
                 for message in [&input, &output] {

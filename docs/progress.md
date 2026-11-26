@@ -461,3 +461,17 @@ Scheduled HTTP request input length now matches the harness's 4 KiB limit. YAML
 parsing and structural checks pass; a representative frame command with the new
 timeout completed 221,843 executions in two seconds. Both reviews pass. Actual
 hosted artifact upload remains unverified and depends on reaching that step.
+
+
+The public-interface audit found the planned named unimplemented code missing.
+`drpc::UNIMPLEMENTED` now exports Go's `drpcerr.Unimplemented = 12`; core/HTTP
+unknown-method handling and generated defaults use it. Snapshots were regenerated
+from actual Cargo outputs and formatted. Existing numeric fixture assertions
+remain independent and pass, along with the required-Go suite, client-only tests,
+Clippy and strict public docs. Both reviews passed. The changelog records that
+newly regenerated bindings require the updated runtime; old numeric bindings
+remain compatible. No wire value, message or allocation path changed.
+
+The 2026-11-27 dependency refresh passed cargo-deny advisories, bans, licenses and
+sources with no ignored advisories. Cargo-machete found no unused dependencies.
+Duplicate-version warnings remain allowed by the repository's configured policy.

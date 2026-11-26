@@ -213,7 +213,7 @@ impl Mux {
             let handler = self
                 .handlers
                 .get(path.as_ref())
-                .ok_or_else(|| RpcError::new(12, "unknown RPC"))?;
+                .ok_or_else(|| RpcError::new(drpc::UNIMPLEMENTED, "unknown RPC"))?;
             let metadata = self.metadata(&parts.headers)?;
             let cancellation = Cancellation::new();
             let cancel = Cancel(cancellation.clone());

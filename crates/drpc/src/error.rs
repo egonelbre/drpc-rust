@@ -1,10 +1,14 @@
 use bytes::Bytes;
 use std::{fmt, sync::Arc};
 
+/// Code returned for unsupported RPCs and generated methods without an implementation.
+/// Matches Go's `drpcerr.Unimplemented`; other peer codes remain opaque `u64` values.
+pub const UNIMPLEMENTED: u64 = 12;
+
 /// A peer-visible error. DRPC codes are opaque unsigned integers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Status {
-    /// Zero means no code; 12 means unimplemented.
+    /// Zero means no code; [`UNIMPLEMENTED`] identifies unsupported RPCs.
     pub code: u64,
     /// Raw message bytes, preserving Go strings that are not UTF-8.
     pub message: Bytes,

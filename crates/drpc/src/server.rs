@@ -49,7 +49,7 @@ impl Mux {
     pub(crate) fn call(&self, path: &[u8], ctx: Ctx, stream: RawStream) -> HandlerFuture {
         match self.handlers.get(path) {
             Some(handler) => handler(ctx, stream),
-            None => Box::pin(async { Err(Status::new(12, "unknown RPC")) }),
+            None => Box::pin(async { Err(Status::new(crate::UNIMPLEMENTED, "unknown RPC")) }),
         }
     }
 }

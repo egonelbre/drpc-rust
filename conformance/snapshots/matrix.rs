@@ -145,7 +145,12 @@ pub mod echo_drpc {
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<super::Payload, ::drpc::Status>,
         > + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
         ///Handle a request with streamed responses.
         fn server_stream(
@@ -155,7 +160,12 @@ pub mod echo_drpc {
             _output: ServerStreamServerSend,
         ) -> impl ::core::future::Future<Output = ::core::result::Result<(), ::drpc::Status>>
         + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
         ///Handle streamed requests and return one response.
         fn client_stream(
@@ -165,7 +175,12 @@ pub mod echo_drpc {
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<super::Payload, ::drpc::Status>,
         > + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
         ///Handle a bidirectional stream.
         fn bidi(
@@ -174,7 +189,12 @@ pub mod echo_drpc {
             _stream: BidiServerStream,
         ) -> impl ::core::future::Future<Output = ::core::result::Result<(), ::drpc::Status>>
         + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
         ///Handle a unary RPC.
         fn r#type(
@@ -184,7 +204,12 @@ pub mod echo_drpc {
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<super::Payload, ::drpc::Status>,
         > + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
     }
     ///Register all service paths. Duplicate paths are errors.
@@ -601,7 +626,12 @@ pub mod other_drpc {
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<super::Payload, ::drpc::Status>,
         > + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
         ///Handle a unary RPC.
         fn new_rpc_rpc(
@@ -611,7 +641,12 @@ pub mod other_drpc {
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<super::Payload, ::drpc::Status>,
         > + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
         ///Handle a unary RPC.
         fn with_options_rpc(
@@ -621,7 +656,12 @@ pub mod other_drpc {
         ) -> impl ::core::future::Future<
             Output = ::core::result::Result<super::Payload, ::drpc::Status>,
         > + ::core::marker::Send {
-            async { Err(::drpc::Status::new(12, "method not implemented")) }
+            async {
+                Err(::drpc::Status::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "method not implemented",
+                ))
+            }
         }
     }
     ///Register all service paths. Duplicate paths are errors.
