@@ -13,18 +13,23 @@ pub type Metadata = BTreeMap<Bytes, Bytes>;
 pub fn encode(metadata: &Metadata) -> Bytes {
     let mut out = Vec::new();
     for (key, value) in metadata {
-        let mut entry = Vec::new();
-        entry.push(10);
-        append_varint(&mut entry, key.len() as u64);
-        entry.extend_from_slice(key);
-        entry.push(18);
-        append_varint(&mut entry, value.len() as u64);
-        entry.extend_from_slice(value);
+        let key_len = key.len() as u64;
+        let value_len = value.len() as u64;
+        let entry_len = 2 + varint_len(key_len) + key_len + varint_len(value_len) + value_len;
         out.push(10);
-        append_varint(&mut out, entry.len() as u64);
-        out.extend_from_slice(&entry);
+        append_varint(&mut out, entry_len);
+        out.push(10);
+        append_varint(&mut out, key_len);
+        out.extend_from_slice(key);
+        out.push(18);
+        append_varint(&mut out, value_len);
+        out.extend_from_slice(value);
     }
     out.into()
+}
+
+fn varint_len(value: u64) -> u64 {
+    u64::from((64 - value.leading_zeros()).max(1).div_ceil(7))
 }
 
 fn field<'a>(input: &mut &'a [u8], tag: u8) -> Result<&'a [u8], Error> {
