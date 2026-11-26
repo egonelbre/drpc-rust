@@ -24,6 +24,8 @@ pub use connection::{
 };
 
 #[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
 mod runtime_tests;
 
 #[cfg(feature = "server")]

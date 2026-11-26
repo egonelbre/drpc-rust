@@ -6,18 +6,18 @@ use bytes::Bytes;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
-struct Peer {
+pub(super) struct Peer {
     io: DuplexStream,
     reader: Reader,
 }
 impl Peer {
-    fn new(io: DuplexStream) -> Self {
+    pub(super) fn new(io: DuplexStream) -> Self {
         Self {
             io,
             reader: Reader::new(Limits::default()).unwrap(),
         }
     }
-    async fn recv(&mut self) -> Packet {
+    pub(super) async fn recv(&mut self) -> Packet {
         loop {
             if let Some(packet) = self.reader.next_packet().unwrap() {
                 return packet;
@@ -27,7 +27,13 @@ impl Peer {
             self.reader.feed(&byte).unwrap();
         }
     }
-    async fn send(&mut self, sid: u64, message: u64, kind: Kind, data: impl Into<Bytes>) {
+    pub(super) async fn send(
+        &mut self,
+        sid: u64,
+        message: u64,
+        kind: Kind,
+        data: impl Into<Bytes>,
+    ) {
         let mut writer = Writer::new(3);
         writer
             .start(Packet {
@@ -46,7 +52,7 @@ impl Peer {
             writer.advance(n).unwrap();
         }
     }
-    async fn echo(&mut self, sid: u64) {
+    pub(super) async fn echo(&mut self, sid: u64) {
         let invoke = self.recv().await;
         assert_eq!(invoke.kind, Kind::Invoke);
         assert_eq!(invoke.id.stream, sid);
