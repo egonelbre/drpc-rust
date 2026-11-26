@@ -46,3 +46,36 @@ budgets. Latency, streaming throughput, copy counts and generated-code build
 costs need further measurements and consumer requirements before setting release
 budgets. The current Rust unary allocation count is an optimization target;
 short-I/O correctness and cancellation semantics remain mandatory.
+
+## Streaming and cancellation baseline
+
+A later run on the same platform ran Rust and Go sequentially, with no overlapping
+benchmark process. The Rust configuration again used 20 samples, 200 ms warmup
+and 1 second measurement. Each streaming operation opens an RPC, exchanges 16
+messages in request/response order, and closes it. Each payload is prepared
+outside measurement; an untimed warmup verifies contents. Reported time includes
+stream setup and completion. This is alternating streaming, not pipelined bulk
+throughput.
+
+| Message size | Rust duplex | Go pipe | Rust TCP | Go TCP |
+|---|---:|---:|---:|---:|
+| 64 B | 263 µs | 51.5 µs | 546 µs | 445 µs |
+| 4 KiB | 277 µs | 75.3 µs | 599 µs | 530 µs |
+| 64 KiB | 685 µs | 377 µs | 1.16 ms | 1.01 ms |
+| 1 MiB | 7.92 ms | 4.81 ms | 10.4 ms | 7.34 ms |
+
+Soft cancellation followed by a successful 1 KiB unary call on the same
+connection measured 63.1 µs (Rust duplex), 14.5 µs (Go pipe), 85.6 µs (Rust TCP)
+and 52.2 µs (Go TCP). This includes two RPC openings and the complete subsequent
+unary call; it is not an isolated cancellation latency. Both clients enable soft
+cancel with zero grace and cancel only after Invoke completes with no pending send.
+The Go case explicitly calls `RawFlush` before cancellation because `NewStream`
+alone leaves Invoke buffered. Run just these Go cases with
+`target/conformance/go-oracle bench cancel_then`.
+
+`assemble_packet_64k` measured 3.22 µs. It creates a fresh bounded reader, feeds
+one complete 64 KiB frame and assembles its packet, including reader allocation
+and payload buffering. That is a different workload from borrowed frame parsing.
+Criterion streaming throughput counts application bytes in both directions
+(`16 × payload × 2`), excluding headers. The earlier scheduler/transport caveats
+apply to all comparisons.

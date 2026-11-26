@@ -1,8 +1,8 @@
 use bytes::Bytes;
-use criterion::{Criterion, criterion_group, criterion_main};
+use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use drpc::{
     CallOptions, Client, ConnectionOptions, ServerOptions, serve_connection,
-    wire::{Frame, Id, Kind, Packet, Writer, append_frame, parse_frame},
+    wire::{Frame, Id, Kind, Limits, Packet, Reader, Writer, append_frame, parse_frame},
 };
 use drpc_conformance::fixture::raw_router;
 use std::hint::black_box;
@@ -53,6 +53,13 @@ fn benchmarks(c: &mut Criterion) {
     c.bench_function("parse_frame_64k", |b| {
         b.iter(|| black_box(parse_frame(black_box(&encoded), 65536).unwrap()))
     });
+    c.bench_function("assemble_packet_64k", |b| {
+        b.iter(|| {
+            let mut reader = Reader::new(Limits::default()).unwrap();
+            reader.feed(black_box(&encoded)).unwrap();
+            black_box(reader.next_packet().unwrap().unwrap());
+        })
+    });
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -61,7 +68,14 @@ fn benchmarks(c: &mut Criterion) {
         let (a, b) = tokio::io::duplex(8192);
         let server = tokio::spawn(serve_connection(b, raw_router(), ServerOptions::default()));
         (
-            Client::attach(a, ConnectionOptions::default()).unwrap(),
+            Client::attach(
+                a,
+                ConnectionOptions {
+                    soft_cancel: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
             server,
         )
     });
@@ -79,6 +93,7 @@ fn benchmarks(c: &mut Criterion) {
                 .unwrap()
         })
     });
+    stream_benchmarks(c, &runtime, &client, "duplex");
     runtime.block_on(async {
         client.shutdown().await.unwrap();
         server.await.unwrap().unwrap();
@@ -94,7 +109,14 @@ fn benchmarks(c: &mut Criterion) {
         let io = tokio::net::TcpStream::connect(address).await.unwrap();
         io.set_nodelay(true).unwrap();
         (
-            Client::attach(io, ConnectionOptions::default()).unwrap(),
+            Client::attach(
+                io,
+                ConnectionOptions {
+                    soft_cancel: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
             server,
         )
     });
@@ -111,10 +133,60 @@ fn benchmarks(c: &mut Criterion) {
                 .unwrap()
         })
     });
+    stream_benchmarks(c, &runtime, &client, "tcp");
     runtime.block_on(async {
         client.shutdown().await.unwrap();
         server.await.unwrap().unwrap();
     });
 }
+async fn exchange_stream(client: &Client, input: &Bytes, verify: bool) {
+    let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
+    for _ in 0..16 {
+        stream.send(input.clone()).await.unwrap();
+        let response = stream.recv().await.unwrap().unwrap();
+        if verify {
+            assert_eq!(&response, input);
+        }
+        black_box(response);
+    }
+    stream.close_send().await.unwrap();
+    assert!(stream.recv().await.unwrap().is_none());
+    stream.finish().await.unwrap();
+}
+
+fn stream_benchmarks(
+    c: &mut Criterion,
+    runtime: &tokio::runtime::Runtime,
+    client: &Client,
+    transport: &str,
+) {
+    let mut group = c.benchmark_group(format!("stream_{transport}_16_messages"));
+    for size in [64, 4096, 65536, 1048576] {
+        let input = Bytes::from(vec![42; size]);
+        runtime.block_on(exchange_stream(client, &input, true));
+        // Count both request and response application bytes, excluding headers.
+        group.throughput(Throughput::Bytes(size as u64 * 16 * 2));
+        group.bench_with_input(BenchmarkId::from_parameter(size), &input, |b, input| {
+            b.iter(|| runtime.block_on(exchange_stream(client, input, false)))
+        });
+    }
+    group.finish();
+    let input = Bytes::from_static(&PAYLOAD[..1024]);
+    assert_eq!(runtime.block_on(cancel_and_reuse(client, &input)), input);
+    c.bench_function(&format!("cancel_then_unary_{transport}_1k"), |b| {
+        b.iter(|| black_box(runtime.block_on(cancel_and_reuse(client, &input))))
+    });
+}
+
+async fn cancel_and_reuse(client: &Client, input: &Bytes) -> Bytes {
+    let stream = client.open("/echo", CallOptions::default()).await.unwrap();
+    stream.cancel();
+    assert!(matches!(stream.finish().await, Err(drpc::Error::Cancelled)));
+    client
+        .unary("/echo", CallOptions::default(), input.clone())
+        .await
+        .unwrap()
+}
+
 criterion_group!(benches, benchmarks);
 criterion_main!(benches);
