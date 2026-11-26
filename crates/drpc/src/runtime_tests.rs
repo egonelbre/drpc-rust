@@ -802,56 +802,78 @@ async fn dropped_terminal_futures_complete_on_the_wire() {
 
 #[tokio::test(start_paused = true)]
 async fn cancellation_still_tears_down_a_terminal_write_before_finished() {
-    for kind in [Kind::Close, Kind::Error, Kind::CloseSend] {
-        for use_deadline in [false, true] {
-            let gate = Gate::new();
-            let (io, peer) = tokio::io::duplex(128);
-            let client = Client::attach(
-                Gated {
-                    io,
-                    gate: gate.clone(),
-                },
-                ConnectionOptions {
-                    soft_cancel: true,
-                    ..Default::default()
-                },
-            )
-            .unwrap();
-            let mut peer = Peer::new(peer);
-            let cancellation = Cancellation::new();
-            let options = CallOptions {
-                cancellation: cancellation.clone(),
-                deadline: use_deadline
-                    .then(|| tokio::time::Instant::now() + Duration::from_millis(50)),
-                ..Default::default()
-            };
-            let mut stream = client.open("/terminal", options).await.unwrap();
-            peer.recv().await;
-            // Make CloseSend terminal too by receiving the peer's half-close first.
-            if kind == Kind::CloseSend {
-                peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
-                assert!(stream.recv().await.unwrap().is_none());
-            }
-            gate.allow(0);
-            let operation = async {
-                match kind {
-                    Kind::Close => stream.close().await,
-                    Kind::CloseSend => stream.close_send().await,
-                    _ => stream.send_error(Status::new(12, "error")).await,
+    for stall_flush in [false, true] {
+        for grace in [Duration::ZERO, Duration::from_secs(2)] {
+            for kind in [Kind::Close, Kind::Error, Kind::CloseSend] {
+                for use_deadline in [false, true] {
+                    let gate = Gate::new();
+                    let observer = Arc::new(CancelEvents::default());
+                    let (io, peer) = tokio::io::duplex(128);
+                    let client = Client::attach(
+                        Gated {
+                            io,
+                            gate: gate.clone(),
+                        },
+                        ConnectionOptions {
+                            soft_cancel: true,
+                            soft_cancel_grace: grace,
+                            observer: Some(observer.clone()),
+                            ..Default::default()
+                        },
+                    )
+                    .unwrap();
+                    let mut peer = Peer::new(peer);
+                    let cancellation = Cancellation::new();
+                    let options = CallOptions {
+                        cancellation: cancellation.clone(),
+                        deadline: use_deadline
+                            .then(|| tokio::time::Instant::now() + Duration::from_millis(50)),
+                        ..Default::default()
+                    };
+                    let mut stream = client.open("/terminal", options).await.unwrap();
+                    peer.recv().await;
+                    // Make CloseSend terminal too by receiving the peer's half-close first.
+                    if kind == Kind::CloseSend {
+                        peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+                        assert!(stream.recv().await.unwrap().is_none());
+                    }
+                    if stall_flush {
+                        gate.flush.store(1, Ordering::SeqCst);
+                    } else {
+                        gate.allow(0);
+                    }
+                    let operation = async {
+                        match kind {
+                            Kind::Close => stream.close().await,
+                            Kind::CloseSend => stream.close_send().await,
+                            _ => stream.send_error(Status::new(12, "error")).await,
+                        }
+                    };
+                    assert!(
+                        tokio::time::timeout(Duration::from_millis(1), operation)
+                            .await
+                            .is_err()
+                    );
+                    if !use_deadline {
+                        cancellation.cancel();
+                    }
+                    let result = tokio::time::timeout(Duration::from_secs(1), stream.finish())
+                        .await
+                        .expect("terminal write must tear down without waiting for grace");
+                    match (kind, result) {
+                        (Kind::Close, Err(Error::Closed))
+                        | (Kind::Error, Err(Error::ErrorSent))
+                        | (Kind::CloseSend, Ok(())) => {}
+                        (_, result) => {
+                            panic!("first terminal outcome changed: {kind:?} {result:?}")
+                        }
+                    }
+                    assert!(gate.dropped.load(Ordering::SeqCst));
+                    assert!(client.is_closed());
+                    assert_eq!(*observer.0.lock().unwrap(), [observe::CancelOutcome::Busy]);
+                    let _ = client.shutdown().await;
                 }
-            };
-            assert!(
-                tokio::time::timeout(Duration::from_millis(1), operation)
-                    .await
-                    .is_err()
-            );
-            if !use_deadline {
-                cancellation.cancel();
             }
-            let _ = tokio::time::timeout(Duration::from_secs(1), stream.finish())
-                .await
-                .expect("terminal write must tear down");
-            assert!(gate.dropped.load(Ordering::SeqCst));
         }
     }
 }

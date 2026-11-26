@@ -1,7 +1,7 @@
-//! Packet and accepted-command decisions for an active stream.
+//! Packet, accepted-command and cancellation decisions for an active stream.
 //!
 //! This function has no I/O or owned payloads. The driver applies its effects
-//! and retains responsibility for cancellation policy and flush completion.
+//! and retains responsibility for timer registration and flush completion.
 use crate::wire::Kind;
 
 #[derive(Clone, Copy)]
@@ -14,7 +14,16 @@ pub(crate) struct State {
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
-    Remote { kind: Kind, control: bool },
+    Remote {
+        kind: Kind,
+        control: bool,
+    },
+    Cancel {
+        invoked: bool,
+        pending: bool,
+        soft: bool,
+        grace: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -31,14 +40,39 @@ pub(crate) enum Effect {
     RemoteError,
     RemoteCancel,
     Protocol(&'static str),
+    HardCancel,
+    CancelBeforeInvoke,
+    CancelTerminal,
+    CancelBusy,
+    SoftCancel,
 }
 
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
-    if state.terminal {
-        return Ignore;
-    }
     match event {
+        // Terminal streams still own pending I/O. Cancellation must close
+        // that transport rather than abandon the write/flush barrier.
+        Event::Cancel {
+            invoked,
+            pending,
+            soft,
+            grace,
+        } => {
+            if state.terminal && !pending {
+                Ignore
+            } else if !soft {
+                HardCancel
+            } else if !invoked {
+                CancelBeforeInvoke
+            } else if state.terminal {
+                CancelTerminal
+            } else if pending && !grace {
+                CancelBusy
+            } else {
+                SoftCancel
+            }
+        }
+        Event::Local(_) | Event::Remote { .. } if state.terminal => Ignore,
         Event::Local(kind) => match kind {
             Kind::Message if state.send_closed => SendClosed,
             Kind::Message => Send,
@@ -74,6 +108,62 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[test]
+    fn cancellation_policy_in_every_half_state() {
+        // Columns: soft disabled, soft with zero grace, soft with grace.
+        // Rows: pending, invoked, terminal bits. Half-close bits must not
+        // affect cancellation. Terminal without pending I/O is a no-op.
+        let expected = [
+            [HardCancel, CancelBeforeInvoke, CancelBeforeInvoke],
+            [HardCancel, CancelBeforeInvoke, CancelBeforeInvoke],
+            [HardCancel, SoftCancel, SoftCancel],
+            [HardCancel, CancelBusy, SoftCancel],
+            [Ignore, Ignore, Ignore],
+            [HardCancel, CancelBeforeInvoke, CancelBeforeInvoke],
+            [Ignore, Ignore, Ignore],
+            [HardCancel, CancelTerminal, CancelTerminal],
+        ];
+        for (row, expected) in expected.into_iter().enumerate() {
+            for halves in 0..4 {
+                let state = State {
+                    send_closed: halves & 1 != 0,
+                    receive_closed: halves & 2 != 0,
+                    terminal: row & 4 != 0,
+                };
+                for (column, (soft, grace)) in [(false, false), (true, false), (true, true)]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let event = Event::Cancel {
+                        invoked: row & 2 != 0,
+                        pending: row & 1 != 0,
+                        soft,
+                        grace,
+                    };
+                    assert_eq!(
+                        transition(state, event),
+                        expected[column],
+                        "row={row} halves={halves} column={column}"
+                    );
+                    if !soft {
+                        assert_eq!(
+                            transition(
+                                state,
+                                Event::Cancel {
+                                    invoked: row & 2 != 0,
+                                    pending: row & 1 != 0,
+                                    soft,
+                                    grace: true,
+                                }
+                            ),
+                            expected[column]
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_packet_and_command_in_every_half_state() {

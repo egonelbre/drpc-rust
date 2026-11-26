@@ -192,3 +192,14 @@ progress and supervisor events still need that treatment.
 A 31-second flush-fault fuzz campaign completed 235,545 inputs without a finding.
 Allocation checks remain at zero for framing and 59 allocations/14,495 bytes per
 unary call.
+
+Cancellation requests now use the same allocation-free transition function,
+with 128 exhaustive policy combinations. The existing terminal-write regression
+now runs 24 scenarios across write/flush stalls, zero/positive grace, cancellation/
+deadline and three terminal kinds. Each verifies immediate transport teardown,
+the first terminal result and observer outcome. The full required-Go suite,
+Clippy and both reviews pass. Timer registration and flush ownership remain in
+the driver; this does not yet complete the full lifecycle model.
+The 31-second flush-fault fuzz run completed 233,233 inputs without a finding;
+allocation checks remain unchanged (zero for framing, 59 allocations/14,495 bytes
+per unary call).

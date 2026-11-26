@@ -91,15 +91,18 @@ impl Active {
             self.terminate(Ok(()));
         }
     }
-    fn transition(&mut self, event: StreamEvent, data: &Bytes) -> Result<Effect, Error> {
-        let effect = transition::transition(
+    fn decision(&self, event: StreamEvent) -> Effect {
+        transition::transition(
             transition::State {
                 send_closed: self.local_send_closed,
                 receive_closed: self.recv_closed,
                 terminal: self.state.terminal.get().is_some(),
             },
             event,
-        );
+        )
+    }
+    fn transition(&mut self, event: StreamEvent, data: &Bytes) -> Result<Effect, Error> {
+        let effect = self.decision(event);
         match effect {
             Effect::CloseSend => {
                 self.local_send_closed = true;
@@ -131,7 +134,15 @@ impl Active {
                 self.remote_stop = true;
             }
             Effect::Protocol(message) => return Err(Error::Protocol(message)),
-            Effect::Ignore | Effect::Send | Effect::SendClosed | Effect::Deliver => {}
+            Effect::Ignore
+            | Effect::Send
+            | Effect::SendClosed
+            | Effect::Deliver
+            | Effect::HardCancel
+            | Effect::CancelBeforeInvoke
+            | Effect::CancelTerminal
+            | Effect::CancelBusy
+            | Effect::SoftCancel => {}
         }
         Ok(effect)
     }
@@ -372,27 +383,36 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 None
             };
             if let Some(reason) = reason {
-                if active.state.terminal.get().is_some()
-                    || !self.options.soft_cancel
-                    || !active.invoked
-                {
-                    if self.options.soft_cancel {
-                        let outcome = if !active.invoked {
-                            CancelOutcome::BeforeInvoke
+                let decision = active.decision(StreamEvent::Cancel {
+                    invoked: active.invoked,
+                    pending: active.pending.is_some(),
+                    soft: self.options.soft_cancel,
+                    grace: !self.options.soft_cancel_grace.is_zero(),
+                });
+                match decision {
+                    Effect::CancelBeforeInvoke | Effect::CancelTerminal | Effect::HardCancel => {
+                        if decision != Effect::HardCancel {
+                            active.report_cancel(
+                                &mut self.options.observer,
+                                if decision == Effect::CancelBeforeInvoke {
+                                    CancelOutcome::BeforeInvoke
+                                } else {
+                                    CancelOutcome::Busy
+                                },
+                            );
+                        }
+                        return Err(if self.shutdown_deadline.is_some() {
+                            Error::Shutdown
                         } else {
-                            CancelOutcome::Busy
-                        };
-                        active.report_cancel(&mut self.options.observer, outcome);
+                            reason
+                        });
                     }
-                    return Err(if self.shutdown_deadline.is_some() {
-                        Error::Shutdown
-                    } else {
-                        reason
-                    });
-                }
-                if active.pending.is_some() && self.options.soft_cancel_grace.is_zero() {
-                    active.report_cancel(&mut self.options.observer, CancelOutcome::Busy);
-                    return Err(reason);
+                    Effect::CancelBusy => {
+                        active.report_cancel(&mut self.options.observer, CancelOutcome::Busy);
+                        return Err(reason);
+                    }
+                    Effect::SoftCancel => {}
+                    _ => return Err(Error::Protocol("invalid cancellation decision")),
                 }
                 let grace = if self.options.soft_cancel_grace.is_zero() {
                     self.options.cancel_write_timeout

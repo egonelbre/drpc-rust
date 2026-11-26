@@ -77,13 +77,22 @@ not make the failed transport reusable.
 ## Decision coverage
 
 `transition::transition` is the allocation-free decision function for accepted
-local commands and packets on the active stream ID. Its completeness test checks
+local commands, packets on the active stream ID, and cancellation requests. Its
+packet/command completeness test checks
 all eight combinations of the two half-close bits and terminal bit against all
 256 kind values, with both remote control-bit values (6,144 decisions). Expected
 rows are written independently; the Go state traces check the applied effects
 and externally observable results through the public client.
 
+The cancellation table additionally checks all 128 combinations of half-state,
+terminal state, pending I/O, Invoke completion, soft-cancel enablement and grace.
+Deadline expiry and explicit cancellation use the same policy. Terminal streams
+with pending I/O hard-close even with grace; terminal streams without pending I/O
+ignore cancellation. Twenty-four runtime scenarios check that cancellation or a
+deadline tears down stalled terminal writes/flushes immediately, preserves the
+first terminal result, and reports the busy outcome.
+
 This is not yet an exhaustive lifecycle model. Stream-ID routing, invocation,
-local cancellation/deadlines, transport progress and supervisor shutdown remain
-in the driver and are covered by scenario and fault-schedule tests. In particular,
+transport progress, cancellation timer expiry and supervisor shutdown remain in
+the driver and are covered by scenario and fault-schedule tests. In particular,
 a terminal decision does not imply that a pending flush has finished.
