@@ -2222,3 +2222,135 @@ async fn remote_terminal_during_flush_preserves_the_send_outcome() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn hard_teardown_drops_transport_before_publishing_call_completion() {
+    use std::{
+        future::Future,
+        task::{Wake, Waker},
+    };
+
+    struct CompletionWatch {
+        gate: Arc<Gate>,
+        early: AtomicBool,
+        wakes: AtomicUsize,
+        events: AtomicUsize,
+        notified: tokio::sync::Notify,
+    }
+    impl std::fmt::Debug for CompletionWatch {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("CompletionWatch")
+        }
+    }
+    impl Wake for CompletionWatch {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+        fn wake_by_ref(self: &Arc<Self>) {
+            if !self.gate.dropped.load(Ordering::SeqCst) {
+                self.early.store(true, Ordering::SeqCst);
+            }
+            self.wakes.fetch_add(1, Ordering::SeqCst);
+            self.notified.notify_one();
+        }
+    }
+    impl observe::Observer for CompletionWatch {
+        fn event(&self, event: &observe::Event<'_>) {
+            if matches!(event, observe::Event::CallFinished { .. }) {
+                if !self.gate.dropped.load(Ordering::SeqCst) {
+                    self.early.store(true, Ordering::SeqCst);
+                }
+                self.events.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+    }
+
+    for terminal in [false, true] {
+        // Explicit cancellation, deadline, transport flush failure, abort.
+        for cause in 0..4 {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let gate = Gate::new();
+                let watch = Arc::new(CompletionWatch {
+                    gate: gate.clone(),
+                    early: AtomicBool::new(false),
+                    wakes: AtomicUsize::new(0),
+                    events: AtomicUsize::new(0),
+                    notified: tokio::sync::Notify::new(),
+                });
+                let (io, peer) = tokio::io::duplex(256);
+                let client = Client::attach(
+                    Gated {
+                        io,
+                        gate: gate.clone(),
+                    },
+                    ConnectionOptions {
+                        observer: Some(watch.clone()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let mut peer = Peer::new(peer);
+                let mut stream = client
+                    .open(
+                        "/teardown",
+                        CallOptions {
+                            deadline: (cause == 1)
+                                .then(|| tokio::time::Instant::now() + Duration::from_millis(20)),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .unwrap();
+                peer.recv().await;
+                gate.flush.store(1, Ordering::SeqCst);
+                let operation = async {
+                    if terminal {
+                        stream.close().await
+                    } else {
+                        stream.send(Bytes::from_static(b"pending")).await
+                    }
+                };
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(1), operation)
+                        .await
+                        .is_err()
+                );
+                // Observe the precise wake edge, without relying on another
+                // Tokio worker winning a race against the driver's destructor.
+                let mut finish = Box::pin(stream.finish());
+                let waker = Waker::from(watch.clone());
+                assert!(
+                    finish
+                        .as_mut()
+                        .poll(&mut Context::from_waker(&waker))
+                        .is_pending()
+                );
+                match cause {
+                    0 => stream.cancel(),
+                    1 => tokio::time::advance(Duration::from_millis(20)).await,
+                    2 => {
+                        gate.flush.store(2, Ordering::SeqCst);
+                        gate.allow(usize::MAX);
+                    }
+                    _ => client.abort(),
+                }
+                watch.notified.notified().await;
+                let result = finish.await;
+                if terminal {
+                    assert!(matches!(result, Err(Error::Closed)));
+                } else {
+                    assert!(result.is_err());
+                }
+                let _ = client.shutdown().await;
+                assert_eq!(watch.wakes.load(Ordering::SeqCst), 1);
+                assert_eq!(watch.events.load(Ordering::SeqCst), 1);
+                assert!(
+                    !watch.early.load(Ordering::SeqCst),
+                    "completion preceded transport drop: cause={cause} terminal={terminal}"
+                );
+            })
+            .await
+            .expect("hard teardown stalled");
+        }
+    }
+}

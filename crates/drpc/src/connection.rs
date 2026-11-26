@@ -527,6 +527,7 @@ impl RawStream {
         self.recv.recv().await
     }
     /// Wait for the terminal result and transport operations to finish.
+    /// Hard teardown drops the transport before this wait completes.
     /// Dropping this wait consumes nothing and does not cancel the call.
     pub async fn finish(&self) -> Result<(), Error> {
         self.recv.finish().await
@@ -617,6 +618,7 @@ impl RecvHalf {
         }
     }
     /// Observe terminal status separately from receive EOF (CloseSend vs Close).
+    /// Waits for outstanding transport operations, or transport drop on hard teardown.
     /// Dropping this wait consumes nothing and does not cancel the call.
     pub async fn finish(&self) -> Result<(), Error> {
         self.lease.state.finished.cancelled().await;

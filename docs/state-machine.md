@@ -103,3 +103,8 @@ This is not yet an exhaustive lifecycle model. Stream-ID routing, invocation,
 flush result publication, cancellation timer expiry and supervisor shutdown remain in
 the driver and are covered by scenario and fault-schedule tests. In particular,
 a terminal decision does not imply that a pending flush has finished.
+
+On hard teardown, transport ownership ends before call-finished notifications,
+pool permit release and command replies. This also holds when supervisor abort
+skips the driver's asynchronous cleanup. A synchronous test waker checks the
+actual completion notification edge rather than relying on thread scheduling.

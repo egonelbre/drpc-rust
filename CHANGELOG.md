@@ -55,3 +55,10 @@ without shadowing standard-library paths used by generated helpers. The compile
 matrix also covers `From`, `ToString` and `Clone`, all four RPC shapes, and HTTP
 generation. Generated public names, wire paths and signature meaning are unchanged;
 regeneration only qualifies the affected library references.
+
+## Pre-release correction: supervisor abort completion
+
+Supervisor abort now drops the transport before waking `finish()` waiters,
+returning the call's pool permit, or publishing `CallFinished`. Previously these
+could become visible while the aborted driver still owned pending transport I/O.
+Ordinary error cleanup already used the corrected ordering.

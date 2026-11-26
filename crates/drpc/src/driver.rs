@@ -917,6 +917,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
 impl<T> Drop for Driver<T> {
     fn drop(&mut self) {
         let reason = self.control.reason.get_or_init(|| Error::Closed).clone();
+        // A supervisor can drop run() before its asynchronous cleanup. End
+        // transport ownership before waking finish/command waiters or returning
+        // the call's pool permit, just as the normal run() cleanup does.
+        drop(self.transport.take());
         if let Some(mut active) = self.active.take() {
             if active.cancel_reason.is_some() {
                 active.report_cancel(&mut self.options.observer, CancelOutcome::Failed);
@@ -955,7 +959,6 @@ impl<T> Drop for Driver<T> {
         while let Ok(open) = self.opens.try_recv() {
             let _ = open.reply.send(Err(reason.clone()));
         }
-        drop(self.transport.take());
         if self.started {
             emit(
                 &mut self.options.observer,

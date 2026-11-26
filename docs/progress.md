@@ -215,3 +215,14 @@ The full required-Go suite, Clippy and both reviews pass, including transition
 tests without default features. A 31-second flush-fault campaign completed
 228,506 inputs without a finding. Allocation counts remain zero for framing and
 59 allocations/14,495 bytes per unary call.
+
+The hard-teardown audit found supervisor abort publishing call completion before
+transport drop. Normal asynchronous error cleanup already dropped it first; the
+destructor fallback now does too. A regression using a synchronous completion
+waker and observer failed on the original abort path and passes after the fix
+across eight cancellation/deadline/flush-failure/abort and terminal/live cases.
+It also verifies first-terminal preservation and one completion notification.
+The required-Go workspace suite, Clippy, strict core rustdoc and both reviews
+pass. Twenty-five repeated regression runs passed all 200 scenarios. A 31-second
+flush-fault fuzz campaign completed 232,660 inputs without a finding. The fix
+changes cleanup ordering without adding allocations.
