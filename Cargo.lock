@@ -393,6 +393,7 @@ dependencies = [
  "bytes",
  "stats_alloc",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

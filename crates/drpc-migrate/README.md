@@ -21,6 +21,29 @@ The allocation audit measures 10,000 cycles after warming Tokio's scheduler:
 static DRPC preface, prefix inspection and replay allocate nothing in that audit.
 Custom header storage and underlying transports are supplied by the caller.
 
-These are the transport primitives. The bounded listener router, Go routing
-fixtures and HTTP integration are still in progress. Unlike Go's one-shot header
-wrapper, Rust retains partial header progress across async cancellation.
+`Router::<Transport, 8>::new(options)` returns a router and default `Route`.
+`register(*DRPC_HEADER)` returns the named DRPC route; repeated registration
+shares the same receive queue. Matched routes strip the prefix. Unmatched inputs
+replay it through the default route. Short prefixes are rejected. Each route
+offers `accept()` and can be cloned for concurrent acceptors. Dropping an accept
+future consumes nothing. Closing a route drains its queue and removes a named
+registration; future unmatched connections use the default. Old handles cannot
+remove a later registration for the same prefix.
+
+For TCP, `router.run(listener)` owns the listener and bounds concurrent inspection
+and delivery tasks by `max_pending`. Every route has a bounded queue, and each
+connection has a whole inspection/delivery timeout. A slow prefix or full route
+cannot retain a connection indefinitely. Normal shutdown joins the routing tasks;
+dropping `run` closes the router and listener and aborts outstanding tasks.
+Router closure drains queued transports and wakes acceptors. Connections already
+accepted by the application remain application-owned.
+
+Custom accept loops can call `dispatch(io).await`, including for wrapped/TLS
+transports. They own concurrency limits; only TCP `run` bounds the task set.
+Dispatch requires Tokio time support. Dropping it drops the transport unless it
+has already entered a route queue. The final delivery is serialized with closure,
+so a capacity reservation cannot enqueue after the closed queue has been drained.
+
+Go routing fixtures and HTTP integration are still in progress. Unlike Go's
+one-shot header wrapper, Rust retains partial header progress across async
+cancellation; unlike Go's unbounded routing goroutines, TCP routing is bounded.

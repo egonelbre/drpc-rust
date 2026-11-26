@@ -80,6 +80,16 @@ pub struct PrefixReader<T, const N: usize> {
     position: usize,
     filled: usize,
 }
+impl<T, const N: usize> PrefixReader<T, N> {
+    pub(crate) fn without_prefix(io: T) -> Self {
+        Self {
+            io,
+            prefix: [0; N],
+            position: 0,
+            filled: 0,
+        }
+    }
+}
 impl<T: AsyncRead + Unpin, const N: usize> AsyncRead for PrefixReader<T, N> {
     fn poll_read(
         self: Pin<&mut Self>,

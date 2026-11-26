@@ -1,0 +1,357 @@
+use crate::{PrefixReader, Probe};
+use std::{
+    collections::HashMap,
+    io,
+    sync::{Arc, Mutex, Weak},
+    time::Duration,
+};
+use tokio::{
+    io::AsyncRead,
+    sync::{Notify, mpsc},
+    task::JoinSet,
+};
+use tokio_util::sync::CancellationToken;
+
+/// Bounds for prefix inspection and routed connection delivery.
+#[derive(Clone, Debug)]
+pub struct Options {
+    /// Maximum queued connections per route, including the default route.
+    pub queue_capacity: usize,
+    /// Maximum concurrent accepted connections being inspected/delivered by run.
+    pub max_pending: usize,
+    /// Whole inspection-and-delivery timeout for each connection.
+    pub timeout: Duration,
+}
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            queue_capacity: 16,
+            max_pending: 64,
+            timeout: Duration::from_secs(10),
+        }
+    }
+}
+
+struct State<T, const N: usize> {
+    sender: mpsc::Sender<PrefixReader<T, N>>,
+    closed: CancellationToken,
+    arrived: Notify,
+    delivery: Mutex<()>,
+}
+impl<T, const N: usize> State<T, N> {
+    fn deliver(
+        &self,
+        permit: mpsc::Permit<'_, PrefixReader<T, N>>,
+        io: PrefixReader<T, N>,
+    ) -> io::Result<()> {
+        let _delivery = self.delivery.lock().unwrap();
+        if self.closed.is_cancelled() {
+            return Err(closed());
+        }
+        permit.send(io);
+        self.arrived.notify_waiters();
+        Ok(())
+    }
+}
+struct Owner<T, const N: usize> {
+    receiver: Mutex<mpsc::Receiver<PrefixReader<T, N>>>,
+    state: Arc<State<T, N>>,
+    router: Weak<Inner<T, N>>,
+    key: Option<[u8; N]>,
+}
+impl<T, const N: usize> Owner<T, N> {
+    fn close(&self) {
+        self.state.closed.cancel();
+        let delivery = self.state.delivery.lock().unwrap();
+        let mut receiver = self.receiver.lock().unwrap();
+        receiver.close();
+        while receiver.try_recv().is_ok() {}
+        drop(receiver);
+        drop(delivery);
+        if let Some(router) = self.router.upgrade() {
+            let mut routes = router.routes.lock().unwrap();
+            if routes
+                .get(&self.key)
+                .is_some_and(|entry| Arc::ptr_eq(&entry.state, &self.state))
+            {
+                routes.remove(&self.key);
+            }
+        }
+    }
+}
+impl<T, const N: usize> Drop for Owner<T, N> {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+struct Entry<T, const N: usize> {
+    state: Arc<State<T, N>>,
+    owner: Weak<Owner<T, N>>,
+}
+struct Inner<T, const N: usize> {
+    options: Options,
+    routes: Mutex<HashMap<Option<[u8; N]>, Entry<T, N>>>,
+    closed: CancellationToken,
+}
+impl<T, const N: usize> Drop for Inner<T, N> {
+    fn drop(&mut self) {
+        self.closed.cancel();
+        for entry in self.routes.get_mut().unwrap().values() {
+            if let Some(owner) = entry.owner.upgrade() {
+                owner.close();
+            }
+        }
+    }
+}
+
+/// Shared listener-like route. Clones share the receive queue. Closing any clone
+/// closes the route; dropping the final clone closes it too. Accepted connections
+/// are owned by their caller and are unaffected by later route closure.
+pub struct Route<T, const N: usize> {
+    owner: Arc<Owner<T, N>>,
+    closed: CancellationToken,
+}
+impl<T, const N: usize> Clone for Route<T, N> {
+    fn clone(&self) -> Self {
+        Self {
+            owner: self.owner.clone(),
+            closed: self.closed.clone(),
+        }
+    }
+}
+impl<T, const N: usize> Route<T, N> {
+    /// Receive a routed transport. Dropping this future consumes no connection.
+    /// Concurrent acceptors can share clones; each connection is delivered once.
+    pub async fn accept(&self) -> io::Result<PrefixReader<T, N>> {
+        loop {
+            let notified = self.owner.state.arrived.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+            {
+                let mut receiver = self.owner.receiver.lock().unwrap();
+                if self.closed.is_cancelled() || self.owner.state.closed.is_cancelled() {
+                    return Err(closed());
+                }
+                match receiver.try_recv() {
+                    Ok(io) => return Ok(io),
+                    Err(mpsc::error::TryRecvError::Disconnected) => return Err(closed()),
+                    Err(mpsc::error::TryRecvError::Empty) => {}
+                }
+            }
+            tokio::select! {
+                _=&mut notified=>{},
+                _=self.closed.cancelled()=>return Err(closed()),
+                _=self.owner.state.closed.cancelled()=>return Err(closed()),
+            }
+        }
+    }
+    /// Close this route, discard its queue and wake blocked acceptors. A closed
+    /// named route is removed, allowing future connections to use the default.
+    pub fn close(&self) {
+        self.owner.close();
+    }
+}
+
+/// Prefix router for caller-owned transports. Prefix width is fixed inline.
+/// Named routes strip their prefix; the default route replays inspected bytes.
+pub struct Router<T, const N: usize> {
+    inner: Arc<Inner<T, N>>,
+}
+impl<T, const N: usize> Clone for Router<T, N> {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+        }
+    }
+}
+impl<T, const N: usize> Router<T, N> {
+    /// Construct the router and its default route. Zero bounds/timeouts and
+    /// unrepresentable deadlines are rejected before queues or tasks are created.
+    pub fn new(options: Options) -> io::Result<(Self, Route<T, N>)> {
+        if options.queue_capacity == 0
+            || options.queue_capacity > tokio::sync::Semaphore::MAX_PERMITS
+            || options.max_pending == 0
+            || options.timeout.is_zero()
+            || tokio::time::Instant::now()
+                .checked_add(options.timeout)
+                .is_none()
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "invalid migration router bounds",
+            ));
+        }
+        let router = Self {
+            inner: Arc::new(Inner {
+                options,
+                routes: Mutex::new(HashMap::new()),
+                closed: CancellationToken::new(),
+            }),
+        };
+        let default = router.register_key(None)?;
+        Ok((router, default))
+    }
+    fn register_key(&self, key: Option<[u8; N]>) -> io::Result<Route<T, N>> {
+        let mut routes = self.inner.routes.lock().unwrap();
+        if self.inner.closed.is_cancelled() {
+            return Err(closed());
+        }
+        if let Some(owner) = routes.get(&key).and_then(|entry| entry.owner.upgrade()) {
+            return Ok(Route {
+                owner,
+                closed: self.inner.closed.clone(),
+            });
+        }
+        let (sender, receiver) = mpsc::channel(self.inner.options.queue_capacity);
+        let state = Arc::new(State {
+            sender,
+            closed: CancellationToken::new(),
+            arrived: Notify::new(),
+            delivery: Mutex::new(()),
+        });
+        let owner = Arc::new(Owner {
+            receiver: Mutex::new(receiver),
+            state: state.clone(),
+            router: Arc::downgrade(&self.inner),
+            key,
+        });
+        routes.insert(
+            key,
+            Entry {
+                state,
+                owner: Arc::downgrade(&owner),
+            },
+        );
+        Ok(Route {
+            owner,
+            closed: self.inner.closed.clone(),
+        })
+    }
+    /// Register an exact prefix, or return another handle to its existing route.
+    /// Registering again after closing that route creates a fresh queue.
+    pub fn register(&self, prefix: [u8; N]) -> io::Result<Route<T, N>> {
+        self.register_key(Some(prefix))
+    }
+    /// Stop routing, discard queued transports and wake blocked acceptors.
+    /// Already accepted transports are unaffected. This operation is idempotent.
+    pub fn close(&self) {
+        self.inner.closed.cancel();
+        let owners: Vec<_> = self
+            .inner
+            .routes
+            .lock()
+            .unwrap()
+            .values()
+            .filter_map(|entry| entry.owner.upgrade())
+            .collect();
+        for owner in owners {
+            owner.close();
+        }
+    }
+}
+impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
+    /// Inspect and deliver one owned transport, bounded by the configured timeout.
+    /// Dropping the future drops that transport unless it was already enqueued.
+    /// Direct callers control dispatch concurrency; `run` bounds it for TCP.
+    /// Requires a Tokio runtime with time enabled when polled.
+    pub async fn dispatch(&self, io: T) -> io::Result<()> {
+        let route = async {
+            let mut probe = Probe::<_, N>::new(io);
+            let prefix = *probe.read_prefix().await?;
+            let (state, matched) = {
+                let routes = self.inner.routes.lock().unwrap();
+                if let Some(entry) = routes.get(&Some(prefix)) {
+                    (entry.state.clone(), true)
+                } else {
+                    (routes.get(&None).ok_or_else(closed)?.state.clone(), false)
+                }
+            };
+            let io = if matched {
+                PrefixReader::without_prefix(probe.into_inner())
+            } else {
+                probe.into_replay()
+            };
+            tokio::select! {
+                biased;
+                _=state.closed.cancelled()=>Err(closed()),
+                permit=state.sender.reserve()=>{
+                    state.deliver(permit.map_err(|_|closed())?,io)
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _=self.inner.closed.cancelled()=>Err(closed()),
+            result=tokio::time::timeout(self.inner.options.timeout,route)=>result.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?,
+        }
+    }
+}
+
+struct CloseOnDrop<T, const N: usize>(Router<T, N>);
+impl<T, const N: usize> Drop for CloseOnDrop<T, N> {
+    fn drop(&mut self) {
+        self.0.close();
+    }
+}
+impl<const N: usize> Router<tokio::net::TcpStream, N> {
+    /// Own a TCP listener until closed or an accept fails. At most max_pending
+    /// connections await inspection/delivery, plus the bounded route queues.
+    /// Bad/slow prefixes and full-queue timeouts close only their connection.
+    /// Dropping this future closes the router and listener and aborts routing tasks.
+    /// Normal completion also joins those tasks before returning.
+    pub async fn run(&self, listener: tokio::net::TcpListener) -> io::Result<()> {
+        let _guard = CloseOnDrop(self.clone());
+        let mut tasks = JoinSet::new();
+        let result = loop {
+            tokio::select! {
+                biased;
+                _=self.inner.closed.cancelled()=>break Ok(()),
+                result=tasks.join_next(), if !tasks.is_empty()=>{
+                    if let Some(Err(error))=result { break Err(io::Error::other(error)); }
+                }
+                accepted=listener.accept(), if tasks.len()<self.inner.options.max_pending=>{
+                    let (io,_)=match accepted { Ok(value)=>value, Err(error)=>break Err(error) };
+                    let router=self.clone();
+                    tasks.spawn(async move { let _=router.dispatch(io).await; });
+                }
+            }
+        };
+        self.close();
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+        result
+    }
+}
+fn closed() -> io::Error {
+    io::ErrorKind::BrokenPipe.into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::AsyncReadExt;
+
+    #[tokio::test]
+    async fn reserved_capacity_cannot_deliver_after_close_drains_queue() {
+        let (_router, route) =
+            Router::<tokio::io::DuplexStream, 8>::new(Options::default()).unwrap();
+        let state = route.owner.state.clone();
+        let permit = state.sender.reserve().await.unwrap();
+        let (io, mut peer) = tokio::io::duplex(16);
+        route.close();
+        assert!(
+            state
+                .deliver(permit, PrefixReader::without_prefix(io))
+                .is_err()
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(1), peer.read(&mut [0]))
+                .await
+                .unwrap()
+                .unwrap(),
+            0
+        );
+        // Retaining the closed route must not retain a late transport.
+        assert!(route.accept().await.is_err());
+    }
+}

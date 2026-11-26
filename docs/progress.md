@@ -72,7 +72,10 @@ Completed slices:
   Go buffering differences on failed writes are explicitly documented.
 - Migration transport primitives preserve partial header/probe progress and
   replay unmatched prefixes. A short-I/O DRPC reuse test passes; warmed adapter
-  cycles allocate nothing. Listener routing and Go routing fixtures remain.
+  cycles allocate nothing.
+- Bounded migration routing shares listener-like route queues, strips/replays
+  prefixes, times out slow peers and drains queues during closure. A regression
+  prevents reserved capacity from delivering after closure; Go fixtures remain.
 
 Still to complete or broaden:
 
