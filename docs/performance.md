@@ -37,6 +37,8 @@ this assertion covers writer framing, not creation of application messages.
 Headers remain inline and payloads are borrowed from the packet's `Bytes`.
 The audit also verifies that rejecting an oversized status and sending an error
 on an already-terminal stream allocate nothing; both checks precede encoding.
+Multi-entry metadata encoding uses one output allocation and zero reallocations.
+The driver checks its complete encoded length before allocating that buffer.
 
 `parse_frame_64k` parses a borrowed frame header and returns a payload slice.
 It does not copy or scan 64 KiB, and its timing must not be presented as payload

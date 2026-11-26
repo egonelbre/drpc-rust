@@ -212,9 +212,14 @@ fn status_and_strict_metadata_match_go() {
         data[0] = tag;
         cases.push(data);
     }
+    for size in [122, 123, 127, 128, 16377, 16378, 16383, 16384] {
+        let mut map = metadata::Metadata::new();
+        map.insert(Bytes::from_static(b"k"), Bytes::from(vec![b'v'; size]));
+        cases.push(metadata::encode(&map).to_vec());
+    }
     for input in cases {
         let result = oracle.query(json!({"op":"metadata","wire":hex(&input)}));
-        let decoded = metadata::decode(&input, 4096);
+        let decoded = metadata::decode(&input, input.len());
         assert_eq!(
             decoded.is_err(),
             result["error"].as_bool().unwrap_or(false),

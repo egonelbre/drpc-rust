@@ -35,6 +35,25 @@ fn main() {
     assert_eq!(stats.allocations, 0);
     assert_eq!(stats.reallocations, 0);
     println!("writer: 10,000 split 64KiB packets, zero allocations/reallocations");
+    let mut metadata = drpc::metadata::Metadata::new();
+    metadata.insert(
+        Bytes::from_static(b"a"),
+        Bytes::from_static(&PAYLOAD[..127]),
+    );
+    metadata.insert(
+        Bytes::from_static(b"b"),
+        Bytes::from_static(&PAYLOAD[..128]),
+    );
+    let region = Region::new(GLOBAL);
+    let encoded = drpc::metadata::encode(&metadata);
+    let stats = region.change();
+    assert_eq!(stats.allocations, 1);
+    assert_eq!(stats.reallocations, 0);
+    assert_eq!(
+        drpc::metadata::decode(&encoded, encoded.len()).unwrap(),
+        metadata
+    );
+    println!("metadata: multiple entries use one allocation and zero reallocations");
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

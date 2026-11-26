@@ -1602,3 +1602,49 @@ async fn oversized_handler_status_tears_down_without_emitting_a_status() {
     .await
     .expect("status regression timed out");
 }
+
+#[tokio::test]
+async fn oversized_metadata_does_not_write_or_consume_a_stream_id() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (io, peer) = tokio::io::duplex(256);
+        let client = Client::attach(
+            io,
+            ConnectionOptions {
+                max_frame_size: 64,
+                max_message_size: 64,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut metadata = metadata::Metadata::new();
+        metadata.insert(
+            Bytes::from_static(&[b'k'; 32]),
+            Bytes::from_static(&[b'v'; 32]),
+        );
+        assert!(matches!(
+            client
+                .open(
+                    "/echo",
+                    CallOptions {
+                        metadata,
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(Error::Configuration(_))
+        ));
+        let mut peer = Peer::new(peer);
+        let (response, ()) = tokio::join!(
+            client.unary(
+                "/echo",
+                CallOptions::default(),
+                Bytes::from_static(b"valid")
+            ),
+            peer.echo(1),
+        );
+        assert_eq!(response.unwrap(), "valid");
+        client.shutdown().await.unwrap();
+    })
+    .await
+    .expect("metadata rejection leaked the connection permit");
+}

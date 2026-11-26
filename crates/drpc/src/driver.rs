@@ -458,13 +458,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 let _ = open.reply.send(Err(Error::Deadline));
                 return Poll::Ready(Ok(()));
             }
-            let metadata = metadata::encode(&open.options.metadata);
-            if metadata.len() > self.options.max_message_size {
-                let _ = open
-                    .reply
-                    .send(Err(Error::Configuration("metadata limit exceeded")));
-                return Poll::Ready(Ok(()));
-            }
+            let metadata = match metadata::encode_bounded(
+                &open.options.metadata,
+                self.options.max_message_size,
+            ) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    let _ = open.reply.send(Err(error));
+                    return Poll::Ready(Ok(()));
+                }
+            };
             self.last_stream = self
                 .last_stream
                 .checked_add(1)
