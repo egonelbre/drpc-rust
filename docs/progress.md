@@ -33,6 +33,11 @@ Completed slices:
 - MSRV, scheduled fuzz/stress and informational Go-main drift jobs configured.
 - Buildable generated-client/server tutorial, architecture decisions and unreleased
   changelog with wire/API/MSRV compatibility policy.
+- 28 remote-event/half-close traces, first-terminal-result and connection-reuse
+  assertions, plus owner-drop, aborted-server and inactivity cleanup regressions.
+- Four-worker stress and 32 contending client clones; streaming/cancel benchmarks,
+  tutorial build-cost measurements and unused-dependency CI checks.
+- Allocation-free status rejection/terminal no-op and pre-sized metadata writes.
 
 Still to complete or broaden:
 
@@ -40,7 +45,8 @@ Still to complete or broaden:
   Lifecycle-input fuzzing does not establish transition correctness.
 - Additional fault/fairness, shutdown/drop, deadline and cancellation matrix cases;
   longer soak runs, OS resource stability and copy measurements.
-- Streaming/cancellation/build-cost benchmarks and consumer latency budgets.
+- Broader pipeline/copy measurements and consumer latency budgets; the recorded
+  alternating-stream and example build costs are not universal throughput claims.
 - Final public-interface and release-documentation audit.
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.

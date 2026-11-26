@@ -45,3 +45,7 @@ is preserved as a deterministic seed; this was not a demonstrated library leak.
 The lifecycle target fuzzes lifecycle-related input, panic resistance and cleanup.
 It does not compare responses with a semantic state model; deterministic state
 traces and Go conformance remain separate requirements.
+
+After the observability and TLS shutdown changes, fresh 31-second campaigns
+completed 454,680 connection inputs and 67,538 lifecycle inputs without failure,
+using the explicit 10-second per-input timeout and 32 MiB ASan quarantine.
