@@ -134,14 +134,34 @@ idle timers are polled only without an active call, and idle drainage completes
 without polling its timer. A paused-time regression verifies that repeated
 shutdown waiters cannot restart the original grace period.
 
-This is not yet an exhaustive lifecycle model. First-terminal publication and
-transport-failure teardown still require a requirement-by-requirement audit.
+The decision tables do not model every asynchronous interleaving. The publication
+and hard-teardown audit below checks their implementation separately; broader
+fault and fairness coverage still requires a requirement-by-requirement audit.
 A terminal decision does not imply that a pending flush has finished.
 
 On hard teardown, transport ownership ends before call-finished notifications,
 pool permit release and command replies. This also holds when supervisor abort
 skips the driver's asynchronous cleanup. A synchronous test waker checks the
 actual completion notification edge rather than relying on thread scheduling.
+
+The teardown regression crosses seven initial states (live, local Close/Error,
+remote Close/Error/Cancel, and successful completion of both halves) with four
+later failures (explicit cancellation, deadline, flush failure, and supervisor
+abort). A pending flush holds the completion barrier; receiving the remote
+outcome establishes publication before injecting the later failure. All 28 cases
+check the final result, one finish wake, one CallFinished event, and transport
+destruction before either notification. Remote Close ends receive with EOF while
+finish retains Closed; supervisor abort on a live call reports Shutdown.
+
+Publication itself uses `CallState::terminal`, a `OnceLock`: the sole setter is
+`CallState::terminate`. Active packet effects, half completion, cancellation and
+higher-ID interruption call `Active::terminate`; hard teardown reaches the same
+setter through `CallState::finish`. Later publication attempts cannot replace
+an earlier value, including success. Ordinary completion separately requires the
+central Finish decision, and hard teardown separately drops transport ownership.
+Thus storing a terminal result never releases a permit by itself. The synchronous
+permit accounting uses its own release-once guard, covered by the Loom tests in
+`accounting.rs`; the async completion ordering is covered by the runtime tests.
 
 The shutdown regression matrix includes successful drainage as well as forced
 expiry. `shutdown_drains_active_calls_before_grace` holds a unary handler at an

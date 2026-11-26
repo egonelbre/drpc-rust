@@ -2265,7 +2265,26 @@ async fn hard_teardown_drops_transport_before_publishing_call_completion() {
         }
     }
 
-    for terminal in [false, true] {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum Initial {
+        Live,
+        LocalClose,
+        LocalError,
+        RemoteClose,
+        RemoteError,
+        RemoteCancel,
+        HalfClosed,
+    }
+    use Initial::*;
+    for terminal in [
+        Live,
+        LocalClose,
+        LocalError,
+        RemoteClose,
+        RemoteError,
+        RemoteCancel,
+        HalfClosed,
+    ] {
         // Explicit cancellation, deadline, transport flush failure, abort.
         for cause in 0..4 {
             tokio::time::timeout(Duration::from_secs(1), async {
@@ -2303,11 +2322,16 @@ async fn hard_teardown_drops_transport_before_publishing_call_completion() {
                     .unwrap();
                 peer.recv().await;
                 gate.flush.store(1, Ordering::SeqCst);
+                if terminal == HalfClosed {
+                    peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+                    assert!(stream.recv().await.unwrap().is_none());
+                }
                 let operation = async {
-                    if terminal {
-                        stream.close().await
-                    } else {
-                        stream.send(Bytes::from_static(b"pending")).await
+                    match terminal {
+                        LocalClose => stream.close().await,
+                        LocalError => stream.send_error(Status::new(77, "local stop")).await,
+                        HalfClosed => stream.close_send().await,
+                        _ => stream.send(Bytes::from_static(b"pending")).await,
                     }
                 };
                 assert!(
@@ -2315,6 +2339,27 @@ async fn hard_teardown_drops_transport_before_publishing_call_completion() {
                         .await
                         .is_err()
                 );
+                let remote = match terminal {
+                    RemoteClose => Some(Kind::Close),
+                    RemoteError => Some(Kind::Error),
+                    RemoteCancel => Some(Kind::Cancel),
+                    _ => None,
+                };
+                if let Some(kind) = remote {
+                    peer.send(1, 1, kind, Status::new(77, "remote stop").encode())
+                        .await;
+                    // Receiving the terminal outcome proves publication before the
+                    // later failure, while the outstanding flush prevents finish.
+                    let result = stream.recv().await;
+                    match (terminal, result) {
+                        (RemoteClose, Ok(None)) | (RemoteCancel, Err(Error::Cancelled)) => {}
+                        (RemoteError, Err(Error::Remote(status))) => {
+                            assert_eq!(status.code, 77);
+                            assert_eq!(status.message, "remote stop");
+                        }
+                        (_, result) => panic!("unexpected receive result: {result:?}"),
+                    }
+                }
                 // Observe the precise wake edge, without relying on another
                 // Tokio worker winning a race against the driver's destructor.
                 let mut finish = Box::pin(stream.finish());
@@ -2336,17 +2381,32 @@ async fn hard_teardown_drops_transport_before_publishing_call_completion() {
                 }
                 watch.notified.notified().await;
                 let result = finish.await;
-                if terminal {
-                    assert!(matches!(result, Err(Error::Closed)));
-                } else {
-                    assert!(result.is_err());
+                match (terminal, result) {
+                    (Live, Err(error)) => assert!(matches!(
+                        (cause, &error),
+                        (0, Error::Cancelled)
+                            | (1, Error::Deadline)
+                            | (2, Error::Transport(_))
+                            | (3, Error::Shutdown)
+                    ), "unexpected live result: cause={cause} error={error:?}"),
+                    (LocalClose | RemoteClose, Err(Error::Closed))
+                    | (LocalError, Err(Error::ErrorSent))
+                    | (RemoteCancel, Err(Error::Cancelled))
+                    | (HalfClosed, Ok(())) => {}
+                    (RemoteError, Err(Error::Remote(status))) => {
+                        assert_eq!(status.code, 77);
+                        assert_eq!(status.message, "remote stop");
+                    }
+                    (_, result) => panic!(
+                        "terminal result replaced: case={terminal:?} cause={cause} result={result:?}"
+                    ),
                 }
                 let _ = client.shutdown().await;
                 assert_eq!(watch.wakes.load(Ordering::SeqCst), 1);
                 assert_eq!(watch.events.load(Ordering::SeqCst), 1);
                 assert!(
                     !watch.early.load(Ordering::SeqCst),
-                    "completion preceded transport drop: cause={cause} terminal={terminal}"
+                    "completion preceded transport drop: cause={cause} terminal={terminal:?}"
                 );
             })
             .await

@@ -108,8 +108,9 @@ Remaining implementation and audit work:
   Commands, active-stream packets, cancellation policy, safe interruption,
   completion barriers, write outcomes, handler results and stream-ID routing now
   have exhaustive decision tables, as do client/server admission, timer expiry
-  and supervisor decisions. First-terminal publication and transport-failure
-  teardown still need their corresponding coverage audited or added.
+  and supervisor decisions. First-terminal publication and hard teardown now have
+  the source audit and expanded runtime matrix recorded below; broader async
+  fault and fairness coverage still needs requirement-by-requirement review.
   These tables do not replace independent Go traces and public-interface tests.
 - Finish the public-interface and release-documentation audit. Optional dependency
   isolation now has an isolated-consumer check below. M6 pool, stats, migration
@@ -364,3 +365,15 @@ A 31-second flush-fault campaign completed 224,238 inputs without a finding.
 Writer framing remains at zero allocations/reallocations for 10,000 split 64 KiB
 packets; successful unary remains 59 allocations/14,495 bytes per call, and
 already-cancelled/expired opens remain allocation-free.
+
+
+The first-terminal publication audit traced every setter through CallState's
+OnceLock and checked the separate normal/hard completion paths. The hard-teardown
+regression now has 28 cases: live, local Close/Error, remote Close/Error/Cancel and
+successful half-close completion crossed with cancellation, deadline, flush
+failure and supervisor abort. Each checks the exact retained result, one wake,
+one finish event and transport destruction before notifications. Remote receive
+provides the publication barrier while a pending flush holds completion.
+All 100 repeated runs passed (2,800 schedules), as did the required-Go workspace
+suite and Clippy. Both reviews passed after correcting the new live-abort test
+expectation to Shutdown. Production code and allocation paths are unchanged.
