@@ -5,6 +5,7 @@
 //! `service::Mux` dispatches unary and server-streaming HTTP requests to byte handlers.
 //! Generated HTTP registration is still being implemented.
 pub mod body;
+pub mod encoding;
 pub mod grpc_web;
 pub mod metadata;
 pub mod protocol;

@@ -97,7 +97,7 @@ pub fn grpc_trailer(
     })
 }
 
-fn append_bounded(
+pub(crate) fn append_bounded(
     output: &mut Vec<u8>,
     max_size: usize,
     render: impl Fn(&mut dyn Write) -> io::Result<()>,
@@ -125,9 +125,38 @@ fn append_bounded(
     };
     render(&mut count)?;
     output
-        .try_reserve(count.size)
+        .try_reserve_exact(count.size)
         .map_err(|_| io::ErrorKind::OutOfMemory)?;
-    render(output)
+    struct Bounded<'a> {
+        output: &'a mut Vec<u8>,
+        start: usize,
+        maximum: usize,
+    }
+    impl Write for Bounded<'_> {
+        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
+            if input.len() > self.maximum - (self.output.len() - self.start) {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            self.output
+                .try_reserve(input.len())
+                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            self.output.extend_from_slice(input);
+            Ok(input.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let start = output.len();
+    let result = render(&mut Bounded {
+        output,
+        start,
+        maximum: max_size,
+    });
+    if result.is_err() {
+        output.truncate(start);
+    }
+    result
 }
 
 fn trailer_value(mut input: &[u8], out: &mut dyn Write) -> io::Result<()> {

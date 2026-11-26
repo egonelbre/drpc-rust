@@ -6,6 +6,8 @@ use std::{alloc::System, hint::black_box};
 static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
 
 fn main() {
+    #[cfg(feature = "json")]
+    json();
     framing();
     statuses();
     requests();
@@ -166,4 +168,18 @@ fn streaming_bodies() {
             if !warmup { assert!(region.change().allocations <= 4); println!("HTTP streaming: {} allocations while emitting 1,024 static messages and trailer", region.change().allocations); }
         }
     });
+}
+
+#[cfg(feature = "json")]
+fn json() {
+    use drpc_http::encoding::{JsonCodec, SerdeJson};
+    let input = "a moderately long JSON string with Unicode é and escaping \"".to_owned();
+    let region = Region::new(GLOBAL);
+    for _ in 0..10_000 {
+        black_box(SerdeJson::encode(black_box(&input)).unwrap());
+    }
+    let stats = region.change();
+    assert_eq!(stats.allocations, 10_000);
+    assert_eq!(stats.reallocations, 0);
+    println!("HTTP JSON: one output allocation per string encoding, no reallocations");
 }

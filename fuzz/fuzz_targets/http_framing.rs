@@ -12,6 +12,14 @@ fuzz_target!(|data: &[u8]| {
         assert_eq!(frame.flags, data[0]);
     }
     check_status(data);
+    use drpc_http::encoding::{JsonCodec, SerdeJson};
+    if let Ok(value) = <SerdeJson as JsonCodec<serde_json::Value>>::decode(data) {
+        let encoded = SerdeJson::encode(&value).unwrap();
+        assert_eq!(
+            <SerdeJson as JsonCodec<serde_json::Value>>::decode(&encoded).unwrap(),
+            value
+        );
+    }
     let frame = Frame::message(data).unwrap();
     let mut binary = Vec::new();
     frame.write_to(&mut binary, false).unwrap();

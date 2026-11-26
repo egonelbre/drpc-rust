@@ -72,6 +72,8 @@ dependencies = [
  "drpc",
  "http",
  "http-body",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
