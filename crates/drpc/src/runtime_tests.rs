@@ -492,6 +492,7 @@ async fn shutdown_aborts_wedged_write_and_full_open_queue() {
 
 use std::sync::{Mutex, atomic::AtomicUsize};
 struct Gate {
+    read_bytes: AtomicUsize,
     remaining: AtomicUsize,
     flush: AtomicUsize,
     waker: Mutex<Option<std::task::Waker>>,
@@ -502,6 +503,7 @@ struct Gate {
 impl Gate {
     fn new() -> Arc<Self> {
         Arc::new(Self {
+            read_bytes: AtomicUsize::new(0),
             remaining: AtomicUsize::new(usize::MAX),
             flush: AtomicUsize::new(0),
             waker: Mutex::new(None),
@@ -532,7 +534,12 @@ impl AsyncRead for Gated {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        Pin::new(&mut self.io).poll_read(cx, buf)
+        let before = buf.filled().len();
+        let result = Pin::new(&mut self.io).poll_read(cx, buf);
+        self.gate
+            .read_bytes
+            .fetch_add(buf.filled().len() - before, Ordering::SeqCst);
+        result
     }
 }
 impl AsyncWrite for Gated {
@@ -3391,4 +3398,95 @@ async fn dropping_open_after_invoke_flush_cancels_and_reuses() {
     })
     .await
     .expect("unconsumed open reply leaked its activated stream");
+}
+
+#[tokio::test(start_paused = true)]
+async fn slow_receiver_stops_reads_but_allows_sends_and_delays_peer_terminal() {
+    for terminal in [Kind::Close, Kind::Cancel, Kind::Error] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let gate = Gate::new();
+            let (io, peer) = tokio::io::duplex(128);
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                ConnectionOptions::default(),
+            )
+            .unwrap();
+            let mut peer = Peer::new(peer);
+            let mut stream = client.open("/slow", CallOptions::default()).await.unwrap();
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            peer.send(1, 1, Kind::Message, Bytes::from_static(b"first"))
+                .await;
+            peer.send(1, 2, Kind::Message, Bytes::from_static(b"second"))
+                .await;
+            let status = Status::new(77, "remote");
+            peer.send(
+                1,
+                3,
+                terminal,
+                if terminal == Kind::Error {
+                    status.encode()
+                } else {
+                    Bytes::new()
+                },
+            )
+            .await;
+            // Paused time advances only after ready tasks have settled. The
+            // terminal stays behind the queued and staged messages.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), stream.finish())
+                    .await
+                    .is_err()
+            );
+            let read_bytes = gate.read_bytes.load(Ordering::SeqCst);
+            assert!(read_bytes > 0);
+            // Put additional bytes in the transport after the driver settled.
+            // They belong to the completed old stream and will be ignored.
+            peer.send(1, 4, Kind::Message, Bytes::from_static(b"stale"))
+                .await;
+            stream.send(Bytes::from_static(b"outbound")).await.unwrap();
+            let sent = peer.recv().await;
+            assert_eq!(sent.kind, Kind::Message);
+            assert_eq!(sent.data, "outbound");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), stream.finish())
+                    .await
+                    .is_err()
+            );
+            assert_eq!(gate.read_bytes.load(Ordering::SeqCst), read_bytes);
+            assert_eq!(stream.recv().await.unwrap().unwrap(), "first");
+            assert_eq!(stream.recv().await.unwrap().unwrap(), "second");
+            match terminal {
+                Kind::Close => {
+                    assert!(stream.recv().await.unwrap().is_none());
+                    assert!(matches!(stream.finish().await, Err(Error::Closed)));
+                }
+                Kind::Cancel => {
+                    assert!(matches!(stream.recv().await, Err(Error::Cancelled)));
+                    assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
+                }
+                Kind::Error => {
+                    assert!(matches!(stream.recv().await, Err(Error::Remote(s)) if s == status));
+                    assert!(matches!(stream.finish().await, Err(Error::Remote(s)) if s == status));
+                }
+                _ => unreachable!(),
+            }
+            let (result, ()) = tokio::join!(
+                client.unary(
+                    "/echo",
+                    CallOptions::default(),
+                    Bytes::from_static(b"reused")
+                ),
+                peer.echo(2),
+            );
+            assert_eq!(result.unwrap(), "reused");
+            assert!(!gate.dropped.load(Ordering::SeqCst));
+            client.shutdown().await.unwrap();
+            assert!(gate.dropped.load(Ordering::SeqCst));
+        })
+        .await
+        .expect("slow receiver stalled outbound progress or cleanup");
+    }
 }

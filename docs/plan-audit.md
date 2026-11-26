@@ -24,6 +24,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M1: metadata and status byte fidelity | Core codecs; Go wire vectors; arbitrary byte messages, malformed payloads and limits | Covered locally |
 | M2/M3: first terminal result and separate finish barrier | Transition tables, Go state/terminal/flush traces; pending-flush and 28-case teardown matrix | Covered locally |
 | M2/M3: independent semantic oracle | Bidirectional live Go RPC tests, generated four-shape tests and checked-in state fixtures | Covered locally; no maintainer sign-off recorded |
+| M2/M3: slow-consumer backpressure | Read-byte counter stays fixed while outbound send completes; Close/Cancel/Error wait until both messages drain; connection reuse | Covered locally |
 | M2/M3: fairness under ready I/O | 32 acknowledged sends with concurrent read progress, then deadline/cancel/shutdown | Covered locally |
 | M2/M3: faults at selected byte offsets | 136 EOF/reset/zero-write cases over single/split packets; mutation rejects truncated EOF treated as clean closure | Covered locally |
 | M2: dropped queued open consumes no ID | `dropping_a_queued_open_does_not_consume_stream_id`, admission/accounting tests | Covered locally |
@@ -31,7 +32,6 @@ every interleaving is proven or every supported-platform gate has run.
 | M2/M3: send/recv/terminal future drop semantics | Accepted send and terminal output tests; receive retention; three raw-unary drop traces and pooled drop tests | Covered for listed operations; not an automatic API-completeness check |
 | M3: full soft cancellation and positive grace | Frame-boundary interruption, busy/pre-Invoke hard cancellation, bounded Cancel write/flush and reuse tests; Go fixtures | Covered locally |
 | M3: deadlines in queue, during send/receive and across reuse | Paused-time runtime tests and public admission assertions | Covered locally |
-| M3: bounded slow-consumer backpressure | Capacity-one delivery and pending inbound state in driver; bounds and fuzz coverage | Explicit slow-consumer/full-duplex/terminal-delay trace still missing |
 | M3: graceful drain, repeated shutdown, owner drop and server abort | Runtime shutdown matrix, original-grace regression, handler/drop/transport notification tests | Covered locally |
 | M4: descriptor-only generation and standard Prost configuration | `drpc-build`, build-script configuration, extern-path and package fixtures | Covered locally |
 | M4: four typed RPC shapes, defaults and canonical paths | Generated DRPC/HTTP compile cases and live interoperability; named `UNIMPLEMENTED` constant | Covered locally |
@@ -50,27 +50,23 @@ every interleaving is proven or every supported-platform gate has run.
 
 ## Concrete remaining work
 
-1. Add the explicit slow-consumer/full-duplex trace: fill delivery capacity, show
-   reads stop and peer terminal processing waits, demonstrate outbound progress,
-   then resume receive and verify the terminal result and cleanup. Document the
-   terminal-delay behavior for callers.
-2. Remove readiness sleeps from the migration TCP tests or replace their setup
+1. Remove readiness sleeps from the migration TCP tests or replace their setup
    with an observable acceptance/inspection barrier. A timeout may bound failure;
    elapsed time must not establish readiness.
-3. Finish the requirement-by-requirement review of the remaining plan details.
+2. Finish the requirement-by-requirement review of the remaining plan details.
    This table is an index to inspected evidence, not a substitute for checking
    individual event classes, public async methods and fixture scope.
-4. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
+3. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Local Linux arm64 results are recorded at source revision `5477746`; subsequent
    changes are not automatically covered by that run. Linux x86-64 remains
    unverified. The checkout's `origin` URL is blank; no hosted repository was
    supplied in response to the pending clarification.
-5. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
+4. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
    31- and 181-second campaigns do not establish the configured 20-minute runs.
-6. Set consumer-specific latency budgets and complete end-to-end copy accounting
+5. Set consumer-specific latency budgets and complete end-to-end copy accounting
    where tooling permits. Current allocation and retained-memory gates remain
    enforceable; measured timing alone does not define a consumer budget.
-7. Obtain the plan's Go-maintainer protocol review and real-consumer interface
+6. Obtain the plan's Go-maintainer protocol review and real-consumer interface
    sign-off. Neither is established by agent reviews or a locally built example.
    Decide release ownership/security contact and the intended generated-interface
    freeze before publishing. No publication is requested or performed here.

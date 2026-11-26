@@ -508,3 +508,13 @@ Stalled setup is destroyed without releasing its gate, despite long soft grace;
 post-flush abandonment sends Cancel and reuses the connection. All 50 repeated
 runs (350 cases), required-Go tests, client-only tests, Clippy and both reviews
 pass. Only tests and documentation changed.
+
+
+The slow-consumer trace now covers peer Close, Cancel and Error. After delivery
+fills, newly available transport bytes remain unread while an outbound Message
+completes. Draining both messages exposes the exact terminal result; the next
+call reuses the connection despite a stale old-stream packet. All 50 repeated
+runs (150 scenarios), required-Go workspace tests, client-only tests and Clippy
+pass. Spec review found no issue; the standards review caught a stale audit row,
+which was removed. README now explains terminal delay and that finish does not
+drain receive delivery. Production write paths are unchanged.
