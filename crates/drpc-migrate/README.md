@@ -45,7 +45,14 @@ has already entered a route queue. The final delivery is serialized with closure
 so a capacity reservation cannot enqueue after the closed queue has been drained.
 
 Fifty-two Go fixtures verify header output, chunked prefix detection, stripping,
-default replay and short-prefix rejection. HTTP integration remains in progress.
-Unlike Go's
-one-shot header wrapper, Rust retains partial header progress across async
+default replay and short-prefix rejection. The conformance test
+`migration_routes_drpc_and_http_on_one_port` runs DRPC and Hyper/Twirp on one TCP
+listener. Register `DRPC_HEADER` for the DRPC route and pass accepted transports
+to `drpc::serve_connection`; pass the default route's accepted transports through
+`hyper_util::rt::TokioIo` to Hyper. Default routing replays the inspected HTTP
+request bytes. Both connections support repeated calls, including after router
+closure once the application has accepted them. HTTP parsing and serving remain
+application choices; this crate adds no HTTP dependencies.
+
+Unlike Go's one-shot header wrapper, Rust retains partial header progress across async
 cancellation; unlike Go's unbounded routing goroutines, TCP routing is bounded.

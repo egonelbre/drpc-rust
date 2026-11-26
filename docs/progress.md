@@ -406,3 +406,15 @@ truncated EOF as clean closure made the test fail at offset one; production
 source was restored. All 50 repeated runs passed (6,800 cases), together with
 the required-Go workspace suite, client-only tests and Clippy. Both reviews
 found no actionable issues. No production allocation or transport behavior changed.
+
+
+The optional-adapter audit found migration and HTTP tested separately but no
+shared-port integration. The new TCP scenario serves prefixed DRPC and
+Hyper/Twirp through named/default routes on one listener. Four paired echo calls
+verify prefix stripping/replay and connection reuse; after the first responses,
+router closure rejects route accepts while the remaining calls continue on
+application-owned transports. All routing, server and client connection tasks
+are joined. The migration README now records this integration and its wiring.
+The scenario passed 50 repeated runs (400 RPCs), the required-Go workspace suite
+and Clippy. Both reviews found no actionable issues. No production code,
+allocation paths or dependencies changed.
