@@ -83,6 +83,7 @@ fuzz_target!(|data: &[u8]| {
     }
     RUNTIME.with(|runtime| {
         runtime.block_on(async {
+            check_service(data).await;
             let chunk = data.first().map_or(1, |byte| usize::from(*byte) % 31 + 1);
             let twirp = Protocol::Twirp(Encoding::Protobuf);
             assert_eq!(read(data, twirp, chunk).await.unwrap().unwrap(), data);
@@ -109,3 +110,62 @@ fuzz_target!(|data: &[u8]| {
         })
     });
 });
+
+async fn check_service(data: &[u8]) {
+    use bytes::Buf as _;
+    use drpc_http::service::{Mux, Options};
+    use http_body::Body as _;
+    struct Input(Option<bytes::Bytes>);
+    impl http_body::Body for Input {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+        ) -> Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            Poll::Ready(self.0.take().map(|data| Ok(http_body::Frame::data(data))))
+        }
+    }
+    let mut mux = Mux::with_options(Options {
+        metadata_bytes: 256,
+        response_bytes: 4096,
+        error_bytes: 256,
+        ..Options::default()
+    })
+    .unwrap();
+    mux.register("/echo", |_, _, input| async move { Ok(input) })
+        .unwrap();
+    let mut request = http::Request::builder().uri("/echo");
+    let ct = match data.first().map_or(0, |b| b % 3) {
+        0 => "application/proto",
+        1 => "application/grpc-web+proto",
+        _ => "application/grpc-web-text+proto",
+    };
+    request = request.header("content-type", ct);
+    if let Ok(header) = http::HeaderValue::from_bytes(data) {
+        request = request.header("x-drpc-metadata", header);
+    }
+    let response = mux
+        .handle(
+            request
+                .body(Input(Some(bytes::Bytes::copy_from_slice(data))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let mut body = response.into_body();
+    let size = body.size_hint().exact().unwrap() as usize;
+    assert!(size <= 8192);
+    let mut received = 0;
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let mut data = frame.unwrap().into_data().unwrap();
+        while data.has_remaining() {
+            let n = data.chunk().len();
+            assert!(n > 0);
+            received += n;
+            data.advance(n);
+        }
+    }
+    assert_eq!(received, size);
+    assert!(body.is_end_stream());
+}

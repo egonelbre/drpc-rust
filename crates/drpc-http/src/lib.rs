@@ -2,9 +2,12 @@
 //!
 //! Provides metadata headers, exact content-type selection, grpc-web framing,
 //! bounded Twirp/grpc-web status encoding, and Tokio request-body decoding.
-//! Request dispatch is still being implemented; there is no HTTP service yet.
+//! `service::Mux` dispatches unary HTTP requests directly to byte handlers.
+//! Generated registration and server streaming are still being implemented.
+pub mod body;
 pub mod grpc_web;
 pub mod metadata;
 pub mod protocol;
 pub mod request;
+pub mod service;
 pub mod status;

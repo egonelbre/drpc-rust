@@ -80,10 +80,10 @@ Completed slices:
   prefix stripping/default replay and short-input rejection across read chunks.
 - HTTP metadata primitives match 269 pinned-Go cases, preserve literal plus and
   binary fields, and reject malformed input before allocating. Reused header
-  writes and plain-field reads allocate nothing. HTTP dispatch remains pending.
+  writes and plain-field reads allocate nothing.
 - HTTP protocol selection and grpc-web frame output match 50 pinned-Go handler
   cases. Inline headers, borrowed binary parsing and stack-buffer text encoding
-  pass allocation checks; service dispatch remains.
+  pass allocation checks.
 - Bounded HTTP error encoding matches 117 pinned-Go responses, including binary
   named codes, malformed UTF-8, Twirp HTTP statuses and grpc-web trailers.
   Reused status writes and limit rejection allocate nothing.
@@ -91,6 +91,9 @@ Completed slices:
   matches 260 Go cases across five read chunk sizes. Binary/text empty frames
   allocate nothing; nonempty frames allocate one payload buffer. Twirp oversize
   rejection and text-input bounds deliberately harden Go behavior.
+- Direct unary HTTP dispatch matches 72 Go exchanges, with a real Hyper/Tokio
+  TCP reuse test. Binary response headers stay inline and payloads are shared.
+  Generated HTTP registration and server streaming remain.
 
 Still to complete or broaden:
 
@@ -104,7 +107,7 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. HTTP dispatch remains; pool/stats/migration concurrency
+  all-parts scope. Generated HTTP registration and streaming remain; pool/stats/migration concurrency
   and fuzz coverage can continue expanding.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual

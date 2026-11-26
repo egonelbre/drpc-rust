@@ -97,3 +97,9 @@ message encoding to isolate body decoding. Five read chunk sizes cover binary
 flags and bounds, truncated headers/payloads, base64 padding, whitespace and
 trailing text. Rust tests separately cover the intentional Twirp oversize
 rejection and encoded-text work limit.
+
+`http-service` supplies 72 complete unary exchanges with exact/fallback content
+types, decoded paths, duplicate/binary metadata, malformed metadata discard and
+RPC errors. Rust checks both direct dispatch and a real Hyper/Tokio TCP connection
+reused for all 72 calls. Message encoding is intentionally passthrough at this
+byte-handler seam; generated protobuf/JSON bindings remain separate work.

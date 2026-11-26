@@ -1,8 +1,8 @@
 # drpc-http
 
 HTTP support lives outside the core DRPC transport. This crate exposes
-metadata headers, content-type selection and grpc-web frame primitives. Twirp and grpc-web
-request dispatch are still being implemented; there is no HTTP service yet.
+metadata headers, content-type selection and grpc-web frame primitives. Unary Twirp and grpc-web dispatch use `service::Mux`. Generated service
+registration and server streaming are still being implemented.
 
 `metadata::encode_entry` appends into a reusable byte vector. It escapes binary
 bytes and whitespace so the result survives HTTP header validation and trimming.
@@ -78,3 +78,35 @@ The caller owns deadlines and cancellation. No task is spawned, and bounded poll
 work yields even for an always-ready whitespace source. Tests check every split
 of a sample header/payload/text request, terminal errors and size bounds; 260 Go
 fixtures compare valid and malformed requests across five transport chunk sizes.
+
+`service::Mux` accepts `http::Request<B>` where `B` implements
+`http_body::Body<Data = Bytes>`. It invokes a registered async byte handler with
+explicit context and `Encoding`, then returns `http::Response<body::Body>`.
+It creates no loopback DRPC transport and spawns no task. The application owns its
+HTTP server, request concurrency and timeouts. A dropped dispatch future cancels
+its context; normal completion and panic unwinding do too. Handler panics propagate
+to the caller so the HTTP server can isolate them.
+
+Registration paths match percent-decoded URL bytes. Methods are unrestricted and
+content types match Go exactly. Malformed metadata is discarded, while metadata
+count/byte limits reject the request. Request read failures use the stable message
+`invalid HTTP request body`; Go's platform-specific I/O error strings are not
+reproduced. Outgoing messages have an explicit cap (also capped at 4 MiB), including
+Twirp responses which Go does not bound. Oversized peer error text is replaced by
+a bounded generic error. Error caps below 256 bytes are invalid configuration.
+
+Binary response bodies keep a five-byte grpc-web header inline and retain the
+original payload `Bytes`. Their `Data` implements `Buf`, including vectored chunks;
+there is no concatenation buffer or allocated frame list. Text responses allocate
+their encoded output. This does not imply allocation-free dispatch: handler future
+erasure, context cancellation, headers and decoded requests have their own costs.
+
+The conformance test integrates this body directly with Hyper and Tokio TCP, sends
+72 requests over one connection, and compares the complete responses with Go. Hyper
+is only a test dependency; applications may use another `http-body` implementation.
+
+The local allocation baseline is six allocations per raw binary unary dispatch,
+measured from a preconstructed request through response construction with empty
+input and static output. It excludes networking and typed message conversion.
+Draining the binary response body allocates nothing. The allocation benchmark
+checks both the six-allocation ceiling and zero-allocation body emission.

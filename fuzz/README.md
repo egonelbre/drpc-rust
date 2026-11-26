@@ -95,3 +95,9 @@ round-trips encoded text frames. Arbitrary Twirp and malformed base64 inputs
 use explicit payload/text bounds. The first local ASan campaign completed
 272,565 inputs in 31 seconds without failure (4 KiB maximum input, 10-second
 per-input timeout, 32 MiB quarantine and 512 MiB process cap).
+
+The request target also drives unary HTTP dispatch with arbitrary bodies and
+valid header values, checks bounded response sizes, drains each response `Buf`,
+and verifies exact body size hints and termination. A local ASan campaign of
+this combined reader/dispatch target completed 123,683 inputs in 31 seconds
+without failure. Go response semantics remain checked by independent fixtures.

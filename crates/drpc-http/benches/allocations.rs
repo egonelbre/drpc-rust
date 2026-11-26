@@ -9,6 +9,7 @@ fn main() {
     framing();
     statuses();
     requests();
+    response_bodies();
     let mut output = Vec::with_capacity(128);
     let region = Region::new(GLOBAL);
     for _ in 0..10_000 {
@@ -104,5 +105,35 @@ fn requests() {
         assert_eq!(stats.allocations, 20_000);
         assert_eq!(stats.reallocations, 0);
         println!("HTTP requests: empty frames allocate nothing; nonempty binary/text frames allocate one payload buffer");
+    });
+}
+
+fn response_bodies() {
+    use bytes::{Buf, Bytes};
+    use drpc_http::service::Mux;
+    use http_body::Body as _;
+    use std::pin::Pin;
+    tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+        let mut mux = Mux::new();
+        mux.register("/echo", |_, _, _| async { Ok(Bytes::from_static(b"payload")) }).unwrap();
+        let mut dispatch_allocations = 0;
+        for _ in 0..10_000 {
+            let request = http::Request::builder().uri("/echo")
+                .header("content-type", "application/grpc-web+proto")
+                .body("\0\0\0\0\0".to_owned()).unwrap();
+            let dispatch = Region::new(GLOBAL);
+            let response = mux.handle(request).await.unwrap();
+            dispatch_allocations += dispatch.change().allocations;
+            let mut body = response.into_body();
+            let region = Region::new(GLOBAL);
+            while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+                let mut data = frame.unwrap().into_data().unwrap();
+                while data.has_remaining() { black_box(data.chunk()); let n = data.chunk().len(); data.advance(n); }
+            }
+            assert_eq!(region.change().allocations, 0);
+            assert_eq!(region.change().reallocations, 0);
+        }
+        assert!(dispatch_allocations <= 60_000);
+        println!("HTTP dispatch: {dispatch_allocations} allocations for 10,000 raw unary calls; binary body emission allocates nothing");
     });
 }

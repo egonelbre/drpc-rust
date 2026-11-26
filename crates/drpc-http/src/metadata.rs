@@ -155,3 +155,13 @@ pub fn encode_entry(key: &[u8], value: &[u8], output: &mut Vec<u8>) {
     output.push(b'=');
     append(value, output);
 }
+
+pub(crate) fn decode_component(input: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
+    unescape(input, decoded_len(input)?)
+}
+pub(crate) fn validate_entry(input: &[u8]) -> Result<(), Error> {
+    let (key, value) = split(input);
+    decoded_len(key)?;
+    decoded_len(value)?;
+    Ok(())
+}

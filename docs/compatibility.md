@@ -75,3 +75,9 @@ HTTP request readers reject oversized Twirp bodies rather than reproduce Go's
 ignored request flags. Text requests additionally bound encoded input bytes,
 including CR/LF, to prevent unlimited whitespace processing. The API reads one
 unary/server-stream request; it does not promise grpc-web client streaming.
+
+Unary HTTP dispatch follows Go's exact protocol selection, decoded URL paths,
+unrestricted methods and malformed-metadata discard. Rust additionally caps
+metadata, outgoing Twirp messages and error text. Oversized error text becomes a
+bounded generic failure; malformed body I/O uses `invalid HTTP request body`
+instead of reproducing platform-specific Go error strings.
