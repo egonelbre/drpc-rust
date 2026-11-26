@@ -112,8 +112,15 @@ remain fatal even after terminal state, while aborting a terminal handler is
 normal cleanup. A destructor-panic regression checks that distinction through
 connection closure and preservation of the first stream result.
 
-This is not yet an exhaustive lifecycle model. Stream-ID routing, initial
-invocation, cancellation timer expiry and supervisor shutdown remain in
+Stream-ID routing adds 96 combinations of endpoint role, active-call presence,
+older/current/newer IDs and half/terminal states. Stale packets are discarded;
+a newer client-side packet is an error, while a newer server-side packet interrupts
+the old call and waits for its cleanup before acceptance. Metadata alone does not
+advance the last accepted stream ID. Public traces verify stale message/error
+isolation, future-ID rejection, and replacement-handler cleanup ordering.
+
+This is not yet an exhaustive lifecycle model. Initial invocation,
+cancellation timer expiry and supervisor shutdown remain in
 the driver and are covered by scenario and fault-schedule tests. In particular,
 a terminal decision does not imply that a pending flush has finished.
 

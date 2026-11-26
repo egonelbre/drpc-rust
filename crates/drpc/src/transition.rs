@@ -1,10 +1,10 @@
-//! Semantic decisions for an active stream.
+//! Semantic decisions for streams and connection packet routing.
 //!
 //! This function has no I/O or owned payloads. The driver applies its effects
 //! and retains responsibility for I/O, timer registration and completion signals.
 use crate::wire::Kind;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Default)]
 pub(crate) struct State {
     pub send_closed: bool,
     pub receive_closed: bool,
@@ -23,6 +23,11 @@ pub(crate) enum HandlerResult {
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
+    Route {
+        server: bool,
+        active: bool,
+        order: std::cmp::Ordering,
+    },
     #[cfg(feature = "server")]
     Handler(HandlerResult),
     Flushed(Kind),
@@ -84,6 +89,9 @@ pub(crate) enum Effect {
     SendCancelled,
     SendInterrupted,
     SendFailed,
+    RouteCurrent,
+    RouteAccept,
+    RouteInterrupt,
     #[cfg(feature = "server")]
     Handler {
         send: Option<Kind>,
@@ -94,6 +102,21 @@ pub(crate) enum Effect {
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
     match event {
+        Event::Route {
+            server,
+            active,
+            order,
+        } => {
+            use std::cmp::Ordering::*;
+            match (server, active, order) {
+                (_, _, Less) | (_, false, Equal) => Ignore,
+                (_, true, Equal) => RouteCurrent,
+                (true, false, Greater) => RouteAccept,
+                (true, true, Greater) => RouteInterrupt,
+                (false, false, Greater) => Protocol("packet for unopened stream"),
+                (false, true, Greater) => Protocol("unexpected stream ID"),
+            }
+        }
         #[cfg(feature = "server")]
         Event::Handler(result) => {
             use HandlerResult::*;
@@ -224,6 +247,41 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[test]
+    fn stream_id_routing_in_every_half_state() {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        // Rows: server bit, active-call bit. Columns: older/current/newer ID.
+        let expected = [
+            [Ignore, Ignore, Protocol("packet for unopened stream")],
+            [Ignore, Ignore, RouteAccept],
+            [Ignore, RouteCurrent, Protocol("unexpected stream ID")],
+            [Ignore, RouteCurrent, RouteInterrupt],
+        ];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for (row, expected) in expected.into_iter().enumerate() {
+                for (column, order) in [Less, Equal, Greater].into_iter().enumerate() {
+                    assert_eq!(
+                        transition(
+                            state,
+                            Event::Route {
+                                server: row & 1 != 0,
+                                active: row & 2 != 0,
+                                order,
+                            }
+                        ),
+                        expected[column],
+                        "route state={bits} row={row} column={column}"
+                    );
+                }
+            }
+        }
+    }
 
     #[cfg(feature = "server")]
     #[test]

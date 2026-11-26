@@ -106,8 +106,8 @@ Remaining implementation and audit work:
 
 - Complete the lifecycle model and requirement-by-requirement trace audit.
   Commands, active-stream packets, cancellation policy, safe interruption,
-  completion barriers, write outcomes and handler results now have exhaustive
-  decision tables. Initial admission, stream-ID routing, timer expiry and
+  completion barriers, write outcomes, handler results and stream-ID routing now
+  have exhaustive decision tables. Initial admission, timer expiry and
   supervisor events still need their corresponding coverage audited or added.
   These tables do not replace independent Go traces and public-interface tests.
 - Finish the public-interface and release-documentation audit. Optional dependency
@@ -314,3 +314,15 @@ commands are recorded in docs/performance.md with scheduler, transport and
 per-stream goroutine costs explicit. These are measurements, not release budgets.
 The required-Go workspace suite and Clippy pass; both reviews found no actionable
 issue. No production transport behavior or allocation path changed in this slice.
+
+
+Connection packet routing now uses the central transition function, with 96
+combinations covering endpoint role, active-call presence, stream-ID relation
+and half/terminal states. Runtime traces verify stale Message/Error isolation
+across reuse, rejection of future client-side IDs, and higher server-side Invoke
+waiting for interrupted handler cleanup before replacement. The driver's active
+ID remains equal to its last accepted ID; metadata alone does not advance it.
+The required-Go suite, client-only core tests, Clippy and both reviews pass.
+Both routing regressions passed 25 repeated runs each. A 31-second lifecycle
+fuzz campaign completed 68,758 inputs without a finding. Allocation budgets remain
+unchanged: zero framing allocations and 59 allocations/14,495 bytes per unary.

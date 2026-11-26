@@ -134,6 +134,9 @@ impl Active {
                 self.remote_stop = true;
             }
             Effect::Protocol(message) => return Err(Error::Protocol(message)),
+            Effect::RouteCurrent | Effect::RouteAccept | Effect::RouteInterrupt => {
+                return Err(Error::Protocol("routing effect for active packet"));
+            }
             #[cfg(feature = "server")]
             Effect::Handler { .. } => return Err(Error::Protocol("handler effect for packet")),
             Effect::Ignore
@@ -804,30 +807,42 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
     fn handle(&mut self, packet: Packet) -> Result<(), Error> {
-        #[cfg(feature = "server")]
-        if self.server.is_some() && packet.id.stream > self.last_stream {
-            if let Some(active) = self.active.as_mut() {
+        // Routing is independent of the stream's half/terminal state. When
+        // active, its ID is last_stream; metadata alone does not advance it.
+        let route = transition::transition(
+            transition::State::default(),
+            StreamEvent::Route {
+                #[cfg(feature = "server")]
+                server: self.server.is_some(),
+                #[cfg(not(feature = "server"))]
+                server: false,
+                active: self.active.is_some(),
+                order: packet.id.stream.cmp(&self.last_stream),
+            },
+        );
+        match route {
+            Effect::Ignore => return Ok(()),
+            #[cfg(feature = "server")]
+            Effect::RouteAccept => return self.accept(packet),
+            #[cfg(feature = "server")]
+            Effect::RouteInterrupt => {
+                let active = self
+                    .active
+                    .as_mut()
+                    .ok_or(Error::Protocol("interrupt without active stream"))?;
                 active.terminate(Err(Error::Cancelled));
                 active.remote_stop = true;
                 self.server.as_mut().ok_or(Error::Closed)?.deferred = Some(packet);
                 return Ok(());
             }
-            return self.accept(packet);
+            Effect::RouteCurrent => {}
+            Effect::Protocol(message) => return Err(Error::Protocol(message)),
+            _ => return Err(Error::Protocol("invalid routing decision")),
         }
-
-        let Some(active) = self.active.as_mut() else {
-            return if packet.id.stream <= self.last_stream {
-                Ok(())
-            } else {
-                Err(Error::Protocol("packet for unopened stream"))
-            };
-        };
-        if packet.id.stream < active.id {
-            return Ok(());
-        }
-        if packet.id.stream > active.id {
-            return Err(Error::Protocol("unexpected stream ID"));
-        }
+        let active = self
+            .active
+            .as_mut()
+            .ok_or(Error::Protocol("packet without active stream"))?;
         #[cfg(feature = "stats")]
         if let Some(stats) = self
             .transport

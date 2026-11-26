@@ -2791,3 +2791,111 @@ async fn handler_cleanup_panic_after_terminal_still_closes_connection() {
     .await
     .expect("terminal handler cleanup panic leaked a connection");
 }
+
+#[tokio::test]
+async fn stale_packets_cannot_reach_a_reused_stream_and_future_ids_fail() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+        let mut peer = Peer::new(peer);
+        let mut first = client.open("/first", CallOptions::default()).await.unwrap();
+        peer.recv().await;
+        peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+        assert!(first.recv().await.unwrap().is_none());
+        first.close_send().await.unwrap();
+        first.finish().await.unwrap();
+        peer.recv().await;
+        let mut next = client.open("/next", CallOptions::default()).await.unwrap();
+        assert_eq!(peer.recv().await.id.stream, 2);
+        // These IDs advance on the wire, but stream 1 is stale for the driver.
+        peer.send(1, 2, Kind::Message, Bytes::from_static(b"stale"))
+            .await;
+        peer.send(1, 3, Kind::Error, Status::new(77, "stale error").encode())
+            .await;
+        peer.send(2, 1, Kind::Message, Bytes::from_static(b"current"))
+            .await;
+        assert_eq!(next.recv().await.unwrap().unwrap(), "current");
+        peer.send(3, 1, Kind::Message, Bytes::from_static(b"unopened"))
+            .await;
+        assert!(matches!(
+            next.finish().await,
+            Err(Error::Protocol("unexpected stream ID"))
+        ));
+        assert!(client.is_closed());
+        first.finish().await.unwrap();
+        let _ = client.shutdown().await;
+    })
+    .await
+    .expect("stream-ID routing stalled");
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn newer_invoke_waits_for_interrupted_handler_cleanup() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        struct Guard(Cancellation);
+        impl Drop for Guard {
+            fn drop(&mut self) {
+                self.0.cancel();
+            }
+        }
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let destroyed = Cancellation::new();
+        let mut mux = Mux::new();
+        mux.register("/old", {
+            let entered = entered.clone();
+            let destroyed = destroyed.clone();
+            move |_, _stream| {
+                let entered = entered.clone();
+                let destroyed = destroyed.clone();
+                async move {
+                    let _guard = Guard(destroyed);
+                    entered.notify_one();
+                    std::future::pending::<Result<(), Status>>().await
+                }
+            }
+        })
+        .unwrap();
+        mux.register("/new", {
+            let destroyed = destroyed.clone();
+            move |_, mut stream| {
+                let destroyed = destroyed.clone();
+                async move {
+                    assert!(destroyed.is_cancelled(), "new handler overtook old cleanup");
+                    let request = stream.recv().await.unwrap().unwrap();
+                    assert!(stream.recv().await.unwrap().is_none());
+                    stream.send(request).await.unwrap();
+                    Ok(())
+                }
+            }
+        })
+        .unwrap();
+        let (io, peer) = tokio::io::duplex(128);
+        let server = tokio::spawn(serve_connection(
+            io,
+            Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        let mut peer = Peer::new(peer);
+        peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/old"))
+            .await;
+        entered.notified().await;
+        peer.send(2, 1, Kind::Invoke, Bytes::from_static(b"/new"))
+            .await;
+        peer.send(2, 2, Kind::Message, Bytes::from_static(b"replacement"))
+            .await;
+        peer.send(2, 3, Kind::CloseSend, Bytes::new()).await;
+        let response = peer.recv().await;
+        assert_eq!(response.id.stream, 2);
+        assert_eq!(response.kind, Kind::Message);
+        assert_eq!(response.data, "replacement");
+        let end = peer.recv().await;
+        assert_eq!(end.id.stream, 2);
+        assert_eq!(end.kind, Kind::CloseSend);
+        assert!(destroyed.is_cancelled());
+        drop(peer);
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("replacement Invoke leaked or overtook the old handler");
+}
