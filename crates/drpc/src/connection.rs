@@ -222,6 +222,13 @@ impl CallState {
         }
     }
     pub fn mark_finished(&self) {
+        // Only the owning driver publishes completion. Accounting release is
+        // separately idempotent because CallState::drop can also release it.
+        debug_assert!(
+            self.terminal.get().is_some(),
+            "finish without terminal status"
+        );
+        debug_assert!(!self.finished.is_cancelled(), "call finished twice");
         #[cfg(feature = "pool")]
         self.release();
         self.finished.cancel();

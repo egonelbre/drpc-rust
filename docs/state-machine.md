@@ -159,7 +159,9 @@ higher-ID interruption call `Active::terminate`; hard teardown reaches the same
 setter through `CallState::finish`. Later publication attempts cannot replace
 an earlier value, including success. Ordinary completion separately requires the
 central Finish decision, and hard teardown separately drops transport ownership.
-Thus storing a terminal result never releases a permit by itself. The synchronous
+Thus storing a terminal result never releases a permit by itself. Debug builds
+also assert that terminal status exists before finish publication and that the
+owning driver publishes finish only once. The synchronous
 permit accounting uses its own release-once guard, covered by the Loom tests in
 `accounting.rs`; the async completion ordering is covered by the runtime tests.
 

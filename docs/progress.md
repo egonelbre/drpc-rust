@@ -620,3 +620,11 @@ to EOF-dependent completion fails before client half-close. All 30 repeated
 bidirectional runs, required-Go workspace tests, Clippy and both reviews pass.
 The witness proves response start, not whole-response delivery at that point.
 No production path changed.
+
+
+The plan's explicit finish-publication debug invariant now checks the actual
+CallState completion point: terminal status must already exist, and the owning
+driver must not publish completion twice. Accounting release remains separately
+idempotent because CallState drop also releases rejected or abandoned opens.
+Required-Go workspace tests, client-only tests, Clippy and both reviews pass.
+The assertions compile out in release builds and add no allocations.
