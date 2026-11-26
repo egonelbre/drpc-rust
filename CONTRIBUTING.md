@@ -30,3 +30,10 @@ It uses the workspace lockfile and local Cargo cache, without network access.
 The cases cover core default/minimal/stats/tracing, pool, migration, HTTP with
 and without JSON, and combined adapters. They check exact core features and keep
 known optional ecosystem, codegen and test dependencies out of minimal consumers.
+
+Run `python3 scripts/check-packages.py` to package all five publishable crates,
+check the included README and license files, and build an isolated consumer of
+the unpacked archives with every crate feature. It uses local registry patches
+for unpublished sibling crates and the workspace lockfile/cache. Pass
+`--allow-dirty` only when intentionally verifying uncommitted changes. This check
+does not publish packages and does not certify a release.

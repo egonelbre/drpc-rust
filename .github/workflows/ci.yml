@@ -30,6 +30,7 @@ jobs:
         env:
           DRPC_INTEROP: required
       - run: python3 scripts/check-features.py
+      - run: python3 scripts/check-packages.py
       - run: cargo bench -p drpc-conformance --bench allocations
       - run: cargo bench -p drpc-pool --bench allocations
       - run: cargo bench -p drpc-migrate --bench allocations

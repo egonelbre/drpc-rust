@@ -293,3 +293,14 @@ remote executions remain unverified.
 The required-Go workspace suite and Clippy pass after adding the check. Both
 reviews found no actionable issue; the explicit dependency list must be extended
 when new optional packages are introduced.
+
+The package audit found all five publishable archives missing the MIT license
+text, and core/generator archives missing README files. Each crate now includes
+the repository license verbatim; core and generator gained package READMEs.
+A CI check assembles the archives, checks those files, and builds a fresh consumer
+of extracted sources with every declared feature. Sibling dependencies are
+patched only to extracted archives, never to workspace sources. This works around
+Cargo 1.100's native multi-package verification error (`no hash listed` for the
+unpublished drpc sibling) without publishing or skipping the archive build.
+The local archive check, full required-Go suite, Clippy and both reviews pass.
+Remote platform package checks remain unverified; this is not release certification.
