@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -75,13 +76,13 @@ func clientRPC(address string) {
 	defer conn.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	for i := 0; i < 3; i++ {
-		in := []byte("hello from Go")
+	for _, size := range []int{0, 5, 128 * 1024, 4 * 1024 * 1024} {
+		in := bytes.Repeat([]byte{42}, size)
 		var out []byte
 		if err := conn.Invoke(ctx, "/echo", rawEncoding{}, &in, &out); err != nil {
 			panic(err)
 		}
-		if string(out) != string(in) {
+		if !bytes.Equal(out, in) {
 			panic("echo mismatch")
 		}
 	}

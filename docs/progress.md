@@ -566,3 +566,15 @@ code and local failure. The Go oracle checks malformed bodies, zero, 12, an
 arbitrary code and u64::MAX. Required-Go workspace tests, client-only tests,
 Clippy, strict public rustdoc and both reviews pass. The change is additive and
 does not alter encoding, cancellation or transport behavior.
+
+
+Live generated Go/Rust streaming now covers 0, 1 and 17 messages in both
+interoperability directions for server streaming, client streaming and bidi.
+Bidi retains alternating sends/receives and adds burst sends followed by
+half-close before receiving. Exact response contents, counts and EOF are checked
+across reused connections. Test-only response-count metadata selects the bounded
+server response count while preserving the default three replies. Go-to-Rust raw
+unary now checks 0, 5, 128 KiB and 4 MiB, matching the reverse direction's sizes.
+All 20 repeated bidirectional runs, required-Go workspace tests, Clippy and both
+reviews pass. Burst messages are small; this is not a substitute for bounded
+slow-consumer/full-duplex tests.

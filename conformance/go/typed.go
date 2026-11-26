@@ -6,7 +6,9 @@ import (
 	"drpc-rust-conformance/generated"
 	"io"
 	"storj.io/drpc"
+	"storj.io/drpc/drpcmetadata"
 	"storj.io/drpc/drpcmux"
+	"strconv"
 )
 
 type typedEcho struct {
@@ -17,7 +19,17 @@ func (typedEcho) Unary(_ context.Context, in *generated.Payload) (*generated.Pay
 	return in, nil
 }
 func (typedEcho) ServerStream(in *generated.Payload, stream generated.DRPCEcho_ServerStreamStream) error {
-	for i := 0; i < 3; i++ {
+	metadata, _ := drpcmetadata.Get(stream.Context())
+	count := 3
+	switch metadata["response-count"] {
+	case "0":
+		count = 0
+	case "1":
+		count = 1
+	case "17":
+		count = 17
+	}
+	for i := 0; i < count; i++ {
 		if err := stream.Send(in); err != nil {
 			return err
 		}
@@ -99,44 +111,79 @@ func typedClient(ctx context.Context, conn drpc.Conn) {
 		panic("server stream count")
 	}
 	_ = server.Close()
-	upload, err := client.ClientStream(ctx)
-	if err != nil {
-		panic(err)
-	}
-	for i := 0; i < 2; i++ {
-		if err = upload.Send(input); err != nil {
-			panic(err)
-		}
-	}
-	out, err = upload.CloseAndRecv()
-	if err != nil {
-		panic(err)
-	}
-	if string(out.Body) != "typedtyped" {
-		panic("client stream mismatch")
-	}
-	_ = upload.Close()
-	bidi, err := client.Bidi(ctx)
-	if err != nil {
-		panic(err)
-	}
-	for i := 0; i < 3; i++ {
-		if err = bidi.Send(input); err != nil {
-			panic(err)
-		}
-		out, err = bidi.Recv()
+	for _, messages := range []int{0, 1, 17} {
+		server, err := client.ServerStream(drpcmetadata.Add(ctx, "response-count", strconv.Itoa(messages)), input)
 		if err != nil {
 			panic(err)
 		}
-		if !bytes.Equal(out.Body, input.Body) {
-			panic("bidi mismatch")
+		for i := 0; i < messages; i++ {
+			out, err := server.Recv()
+			if err != nil {
+				panic(err)
+			}
+			if !bytes.Equal(out.Body, input.Body) {
+				panic("server stream mismatch")
+			}
+		}
+		if _, err = server.Recv(); err != io.EOF {
+			panic("server stream EOF")
+		}
+		_ = server.Close()
+		upload, err := client.ClientStream(ctx)
+		if err != nil {
+			panic(err)
+		}
+		for i := 0; i < messages; i++ {
+			if err = upload.Send(input); err != nil {
+				panic(err)
+			}
+		}
+		out, err = upload.CloseAndRecv()
+		if err != nil {
+			panic(err)
+		}
+		if !bytes.Equal(out.Body, bytes.Repeat(input.Body, messages)) {
+			panic("client stream count or content mismatch")
+		}
+		_ = upload.Close()
+		for _, burst := range []bool{false, true} {
+			bidi, err := client.Bidi(ctx)
+			if err != nil {
+				panic(err)
+			}
+			if burst {
+				for i := 0; i < messages; i++ {
+					if err = bidi.Send(input); err != nil {
+						panic(err)
+					}
+				}
+				if err = bidi.CloseSend(); err != nil {
+					panic(err)
+				}
+			}
+			for i := 0; i < messages; i++ {
+				if !burst {
+					if err = bidi.Send(input); err != nil {
+						panic(err)
+					}
+				}
+				out, err = bidi.Recv()
+				if err != nil {
+					panic(err)
+				}
+				if !bytes.Equal(out.Body, input.Body) {
+					panic("bidi mismatch")
+				}
+			}
+			if !burst {
+				if err = bidi.CloseSend(); err != nil {
+					panic(err)
+				}
+			}
+			if _, err = bidi.Recv(); err != io.EOF {
+				panic("bidi EOF")
+			}
+			_ = bidi.Close()
 		}
 	}
-	if err = bidi.CloseSend(); err != nil {
-		panic(err)
-	}
-	if _, err = bidi.Recv(); err != io.EOF {
-		panic("bidi EOF")
-	}
-	_ = bidi.Close()
 }

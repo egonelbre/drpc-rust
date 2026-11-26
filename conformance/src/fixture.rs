@@ -1,6 +1,8 @@
 use crate::generated::matrix::{Payload, echo_drpc::*};
 use drpc::{Ctx, Status};
 /// Echo fixture covering all four generated RPC shapes.
+/// Server streaming defaults to three replies; test metadata `response-count`
+/// can select zero, one or seventeen replies without changing the proto schema.
 pub struct EchoService;
 impl Echo for EchoService {
     async fn unary(&self, _ctx: Ctx, input: Payload) -> Result<Payload, Status> {
@@ -8,11 +10,21 @@ impl Echo for EchoService {
     }
     async fn server_stream(
         &self,
-        _ctx: Ctx,
+        ctx: Ctx,
         input: Payload,
         mut output: ServerStreamServerSend,
     ) -> Result<(), Status> {
-        for _ in 0..3 {
+        let count = match ctx
+            .metadata
+            .get(b"response-count".as_slice())
+            .map(|value| value.as_ref())
+        {
+            Some(b"0") => 0,
+            Some(b"1") => 1,
+            Some(b"17") => 17,
+            _ => 3,
+        };
+        for _ in 0..count {
             output.send(&input).await?;
         }
         Ok(())

@@ -21,7 +21,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M0/M2: resumable I/O, never-waking writes, out-of-band abort | `transport.rs`, driver poll budget; wedged Invoke, queue saturation and abort-ordering runtime tests | Covered locally |
 | M0/M3: owned send/receive halves in separate tasks | Runtime split-half tests and generated/pooled split tests | Covered locally |
 | M1: varints, frame kinds, IDs, splitting and bounded assembly | `wire.rs`; 512 Go vectors, overflow/ID/partial-packet regressions; frame/packet fuzz targets | Covered locally |
-| M1: metadata and status byte fidelity | Core codecs; Go wire vectors; arbitrary byte messages, malformed payloads and limits | Covered locally |
+| M1: metadata and status byte fidelity | Core codecs and Error::code; Go wire vectors; arbitrary byte messages, malformed payloads and limits | Covered locally |
 | M2/M3: first terminal result and separate finish barrier | Transition tables, Go state/terminal/flush traces; pending-flush and 28-case teardown matrix | Covered locally |
 | M2/M3: independent semantic oracle | Bidirectional live Go RPC tests, generated four-shape tests and checked-in state fixtures | Covered locally; no maintainer sign-off recorded |
 | M2/M3: slow-consumer backpressure | Read-byte counter stays fixed while outbound send completes; Close/Cancel/Error wait until both messages drain; connection reuse | Covered locally |
@@ -34,7 +34,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M3: deadlines in queue, during send/receive and across reuse | Paused-time runtime tests and public admission assertions | Covered locally |
 | M3: graceful drain, repeated shutdown, owner drop and server abort | Runtime shutdown matrix, original-grace regression, handler/drop/transport notification tests | Covered locally |
 | M4: descriptor-only generation and standard Prost configuration | `drpc-build`, build-script configuration, extern-path and package fixtures | Covered locally |
-| M4: four typed RPC shapes, defaults and canonical paths | Generated DRPC/HTTP compile cases and live interoperability; named `UNIMPLEMENTED` constant | Covered locally |
+| M4: four typed RPC shapes, defaults and canonical paths | Generated DRPC/HTTP compile cases; live 0/1/17-message streaming in both directions, alternating/burst bidi; named `UNIMPLEMENTED` constant | Covered locally |
 | M4: deterministic output, rustfmt snapshots, collisions and deny-warnings | Generator determinism test, four snapshots, collision proto and conformance modules | Covered locally |
 | M5: docs, tutorial, TLS, semver and migration notes | Strict rustdoc gate, runnable hello/TLS examples, `CHANGELOG.md`; independent consumer and package checks | Covered locally; release decisions below remain |
 | M5: no unsafe implementation and dependency review | Workspace forbid lint; source scan; refreshed cargo-deny and cargo-machete on 2026-11-27 | Covered locally at this baseline |
@@ -52,7 +52,13 @@ every interleaving is proven or every supported-platform gate has run.
 
 1. Finish the requirement-by-requirement review of the remaining plan details.
    This table is an index to inspected evidence, not a substitute for checking
-   individual event classes, public async methods and fixture scope.
+   individual event classes, public async methods and fixture scope. Concrete
+   remaining cross-language traces include Go-client soft cancellation followed
+   by reuse and generated early server results / early client stop. Existing raw
+   state fixtures and Rust-only lifecycle tests do not prove those exact traces.
+   The architecture's transport-inspection method conflicts with its deferred
+   context-helper scope and sole I/O owner rule; clarification is pending about
+   whether inspection is deferred or exposes address/identity/application data.
 2. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Local Linux arm64 results are recorded at source revision `5477746`; subsequent
    changes are not automatically covered by that run. Linux x86-64 remains

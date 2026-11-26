@@ -60,11 +60,32 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         let mut download=typed.server_stream(&input).await.unwrap();let mut count=0;
         while let Some(message)=download.recv().await.unwrap(){assert_eq!(message,input);count+=1;}
         assert_eq!(count,3);download.finish().await.unwrap();
-        let mut upload=typed.client_stream().await.unwrap();upload.send(&input).await.unwrap();upload.send(&input).await.unwrap();
-        assert_eq!(upload.finish().await.unwrap().body,b"generatedgenerated");
-        let mut bidi=typed.bidi().await.unwrap();
-        for _ in 0..3 {bidi.send(&input).await.unwrap();assert_eq!(bidi.recv().await.unwrap().unwrap(),input);}
-        bidi.close_send().await.unwrap();assert!(bidi.recv().await.unwrap().is_none());bidi.finish().await.unwrap();
+        for messages in [0, 1, 17] {
+            let mut options = CallOptions::default();
+            options.metadata.insert(Bytes::from_static(b"response-count"), Bytes::from(messages.to_string()));
+            let counted = typed.clone().with_options(options);
+            let mut download = counted.server_stream(&input).await.unwrap();
+            for _ in 0..messages { assert_eq!(download.recv().await.unwrap().unwrap(), input); }
+            assert!(download.recv().await.unwrap().is_none());
+            download.finish().await.unwrap();
+            let mut upload = typed.client_stream().await.unwrap();
+            for _ in 0..messages { upload.send(&input).await.unwrap(); }
+            assert_eq!(upload.finish().await.unwrap().body, input.body.repeat(messages));
+            for burst in [false, true] {
+                let mut bidi = typed.bidi().await.unwrap();
+                if burst {
+                    for _ in 0..messages { bidi.send(&input).await.unwrap(); }
+                    bidi.close_send().await.unwrap();
+                }
+                for _ in 0..messages {
+                    if !burst { bidi.send(&input).await.unwrap(); }
+                    assert_eq!(bidi.recv().await.unwrap().unwrap(), input);
+                }
+                if !burst { bidi.close_send().await.unwrap(); }
+                assert!(bidi.recv().await.unwrap().is_none());
+                bidi.finish().await.unwrap();
+            }
+        }
         client.shutdown().await.unwrap();
     }).await.expect("Go/Rust RPC conformance timed out");
     child.kill().await.unwrap();
