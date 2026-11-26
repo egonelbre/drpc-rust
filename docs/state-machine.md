@@ -114,3 +114,11 @@ On hard teardown, transport ownership ends before call-finished notifications,
 pool permit release and command replies. This also holds when supervisor abort
 skips the driver's asynchronous cleanup. A synchronous test waker checks the
 actual completion notification edge rather than relying on thread scheduling.
+
+The shutdown regression matrix includes successful drainage as well as forced
+expiry. `shutdown_drains_active_calls_before_grace` holds a unary handler at an
+explicit gate, starts client or server shutdown, and releases it within grace.
+The client case checks queued/new open rejection, continued active I/O, dropping
+the shutdown wait, and concurrent repeated shutdown. The server case checks the
+handler's cancellation signal before responding. Both join the server and verify
+transport drop. Separate wedged-handler/write tests cover expiry and abort.

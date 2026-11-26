@@ -2415,3 +2415,135 @@ async fn open_waits_for_invoke_flush_after_metadata() {
         .expect("Invoke flush acknowledgement stalled");
     }
 }
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn shutdown_drains_active_calls_before_grace() {
+    use std::future::Future;
+
+    for server_drains in [false, true] {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let mut mux = Mux::new();
+            mux.register("/drain", {
+                let entered = entered.clone();
+                let release = release.clone();
+                move |ctx, mut stream| {
+                    let entered = entered.clone();
+                    let release = release.clone();
+                    async move {
+                        let request = stream.recv().await.unwrap().unwrap();
+                        assert!(stream.recv().await.unwrap().is_none());
+                        entered.notify_one();
+                        release.notified().await;
+                        assert!(
+                            !ctx.cancellation.is_cancelled(),
+                            "drain cancelled handler before grace"
+                        );
+                        stream.send(request).await.unwrap();
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+            let options = ConnectionOptions {
+                shutdown_grace: Duration::from_millis(500),
+                ..Default::default()
+            };
+            let shutdown = Cancellation::new();
+            let (io, peer) = tokio::io::duplex(128);
+            let server = tokio::spawn(serve_connection(
+                peer,
+                Arc::new(mux),
+                ServerOptions {
+                    connection: options.clone(),
+                    shutdown: shutdown.clone(),
+                },
+            ));
+            let gate = Gate::new();
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                options,
+            )
+            .unwrap();
+            let calling_client = client.clone();
+            let call = tokio::spawn(async move {
+                calling_client
+                    .unary(
+                        "/drain",
+                        CallOptions::default(),
+                        Bytes::from_static(b"accepted"),
+                    )
+                    .await
+            });
+            entered.notified().await;
+
+            if server_drains {
+                shutdown.cancel();
+                tokio::time::advance(Duration::from_millis(1)).await;
+                assert!(!server.is_finished());
+                assert!(!call.is_finished());
+                release.notify_one();
+                assert_eq!(call.await.unwrap().unwrap(), "accepted");
+                server.await.unwrap().unwrap();
+                let _ = client.shutdown().await;
+            } else {
+                // Poll once so the queued open has actually entered the public
+                // operation before shutdown begins, without inspecting channels.
+                let mut queued = Box::pin(client.open("/queued", CallOptions::default()));
+                std::future::poll_fn(|cx| {
+                    assert!(queued.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                let mut draining = Box::pin(client.shutdown());
+                std::future::poll_fn(|cx| {
+                    assert!(draining.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                assert!(matches!(queued.await, Err(Error::Shutdown)));
+                assert!(matches!(
+                    client.open("/new", CallOptions::default()).await,
+                    Err(Error::Shutdown)
+                ));
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(1), draining.as_mut())
+                        .await
+                        .is_err()
+                );
+                assert!(!call.is_finished());
+                assert!(!gate.dropped.load(Ordering::SeqCst));
+                // Dropping the shutdown wait must not undo draining.
+                drop(draining);
+                assert!(matches!(
+                    client.open("/still-draining", CallOptions::default()).await,
+                    Err(Error::Shutdown)
+                ));
+                let mut first = Box::pin(client.shutdown());
+                let mut second = Box::pin(client.shutdown());
+                std::future::poll_fn(|cx| {
+                    assert!(first.as_mut().poll(cx).is_pending());
+                    assert!(second.as_mut().poll(cx).is_pending());
+                    Poll::Ready(())
+                })
+                .await;
+                release.notify_one();
+                assert_eq!(call.await.unwrap().unwrap(), "accepted");
+                let (first, second) = tokio::join!(first, second);
+                first.unwrap();
+                second.unwrap();
+                client.shutdown().await.unwrap();
+                server.await.unwrap().unwrap();
+            }
+            assert!(gate.dropped.load(Ordering::SeqCst));
+            assert!(client.is_closed());
+        })
+        .await
+        .expect("graceful shutdown stalled");
+    }
+}

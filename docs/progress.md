@@ -237,3 +237,14 @@ modeled.
 The full required-Go suite, Clippy and both reviews pass. A 31-second flush-fault
 fuzz campaign completed 219,967 inputs without a finding. Allocation checks remain
 at zero for framing and 59 allocations/14,495 bytes per unary call.
+
+The shutdown audit added a focused before-grace matrix, complementing existing
+expiry and abort tests. Public client/server scenarios gate an active unary
+handler, verify successful response during drainage, reject queued/new client
+opens, preserve drainage after dropping a shutdown wait, and complete concurrent
+repeated shutdown. Both scenarios join the server and verify transport drop;
+the server handler verifies it was not cancelled prematurely.
+Review strengthened the dropped-wait check to reject a new open before any new
+shutdown call, and explicitly established two pending shutdown waiters before
+releasing the handler. The final test passed 100 repetitions (200 scenarios),
+the full required-Go suite and Clippy. Both reviews are resolved.
