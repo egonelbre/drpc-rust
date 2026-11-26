@@ -1205,6 +1205,7 @@ fn invalid_runtime_configuration_returns_errors_instead_of_panicking() {
 struct AlwaysReady {
     invoked: bool,
     message: u64,
+    reads: Arc<AtomicUsize>,
     dropped: Arc<AtomicBool>,
 }
 impl Drop for AlwaysReady {
@@ -1222,6 +1223,7 @@ impl AsyncRead for AlwaysReady {
             return Poll::Pending;
         }
         self.message += 1;
+        self.reads.fetch_add(1, Ordering::SeqCst);
         let mut frame = vec![255, 1];
         crate::wire::append_varint(&mut frame, self.message);
         frame.push(0);
@@ -1246,34 +1248,75 @@ impl AsyncWrite for AlwaysReady {
     }
 }
 #[tokio::test(start_paused = true)]
-async fn always_ready_peer_and_sender_cannot_starve_deadlines() {
-    let dropped = Arc::new(AtomicBool::new(false));
-    let client = Client::attach(
-        AlwaysReady {
-            invoked: false,
-            message: 0,
-            dropped: dropped.clone(),
-        },
-        ConnectionOptions::default(),
-    )
-    .unwrap();
-    let stream = client
-        .open(
-            "/busy",
-            CallOptions {
-                deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+async fn always_ready_io_cannot_starve_reads_or_termination() {
+    for cause in ["deadline", "cancel", "shutdown"] {
+        let dropped = Arc::new(AtomicBool::new(false));
+        let reads = Arc::new(AtomicUsize::new(0));
+        let client = Client::attach(
+            AlwaysReady {
+                invoked: false,
+                message: 0,
+                reads: reads.clone(),
+                dropped: dropped.clone(),
+            },
+            ConnectionOptions {
+                shutdown_grace: Duration::ZERO,
                 ..Default::default()
             },
         )
-        .await
         .unwrap();
-    let (mut send, recv) = stream.split();
-    let sender =
-        tokio::spawn(async move { while send.send(Bytes::from_static(b"busy")).await.is_ok() {} });
-    tokio::time::advance(Duration::from_millis(10)).await;
-    assert!(matches!(recv.finish().await, Err(Error::Deadline)));
-    sender.await.unwrap();
-    assert!(dropped.load(Ordering::SeqCst));
+        let cancellation = Cancellation::new();
+        let stream = client
+            .open(
+                "/busy",
+                CallOptions {
+                    deadline: (cause == "deadline")
+                        .then(|| tokio::time::Instant::now() + Duration::from_millis(10)),
+                    cancellation: cancellation.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let reads_before_sending = reads.load(Ordering::SeqCst);
+        let (mut send, recv) = stream.split();
+        let sending = Arc::new(tokio::sync::Notify::new());
+        let ready = sending.clone();
+        let sender = tokio::spawn(async move {
+            let mut sent = 0;
+            while send.send(Bytes::from_static(b"busy")).await.is_ok() {
+                sent += 1;
+                if sent == 32 {
+                    ready.notify_one();
+                }
+            }
+            sent
+        });
+        // Prove that commands and writes are progressing under continuous ready
+        // reads before asking the driver to terminate. No sleep infers readiness.
+        sending.notified().await;
+        assert!(
+            reads.load(Ordering::SeqCst) > reads_before_sending,
+            "reads starved: {cause}"
+        );
+        match cause {
+            "deadline" => tokio::time::advance(Duration::from_millis(10)).await,
+            "cancel" => cancellation.cancel(),
+            _ => client.shutdown().await.unwrap(),
+        }
+        let result = recv.finish().await;
+        assert!(
+            matches!(
+                (cause, &result),
+                ("deadline", Err(Error::Deadline))
+                    | ("cancel", Err(Error::Cancelled))
+                    | ("shutdown", Err(Error::Shutdown))
+            ),
+            "{cause}: {result:?}"
+        );
+        assert!(sender.await.unwrap() >= 32);
+        assert!(dropped.load(Ordering::SeqCst));
+    }
 }
 
 #[tokio::test]

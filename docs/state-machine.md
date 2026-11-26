@@ -178,3 +178,11 @@ policy: hard cancellation drops the transport, while a flushed soft Cancel
 permits reuse. Later cancellation cannot replace that terminal reason. A separate
 trace completes a request/response one millisecond before its deadline, starts
 the next call, and passes the old deadline while verifying continued I/O.
+
+
+The always-ready I/O regression waits for 32 acknowledged sends before injecting
+a deadline, explicit cancellation or zero-grace shutdown. It snapshots read
+progress after Invoke completes and requires additional reads during sending,
+so opening traffic cannot satisfy the fairness assertion. Each case checks its
+exact finish reason, joins the sender and verifies transport destruction. This
+checks progress under contention, not a quantitative fairness or latency bound.

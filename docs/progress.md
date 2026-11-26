@@ -377,3 +377,13 @@ provides the publication barrier while a pending flush holds completion.
 All 100 repeated runs passed (2,800 schedules), as did the required-Go workspace
 suite and Clippy. Both reviews passed after correcting the new live-abort test
 expectation to Shutdown. Production code and allocation paths are unchanged.
+
+
+Always-ready I/O coverage now includes deadline, explicit cancellation and
+zero-grace shutdown. Each scenario synchronizes 32 completed sends and verifies
+read progress after opening, then checks its exact terminal reason and transport
+cleanup. The three cases passed 100 repetitions, the required-Go workspace suite
+and Clippy; both reviews passed after excluding setup reads from the assertion.
+The fault-adapter audit found remaining deterministic coverage to add: selected
+byte-offset read/write failures, including reset after a partial transfer.
+Go main was rechecked on 2026-11-27 and still matches the pinned 8bb7424 revision.
