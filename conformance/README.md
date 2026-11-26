@@ -16,6 +16,7 @@ Regenerate and verify the vectors:
 ```
 ./target/conformance/go-oracle vectors > conformance/vectors/wire.jsonl
 ./target/conformance/go-oracle states > conformance/vectors/states.jsonl
+./target/conformance/go-oracle pool > conformance/vectors/pool.jsonl
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
@@ -38,3 +39,14 @@ shutdown races retain separate runtime and live interoperability tests.
 Go has no public terminal-reason accessor. After receive EOF, send/receive
 outcomes can mask the exact terminal status, so Rust's separate first-terminal
 `finish()` assertions remain required; this oracle does not replace them.
+
+The pool oracle runs 100 operations for each of 16 global/per-key limit
+combinations, including disabled and unlimited caching. The pinned Go cache
+chooses connections and evicts them; test connections supply only readiness and
+close signals. Rust replays each trace with real clients and servers, asking
+selected transports for their identity through an RPC. Every step compares the
+selected ID and all closed connections. Traces cover busy-entry skipping,
+release, FIFO eviction, closed entries and clearing followed by reuse. Expiration
+uses separate paused-runtime tests; these traces do not model time or concurrent
+pool operations. Lazy dialing and automatic stream-return behavior remain to be
+covered with the higher-level pooled client.

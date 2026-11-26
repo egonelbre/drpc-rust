@@ -139,9 +139,11 @@ impl<K: Eq + Send + 'static> Pool<K> {
         let mut index = 0;
         while index < entries.len() {
             let entry = &entries[index];
-            if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
+            if &entry.key != key {
+                index += 1;
+            } else if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
                 entries.remove(index).unwrap().client.abort();
-            } else if &entry.key == key && entry.client.is_idle() {
+            } else if entry.client.is_idle() {
                 let client = entries.remove(index).unwrap().client;
                 self.inner.changed.notify_one();
                 return Some(client);

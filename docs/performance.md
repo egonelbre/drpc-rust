@@ -28,6 +28,13 @@ TCP_NODELAY. Rust's recorded run used 20 samples, 200 ms warmup and 1 second
 measurement; use the default longer run before judging a timing regression.
 The Go revision is recorded in `conformance/go-pin`.
 
+After adding pool conformance tests, Cargo feature unification enables the
+optional readiness accounting for this benchmark's runtime dependency. The
+allocation rerun measured 59 allocations and 14,495 bytes per unary, with the
+same 2,122-byte retained total. The earlier table predates that feature. Default
+core builds still omit readiness accounting; framing and metadata allocation
+assertions continue to pass.
+
 The allocation audit warms up 100 calls, then measures 1,000. Net retained
 allocation was 2,122 bytes; the executable enforces a 64 KiB retained-memory
 ceiling. This measures allocator accounting, not RSS or all runtime task leaks.

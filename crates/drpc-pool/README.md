@@ -25,6 +25,9 @@ nonallocating keys: `cargo bench -p drpc-pool --bench allocations` checks 10,000
 cycles both with and without expiration. This excludes startup, dialing, RPC
 work and caller-owned key construction.
 
+The conformance crate replays 1,600 cache operations from the pinned Go pool,
+checking selected connection IDs and closure after each operation. Expiration
+and final-owner cleanup have separate paused-runtime tests.
+
 This first slice exposes explicit take/put. Lazy dialing handles, automatic
-stream return, generated-client integration and Go differential cache fixtures
-are still in progress.
+stream return and generated-client integration are still in progress.

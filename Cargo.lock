@@ -361,6 +361,7 @@ dependencies = [
  "criterion",
  "drpc",
  "drpc-build",
+ "drpc-pool",
  "prost",
  "prost-types",
  "protoc-bin-vendored",
