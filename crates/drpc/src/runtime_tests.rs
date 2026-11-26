@@ -701,3 +701,291 @@ async fn cancellation_still_tears_down_a_terminal_write_before_finished() {
         }
     }
 }
+
+#[tokio::test]
+async fn dropping_receive_half_keeps_send_half_usable() {
+    let (io, peer) = tokio::io::duplex(64);
+    let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let (sent, wait) = tokio::sync::oneshot::channel();
+    let server = tokio::spawn(async move {
+        let mut peer = Peer::new(peer);
+        peer.recv().await;
+        peer.send(1, 1, Kind::Message, "discarded").await;
+        sent.send(()).unwrap();
+        assert_eq!(peer.recv().await.data, "still sending");
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        peer.send(1, 2, Kind::CloseSend, Bytes::new()).await;
+        peer
+    });
+    let stream = client
+        .open("/stream", CallOptions::default())
+        .await
+        .unwrap();
+    let (mut tx, rx) = stream.split();
+    drop(rx);
+    wait.await.unwrap();
+    tokio::task::yield_now().await;
+    tx.send(Bytes::from_static(b"still sending")).await.unwrap();
+    tx.close_send().await.unwrap();
+    let _peer = server.await.unwrap();
+    client.shutdown().await.unwrap();
+}
+
+#[cfg(feature = "server")]
+fn echo_mux() -> Arc<Mux> {
+    let mut mux = Mux::new();
+    mux.register("/echo", |_, mut stream| async move {
+        while let Some(bytes) = stream
+            .recv()
+            .await
+            .map_err(|e| Status::new(0, e.to_string()))?
+        {
+            stream
+                .send(bytes)
+                .await
+                .map_err(|e| Status::new(0, e.to_string()))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    Arc::new(mux)
+}
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn rust_client_and_server_stream_and_reuse() {
+    let (a, b) = tokio::io::duplex(1);
+    let server = tokio::spawn(serve_connection(b, echo_mux(), ServerOptions::default()));
+    let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+    for _ in 0..3 {
+        assert_eq!(
+            client
+                .unary(
+                    "/echo",
+                    CallOptions::default(),
+                    Bytes::from_static(b"hello")
+                )
+                .await
+                .unwrap(),
+            "hello"
+        );
+    }
+    let stream = client.open("/echo", CallOptions::default()).await.unwrap();
+    let (mut send, mut recv) = stream.split();
+    let sender = tokio::spawn(async move {
+        for _ in 0..10 {
+            send.send(Bytes::from_static(b"stream")).await.unwrap();
+        }
+        send.close_send().await.unwrap();
+    });
+    let receiver = tokio::spawn(async move {
+        let mut count = 0;
+        while let Some(message) = recv.recv().await.unwrap() {
+            assert_eq!(message, "stream");
+            count += 1;
+        }
+        recv.finish().await.unwrap();
+        count
+    });
+    sender.await.unwrap();
+    assert_eq!(receiver.await.unwrap(), 10);
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn server_metadata_is_paired_and_handler_errors_allow_reuse() {
+    let mut mux = Mux::new();
+    mux.register("/metadata", |ctx, mut stream| async move {
+        let value = ctx
+            .metadata
+            .get(b"key".as_slice())
+            .cloned()
+            .unwrap_or_default();
+        while stream
+            .recv()
+            .await
+            .map_err(|e| Status::new(0, e.to_string()))?
+            .is_some()
+        {}
+        stream
+            .send(value)
+            .await
+            .map_err(|e| Status::new(0, e.to_string()))?;
+        Ok(())
+    })
+    .unwrap();
+    mux.register("/error", |_, _| async {
+        Err(Status::new(123, "intentional"))
+    })
+    .unwrap();
+    let (a, b) = tokio::io::duplex(128);
+    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+    let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+    let mut options = CallOptions::default();
+    options
+        .metadata
+        .insert(Bytes::from_static(b"key"), Bytes::from_static(b"value"));
+    assert_eq!(
+        client
+            .unary("/metadata", options, Bytes::new())
+            .await
+            .unwrap(),
+        "value"
+    );
+    let mut stream = client.open("/error", CallOptions::default()).await.unwrap();
+    assert!(matches!(stream.recv().await,Err(Error::Remote(s)) if s.code==123));
+    let _ = stream.finish().await;
+    assert!(
+        client
+            .unary("/metadata", CallOptions::default(), Bytes::new())
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn server_shutdown_aborts_a_wedged_handler() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(tokio::sync::Notify::new());
+    let mut mux = Mux::new();
+    let d = dropped.clone();
+    let s = started.clone();
+    mux.register("/wait", move |_, _| {
+        let d = d.clone();
+        let s = s.clone();
+        async move {
+            struct Guard(Arc<AtomicBool>);
+            impl Drop for Guard {
+                fn drop(&mut self) {
+                    self.0.store(true, Ordering::SeqCst);
+                }
+            }
+            let _guard = Guard(d);
+            s.notify_one();
+            std::future::pending::<()>().await;
+            Ok(())
+        }
+    })
+    .unwrap();
+    let shutdown = Cancellation::new();
+    let (a, b) = tokio::io::duplex(64);
+    let server = tokio::spawn(serve_connection(
+        b,
+        Arc::new(mux),
+        ServerOptions {
+            connection: ConnectionOptions {
+                shutdown_grace: Duration::from_millis(1),
+                ..Default::default()
+            },
+            shutdown: shutdown.clone(),
+        },
+    ));
+    let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+    let stream = client.open("/wait", CallOptions::default()).await.unwrap();
+    started.notified().await;
+    shutdown.cancel();
+    server.await.unwrap().unwrap();
+    assert!(dropped.load(Ordering::SeqCst));
+    assert!(stream.finish().await.is_err());
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn handler_completion_does_not_overtake_an_enqueued_send() {
+    use std::future::{Future, poll_fn};
+    let mut mux = Mux::new();
+    mux.register("/accepted", |_, mut stream| async move {
+        {
+            let mut sending = std::pin::pin!(stream.send(Bytes::from_static(b"accepted")));
+            poll_fn(|cx| {
+                assert!(sending.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+        } // Accepted by the channel, but no acknowledgment was awaited.
+        Ok(())
+    })
+    .unwrap();
+    let (a, b) = tokio::io::duplex(64);
+    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+    let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+    let mut stream = client
+        .open("/accepted", CallOptions::default())
+        .await
+        .unwrap();
+    stream.close_send().await.unwrap();
+    assert_eq!(stream.recv().await.unwrap().unwrap(), "accepted");
+    assert!(stream.recv().await.unwrap().is_none());
+    stream.finish().await.unwrap();
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn draining_server_rejects_new_invoke_without_running_handler() {
+    let started = Arc::new(tokio::sync::Notify::new());
+    let called = Arc::new(AtomicBool::new(false));
+    let mut mux = Mux::new();
+    let s = started.clone();
+    mux.register("/wait", move |_, _| {
+        let s = s.clone();
+        async move {
+            s.notify_one();
+            std::future::pending().await
+        }
+    })
+    .unwrap();
+    let c = called.clone();
+    mux.register("/new", move |_, _| {
+        c.store(true, Ordering::SeqCst);
+        async { Ok(()) }
+    })
+    .unwrap();
+    let shutdown = Cancellation::new();
+    let (io, peer) = tokio::io::duplex(128);
+    let server = tokio::spawn(serve_connection(
+        io,
+        Arc::new(mux),
+        ServerOptions {
+            shutdown: shutdown.clone(),
+            ..Default::default()
+        },
+    ));
+    let mut peer = Peer::new(peer);
+    peer.send(1, 1, Kind::Invoke, "/wait").await;
+    started.notified().await;
+    shutdown.cancel();
+    tokio::task::yield_now().await;
+    peer.send(2, 1, Kind::Invoke, "/new").await;
+    let packet = peer.recv().await;
+    assert_eq!(packet.kind, Kind::Error);
+    assert_eq!(
+        Status::decode(&packet.data),
+        Status::new(0, "server shutting down")
+    );
+    server.await.unwrap().unwrap();
+    assert!(!called.load(Ordering::SeqCst));
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn handler_panic_reports_status_and_closes_connection() {
+    let mut mux = Mux::new();
+    mux.register("/panic", |_, _| async {
+        panic!("test handler panic");
+        #[allow(unreachable_code)]
+        Ok(())
+    })
+    .unwrap();
+    let (a, b) = tokio::io::duplex(128);
+    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+    let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+    let mut stream = client.open("/panic", CallOptions::default()).await.unwrap();
+    assert!(matches!(stream.recv().await,Err(Error::Remote(s)) if s.message=="handler panicked"));
+    assert!(server.await.unwrap().is_err());
+    assert!(client.open("/again", CallOptions::default()).await.is_err());
+}

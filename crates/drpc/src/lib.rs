@@ -23,3 +23,8 @@ pub use connection::{
 
 #[cfg(test)]
 mod runtime_tests;
+
+#[cfg(feature = "server")]
+pub mod server;
+#[cfg(feature = "server")]
+pub use server::{Ctx, Mux, ServerOptions, serve_connection};

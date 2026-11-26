@@ -24,6 +24,13 @@ struct Pending {
     kind: Kind,
     reply: Option<oneshot::Sender<Result<(), Error>>>,
 }
+#[cfg(feature = "server")]
+struct Server {
+    mux: Arc<crate::server::Mux>,
+    metadata: Option<(u64, crate::metadata::Metadata)>,
+    idle: Option<Pin<Box<Sleep>>>,
+    deferred: Option<Packet>,
+}
 struct Active {
     id: u64,
     next_message: u64,
@@ -44,6 +51,10 @@ struct Active {
     deadline: Option<Pin<Box<Sleep>>>,
     cancel_deadline: Option<Pin<Box<Sleep>>>,
     cancel_reason: Option<Error>,
+    #[cfg(feature = "server")]
+    handler: Option<tokio::task::JoinHandle<Result<(), Status>>>,
+    #[cfg(feature = "server")]
+    fatal: bool,
 }
 impl Active {
     fn end_receive(&mut self, result: Result<(), Error>) {
@@ -90,6 +101,8 @@ pub(crate) struct Driver<T> {
     turn: usize,
     draining: CancelWait,
     shutdown_deadline: Option<Pin<Box<Sleep>>>,
+    #[cfg(feature = "server")]
+    server: Option<Server>,
 }
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub fn client(
@@ -112,13 +125,44 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             turn: 0,
             draining,
             shutdown_deadline: None,
+            #[cfg(feature = "server")]
+            server: None,
         })
+    }
+    #[cfg(feature = "server")]
+    pub fn server(
+        io: T,
+        options: ConnectionOptions,
+        control: Arc<Control>,
+        owner: Weak<Owner>,
+        mux: Arc<crate::server::Mux>,
+    ) -> Result<Self, Error> {
+        let (_, opens) = mpsc::channel(1);
+        let idle = options
+            .inactivity_timeout
+            .map(|d| Box::pin(tokio::time::sleep(d)));
+        let mut driver = Self::client(io, options, control, owner, opens)?;
+        driver.server = Some(Server {
+            mux,
+            metadata: None,
+            idle,
+            deferred: None,
+        });
+        Ok(driver)
     }
     pub async fn run(mut self) {
         let result = poll_fn(|cx| self.poll(cx)).await;
         let reason = result.err().unwrap_or(Error::Closed);
         let _ = self.control.reason.set(reason);
-        // Drop owns cleanup even when the supervisor aborts this future.
+        drop(self.transport.take());
+        #[cfg(feature = "server")]
+        if let Some(active) = &mut self.active
+            && let Some(handler) = active.handler.take()
+        {
+            handler.abort();
+            let _ = handler.await;
+        }
+        // Drop still owns cleanup if a supervisor aborts this future.
     }
     fn transport(&mut self) -> Result<&mut Transport<T>, Error> {
         self.transport.as_mut().ok_or(Error::Closed)
@@ -170,9 +214,44 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             return Err(Error::Shutdown);
         }
+        #[cfg(feature = "server")]
+        if self.active.is_none()
+            && let Some(server) = &mut self.server
+            && let Some(idle) = &mut server.idle
+            && idle.as_mut().poll(cx).is_ready()
+        {
+            return Err(Error::Deadline);
+        }
         let Some(active) = self.active.as_mut() else {
             return Ok(());
         };
+        #[cfg(feature = "server")]
+        if let Some(handler) = &mut active.handler {
+            if active.state.terminal.get().is_some() {
+                handler.abort();
+            }
+            if let Poll::Ready(result) = Pin::new(handler).poll(cx) {
+                active.handler = None;
+                active.commands.close();
+                if result.as_ref().is_err_and(|e| e.is_panic()) {
+                    active.fatal = true;
+                }
+                if active.state.terminal.get().is_none() {
+                    let terminal = match result {
+                        Ok(Ok(())) => (Kind::CloseSend, Bytes::new()),
+                        Ok(Err(status)) => (Kind::Error, status.encode()),
+                        Err(_) => {
+                            active.fatal = true;
+                            (Kind::Error, Status::new(0, "handler panicked").encode())
+                        }
+                    };
+                    if terminal.1.len() > self.options.max_message_size {
+                        return Err(Error::Configuration("handler status limit exceeded"));
+                    }
+                    active.setup = Some(terminal);
+                }
+            }
+        }
         if let Some(timer) = &mut active.cancel_deadline
             && timer.as_mut().poll(cx).is_ready()
         {
@@ -264,14 +343,33 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && active.pending.is_none()
             && active.inbound.is_none()
         {
+            #[cfg(feature = "server")]
+            if active.handler.is_some() {
+                return Ok(());
+            }
+            #[cfg(feature = "server")]
+            if active.fatal {
+                return Err(Error::Protocol("handler panicked"));
+            }
             active.state.finished.cancel();
             self.active = None;
+            #[cfg(feature = "server")]
+            if let Some(server) = &mut self.server {
+                server.idle = self
+                    .options
+                    .inactivity_timeout
+                    .map(|d| Box::pin(tokio::time::sleep(d)));
+            }
             cx.waker().wake_by_ref();
         }
         Ok(())
     }
     fn poll_command(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         if self.active.is_none() {
+            #[cfg(feature = "server")]
+            if self.server.is_some() {
+                return Poll::Pending;
+            }
             if self.shutdown_deadline.is_some() {
                 return Poll::Ready(Err(Error::Shutdown));
             }
@@ -347,6 +445,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .map(|d| Box::pin(tokio::time::sleep_until(d))),
                 cancel_deadline: None,
                 cancel_reason: None,
+                #[cfg(feature = "server")]
+                handler: None,
+                #[cfg(feature = "server")]
+                fatal: false,
             });
             return Poll::Ready(Ok(()));
         }
@@ -357,16 +459,44 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             return Poll::Pending;
         }
-        if let Some((kind, data)) = active.setup.take() {
+        // Handler completion closes command input, but accepted commands retain
+        // their FIFO position ahead of its automatic terminal packet.
+        let queued = if active
+            .setup
+            .as_ref()
+            .is_some_and(|(kind, _)| matches!(kind, Kind::CloseSend | Kind::Error))
+        {
+            match active.commands.poll_recv(cx) {
+                Poll::Ready(command) => command,
+                Poll::Pending => return Poll::Pending,
+            }
+        } else {
+            None
+        };
+        if queued.is_none()
+            && let Some((kind, data)) = active.setup.take()
+        {
+            if kind == Kind::CloseSend {
+                active.local_send_closed = true;
+                active.state.send_closed.store(true, Ordering::Release);
+                active.half_finished();
+            }
+            if kind == Kind::Error {
+                active.state.send_closed.store(true, Ordering::Release);
+                active.terminate(Err(Error::Remote(Status::decode(&data))));
+            }
             let packet = active.packet(kind, data)?;
             active.pending = Some(Pending { kind, reply: None });
             self.transport()?.start(packet)?;
             return Poll::Ready(Ok(()));
         }
-        let command = match active.commands.poll_recv(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(None) => return Poll::Pending,
-            Poll::Ready(Some(c)) => c,
+        let command = if let Some(command) = queued {
+            command
+        } else {
+            match active.commands.poll_recv(cx) {
+                Poll::Pending | Poll::Ready(None) => return Poll::Pending,
+                Poll::Ready(Some(c)) => c,
+            }
         };
         if active.local_send_closed && command.kind == Kind::Message {
             let _ = command.reply.send(Err(Error::SendClosed));
@@ -431,6 +561,18 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        #[cfg(feature = "server")]
+        if let Some(server) = &mut self.server
+            && server.deferred.is_some()
+        {
+            if self.active.is_some() {
+                return Poll::Pending;
+            }
+            if let Some(packet) = server.deferred.take() {
+                return Poll::Ready(self.accept(packet));
+            }
+        }
+
         if let Some(active) = self.active.as_mut()
             && active.inbound.is_some()
         {
@@ -442,7 +584,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(_)) => {
                     active.inbound = None;
-                    active.state.cancel.cancel();
+                    active.messages = None;
                     return Poll::Ready(Ok(()));
                 }
                 Poll::Ready(Ok(())) => {}
@@ -450,7 +592,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if let Some(message) = active.inbound.take()
                 && sender.send_item(message).is_err()
             {
-                active.state.cancel.cancel();
+                active.messages = None;
             }
             return Poll::Ready(Ok(()));
         }
@@ -463,6 +605,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
     fn handle(&mut self, packet: Packet) -> Result<(), Error> {
+        #[cfg(feature = "server")]
+        if self.server.is_some() && packet.id.stream > self.last_stream {
+            if let Some(active) = self.active.as_mut() {
+                active.terminate(Err(Error::Cancelled));
+                active.remote_stop = true;
+                self.server.as_mut().ok_or(Error::Closed)?.deferred = Some(packet);
+                return Ok(());
+            }
+            return self.accept(packet);
+        }
+
         let Some(active) = self.active.as_mut() else {
             return if packet.id.stream <= self.last_stream {
                 Ok(())
@@ -510,11 +663,90 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         Ok(())
     }
+    #[cfg(feature = "server")]
+    fn accept(&mut self, packet: Packet) -> Result<(), Error> {
+        let server = self.server.as_mut().ok_or(Error::Closed)?;
+        if packet.kind == Kind::InvokeMetadata {
+            server.metadata = Some((
+                packet.id.stream,
+                metadata::decode(&packet.data, self.options.max_message_size)?,
+            ));
+            return Ok(());
+        }
+        if packet.kind != Kind::Invoke {
+            return Err(Error::Protocol("expected invoke"));
+        }
+        let metadata = server
+            .metadata
+            .take()
+            .filter(|(id, _)| *id == packet.id.stream)
+            .map(|(_, m)| m)
+            .unwrap_or_default();
+        let state = CallState::new();
+        let (commands, receive_commands) = mpsc::channel(1);
+        let (messages, receive_messages) = mpsc::channel(1);
+        let stream = RawStream::new(
+            state.clone(),
+            self.owner.upgrade().ok_or(Error::Closed)?,
+            commands,
+            receive_messages,
+            self.options.max_message_size,
+            false,
+        );
+        let ctx = crate::server::Ctx {
+            metadata,
+            cancellation: state.context.clone(),
+        };
+        // Calling the user's factory is inside the task, so synchronous panics
+        // are handled by the same JoinHandle policy as async handler panics.
+        let mux = server.mux.clone();
+        let path = packet.data;
+        let draining = self.shutdown_deadline.is_some();
+        let handler = tokio::spawn(async move {
+            if draining {
+                Err(Status::new(0, "server shutting down"))
+            } else {
+                mux.call(&path, ctx, stream).await
+            }
+        });
+        self.last_stream = packet.id.stream;
+        server.idle = None;
+        let abandoned = Box::pin(state.cancel.clone().cancelled_owned());
+        let cancel = Box::pin(tokio_util::sync::CancellationToken::new().cancelled_owned());
+        self.active = Some(Active {
+            id: packet.id.stream,
+            next_message: 0,
+            state,
+            commands: receive_commands,
+            messages: Some(PollSender::new(messages)),
+            inbound: None,
+            opened: None,
+            setup: None,
+            invoke: None,
+            invoked: true,
+            pending: None,
+            local_send_closed: false,
+            recv_closed: false,
+            remote_stop: false,
+            abandoned,
+            cancel,
+            deadline: None,
+            cancel_deadline: None,
+            cancel_reason: None,
+            handler: Some(handler),
+            fatal: false,
+        });
+        Ok(())
+    }
 }
 impl<T> Drop for Driver<T> {
     fn drop(&mut self) {
         let reason = self.control.reason.get_or_init(|| Error::Closed).clone();
         if let Some(active) = self.active.take() {
+            #[cfg(feature = "server")]
+            if let Some(handler) = active.handler {
+                handler.abort();
+            }
             active.state.finish(reason.clone());
             if let Some((reply, _)) = active.opened {
                 let _ = reply.send(Err(reason.clone()));

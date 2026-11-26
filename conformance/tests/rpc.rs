@@ -58,3 +58,55 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
     }).await.expect("Go/Rust RPC conformance timed out");
     child.kill().await.unwrap();
 }
+
+#[tokio::test]
+async fn go_client_calls_rust_server() {
+    let Some(binary) = oracle() else { return };
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut mux = drpc::Mux::new();
+    mux.register("/echo", |_, mut stream| async move {
+        while let Some(bytes) = stream
+            .recv()
+            .await
+            .map_err(|e| drpc::Status::new(0, e.to_string()))?
+        {
+            stream
+                .send(bytes)
+                .await
+                .map_err(|e| drpc::Status::new(0, e.to_string()))?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    let server = tokio::spawn(async move {
+        let (io, _) = listener.accept().await.unwrap();
+        drpc::serve_connection(io, std::sync::Arc::new(mux), drpc::ServerOptions::default()).await
+    });
+    let child = Command::new(binary)
+        .arg("client")
+        .arg(address.to_string())
+        .kill_on_drop(true)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let result = tokio::time::timeout(Duration::from_secs(15), child.wait_with_output())
+        .await
+        .expect("Go client timed out")
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&result.stdout).unwrap()["ok"],
+        true
+    );
+    tokio::time::timeout(Duration::from_secs(5), server)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+}
