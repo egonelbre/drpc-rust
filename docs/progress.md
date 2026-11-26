@@ -119,3 +119,13 @@ Still to complete or broaden:
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.
+
+The terminal-state differential matrix adds 216 traces covering six local/remote
+termination reasons, prior receive half-close, all known packet kinds plus unknown
+kind 63, and both control bits. It checks the retained finish result, terminal
+no-ops, and same-connection reuse. This found and fixed local send-error results
+being mislabeled as peer errors. It does not establish exhaustive state/event
+coverage for writes in flight or transport failures.
+The full required-Go workspace suite and Clippy pass after this correction.
+All 288 live/terminal traces passed ten consecutive local runs; a 31-second
+lifecycle fuzz run completed 72,118 inputs without a finding.

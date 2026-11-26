@@ -27,3 +27,13 @@ Every release records its exact Go baseline, declared MSRV, supported platforms
 and passing release matrix. A Go-main drift result does not change that baseline.
 An MSRV increase requires a minor release and a note here. There are no migration
 instructions from a previous published Rust release yet.
+
+## Pre-release migration: local error termination
+
+`send_error(status)` now leaves the local stream terminal result as
+`Error::ErrorSent`, matching Go's local termination reason. Previously it exposed
+`Error::Remote(status)` to the sender as though the status came from the peer.
+The peer still receives the original status unchanged. Update exhaustive matches
+on `Error` to handle the new `ErrorSent` variant, and update code that inspects
+local `finish()` or `recv()` after sending an error. A receive side that already
+reached EOF continues to return EOF; `finish()` reports `ErrorSent` independently.

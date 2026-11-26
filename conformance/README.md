@@ -116,3 +116,12 @@ trailers are exact, JSON payloads are compared as values because protojson may v
 whitespace. Refresh with `target/conformance/go-oracle http-typed` after preparing
 the pinned oracle. The optional HTTP generator is also compiled alongside the
 normal generator with imported/extern/keyword and service-name collision cases.
+
+`states-terminal` extends the 72 live/half-closed Go traces with 216 terminal
+traces. Regenerate `vectors/states-terminal.jsonl` with the pinned oracle's
+`states-terminal` command. Each trace starts with local close/error/cancel or
+remote close/error/cancel, optionally after receive EOF, then applies each known
+packet kind and unknown kind 63 with both control bits. Public Rust tests assert
+first-result retention, unchanged peer status, terminal no-ops, and connection
+reuse. Go's internal local terminal errors are classified by their exact text;
+they have no exported sentinel and must not be mistaken for peer status codes.

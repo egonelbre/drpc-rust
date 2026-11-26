@@ -56,6 +56,8 @@ pub enum Error {
     Transport(Arc<std::io::Error>),
     /// A peer-supplied status.
     Remote(Status),
+    /// This endpoint terminated the stream by sending an error to its peer.
+    ErrorSent,
     /// Explicit local cancellation.
     Cancelled,
     /// A call deadline elapsed.
@@ -77,6 +79,7 @@ impl fmt::Display for Error {
             Self::Protocol(s) | Self::Configuration(s) => f.write_str(s),
             Self::Transport(e) => e.fmt(f),
             Self::Remote(s) => s.fmt(f),
+            Self::ErrorSent => f.write_str("stream terminated by sending error"),
             Self::Decode(s) => f.write_str(s),
             Self::Cancelled => f.write_str("call cancelled"),
             Self::Deadline => f.write_str("deadline exceeded"),

@@ -518,6 +518,7 @@ impl RawStream {
         self.send.close().await
     }
     /// Terminate with a peer-visible error; accepted output is driver-owned.
+    /// Local `finish` reports [`Error::ErrorSent`], not the peer's status.
     pub async fn send_error(&mut self, status: Status) -> Result<(), Error> {
         self.send.send_error(status).await
     }
@@ -577,6 +578,7 @@ impl SendHalf {
         self.command(Kind::Close, Bytes::new()).await
     }
     /// Terminate with a serialized status; already-terminal streams return success.
+    /// Local `finish` reports [`Error::ErrorSent`], while the peer receives `status`.
     /// After enqueue, dropping this future does not interrupt delivery.
     pub async fn send_error(&mut self, status: Status) -> Result<(), Error> {
         if self.lease.state.terminal.get().is_some() {

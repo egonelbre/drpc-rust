@@ -570,7 +570,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
             if kind == Kind::Error {
                 active.state.send_closed.store(true, Ordering::Release);
-                active.terminate(Err(Error::Remote(Status::decode(&data))));
+                active.terminate(Err(Error::ErrorSent));
             }
             let packet = active.packet(kind, data)?;
             active.pending = Some(Pending { kind, reply: None });
@@ -602,7 +602,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             Kind::Close => active.terminate(Err(Error::Closed)),
             Kind::Error => {
                 active.state.send_closed.store(true, Ordering::Release);
-                active.terminate(Err(Error::Remote(Status::decode(&command.data))));
+                active.terminate(Err(Error::ErrorSent));
             }
             Kind::Message => {}
             _ => return Poll::Ready(Err(Error::Protocol("invalid local command"))),

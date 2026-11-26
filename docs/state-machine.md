@@ -14,7 +14,7 @@ A stream's connection permit is released only on finished.
 | Local send | Reject if send-closed/write-stopped; otherwise enqueue one message | Reject |
 | Local close-send | Set send-closed, emit CloseSend; terminate if receive-closed | Successful no-op |
 | Local close | Set terminal closed, emit Close | Successful no-op |
-| Local send-error | Set send-closed and terminal error, emit Error | Successful no-op |
+| Local send-error | Set send-closed and terminal ErrorSent, emit peer Error | Successful no-op |
 | Remote message | Deliver through capacity-1 queue unless receive-closed | Discard |
 | Remote close-send | Set receive-closed, finish if send-closed | No-op |
 | Remote close | Set receive-closed and terminal remote-closed | No-op |
