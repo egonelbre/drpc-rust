@@ -36,6 +36,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M4: descriptor-only generation and standard Prost configuration | `drpc-build`, build-script configuration, extern-path and package fixtures | Covered locally |
 | M4: four typed RPC shapes, defaults and canonical paths | Generated DRPC/HTTP compile cases; live 0/1/17-message streaming in both directions, alternating/burst bidi; named `UNIMPLEMENTED` constant | Covered locally |
 | M4: deterministic output, rustfmt snapshots, collisions and deny-warnings | Generator determinism test, four snapshots, collision proto and conformance modules | Covered locally |
+| M2/M3: lifecycle path, direction, status and duration | Borrowed path and endpoint role at start; terminal outcome and elapsed time at finish; tracing status codes; paused flush/shutdown/server tests | Covered locally; observer-disabled calls do not read the clock |
 | M5: docs, tutorial, TLS, semver and migration notes | Strict rustdoc gate, runnable hello/TLS examples, `CHANGELOG.md`; independent consumer and package checks | Covered locally; release decisions below remain |
 | M5: no unsafe implementation and dependency review | Workspace forbid lint; source scan; refreshed cargo-deny and cargo-machete on 2026-11-27 | Covered locally at this baseline |
 | M5: fuzzing and preservation of findings | Ten targets, all deterministic seeds, ten local 20-minute campaigns (`fuzz-verification.md`) and mutation checks; CI uploads configured | Local evidence; scheduled/hosted runs pending |

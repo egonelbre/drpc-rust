@@ -1345,8 +1345,12 @@ async fn observer_reports_balanced_lifecycle_and_exact_wire_counts() {
         fn event(&self, event: &Event<'_>) {
             let value = match event {
                 Event::Connected => (0, 0),
-                Event::CallStarted { stream } => (1, *stream as usize),
-                Event::CallFinished { stream, result } => {
+                Event::CallStarted { stream, path, role } => {
+                    assert_eq!(*path, b"/echo");
+                    assert_eq!(*role, crate::observe::Role::Client);
+                    (1, *stream as usize)
+                }
+                Event::CallFinished { stream, result, .. } => {
                     assert!(result.is_ok());
                     (2, *stream as usize)
                 }
@@ -1409,6 +1413,142 @@ async fn observer_reports_balanced_lifecycle_and_exact_wire_counts() {
             .map(|(_, n)| n)
             .sum::<usize>(),
         18
+    );
+}
+
+#[derive(Debug, Default)]
+struct TimedEvents {
+    starts: Mutex<Vec<(Vec<u8>, crate::observe::Role)>>,
+    finishes: Mutex<Vec<(Duration, bool)>>,
+}
+impl crate::observe::Observer for TimedEvents {
+    fn event(&self, event: &crate::observe::Event<'_>) {
+        match event {
+            crate::observe::Event::CallStarted { path, role, .. } => {
+                self.starts.lock().unwrap().push((path.to_vec(), *role));
+            }
+            crate::observe::Event::CallFinished {
+                elapsed, result, ..
+            } => {
+                self.finishes
+                    .lock()
+                    .unwrap()
+                    .push((*elapsed, result.is_ok()));
+            }
+            _ => {}
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn observer_duration_includes_pending_flush_and_hard_teardown() {
+    for hard in [false, true] {
+        let events = Arc::new(TimedEvents::default());
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(256);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                observer: Some(events.clone()),
+                shutdown_grace: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let mut stream = client
+            .open(Bytes::from_static(b"/raw\xff"), CallOptions::default())
+            .await
+            .unwrap();
+        peer.recv().await;
+        tokio::time::advance(Duration::from_secs(2)).await;
+        if hard {
+            client.shutdown().await.unwrap();
+            assert!(stream.finish().await.is_err());
+        } else {
+            gate.flush.store(1, Ordering::SeqCst);
+            let mut close = Box::pin(stream.close_send());
+            assert!(
+                std::future::poll_fn(|cx| Poll::Ready(close.as_mut().poll(cx).is_pending())).await
+            );
+            gate.blocked.notified().await;
+            peer.recv().await;
+            peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+            assert!(events.finishes.lock().unwrap().is_empty());
+            tokio::time::advance(Duration::from_secs(3)).await;
+            gate.flush.store(0, Ordering::SeqCst);
+            gate.allow(usize::MAX);
+            close.await.unwrap();
+            stream.finish().await.unwrap();
+            client.shutdown().await.unwrap();
+        }
+        assert_eq!(
+            *events.starts.lock().unwrap(),
+            [(b"/raw\xff".to_vec(), crate::observe::Role::Client)]
+        );
+        assert_eq!(
+            *events.finishes.lock().unwrap(),
+            [(Duration::from_secs(if hard { 3 } else { 5 }), !hard)]
+        );
+    }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn observer_reports_server_path_role_and_duration() {
+    let events = Arc::new(TimedEvents::default());
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let release = Arc::new(tokio::sync::Notify::new());
+    let mut mux = Mux::new();
+    mux.register(Bytes::from_static(b"/raw\xff"), {
+        let entered = entered.clone();
+        let release = release.clone();
+        move |_, _stream| {
+            let entered = entered.clone();
+            let release = release.clone();
+            async move {
+                entered.notify_one();
+                release.notified().await;
+                Ok(())
+            }
+        }
+    })
+    .unwrap();
+    let (io, peer) = tokio::io::duplex(256);
+    let server = tokio::spawn(serve_connection(
+        io,
+        Arc::new(mux),
+        ServerOptions {
+            connection: ConnectionOptions {
+                observer: Some(events.clone()),
+                ..Default::default()
+            },
+            ..Default::default()
+        },
+    ));
+    let client = Client::attach(peer, ConnectionOptions::default()).unwrap();
+    let mut stream = client
+        .open(Bytes::from_static(b"/raw\xff"), CallOptions::default())
+        .await
+        .unwrap();
+    entered.notified().await;
+    stream.close_send().await.unwrap();
+    tokio::time::advance(Duration::from_secs(7)).await;
+    release.notify_one();
+    assert!(stream.recv().await.unwrap().is_none());
+    stream.finish().await.unwrap();
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+    assert_eq!(
+        *events.starts.lock().unwrap(),
+        [(b"/raw\xff".to_vec(), crate::observe::Role::Server)]
+    );
+    assert_eq!(
+        *events.finishes.lock().unwrap(),
+        [(Duration::from_secs(7), true)]
     );
 }
 

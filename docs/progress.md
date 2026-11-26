@@ -628,3 +628,15 @@ driver must not publish completion twice. Accounting release remains separately
 idempotent because CallState drop also releases rejected or abandoned opens.
 Required-Go workspace tests, client-only tests, Clippy and both reviews pass.
 The assertions compile out in release builds and add no allocations.
+
+
+Lifecycle observation now supplies the plan's RPC path, local endpoint role and
+elapsed time. Start events borrow the existing path; finish events correlate by
+stream ID without retaining another path reference. Both clock reads are skipped
+when no observer is present. The tracing sink records UTF-8 paths, role, remote
+status code and elapsed time, with a pre-release migration note for event pattern
+matches and path exposure. Paused-time tests cover arbitrary-byte paths, both
+roles, pending flush and shutdown grace. Required-Go workspace tests, client-only
+tests, strict rustdoc and Clippy pass; both reviews found no remaining issues.
+The allocation gate remains unchanged at zero framing allocations and 59
+allocations / 14,495 bytes per warmed unary call on this macOS host.

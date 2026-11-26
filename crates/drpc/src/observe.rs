@@ -1,8 +1,8 @@
 //! Optional synchronous lifecycle and wire-I/O instrumentation.
 use crate::Error;
-use std::{fmt::Debug, sync::Arc};
+use std::{fmt::Debug, sync::Arc, time::Duration};
 
-/// Borrowed driver events. Message payloads, paths and metadata are omitted;
+/// Borrowed driver events. Message payloads and metadata are omitted;
 /// error outcomes can contain peer-provided status text.
 /// Stream IDs are local to a connection; attach a separate observer instance
 /// to each connection when correlation is needed.
@@ -15,6 +15,10 @@ pub enum Event<'a> {
     CallStarted {
         /// Connection-local stream ID.
         stream: u64,
+        /// RPC path, borrowed only for this callback. It may contain arbitrary bytes.
+        path: &'a [u8],
+        /// Local endpoint initiating or serving the RPC.
+        role: Role,
     },
     /// An RPC released its active-call slot. Normal completion waits for handler
     /// cleanup; supervisor abort can still be unwinding the handler task.
@@ -23,6 +27,8 @@ pub enum Event<'a> {
         stream: u64,
         /// First terminal outcome; may differ from a later connection error.
         result: &'a Result<(), Error>,
+        /// Time since CallStarted, including pending I/O and handler cleanup.
+        elapsed: Duration,
     },
     /// One outcome for an attempted soft cancellation.
     SoftCancelled {
@@ -46,6 +52,15 @@ pub enum Event<'a> {
         /// Reason for connection teardown.
         reason: &'a Error,
     },
+}
+
+/// Local endpoint's role in an RPC.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Role {
+    /// Initiates the RPC.
+    Client,
+    /// Serves the RPC.
+    Server,
 }
 
 /// Outcome of the driver's soft-cancellation attempt.
@@ -90,11 +105,15 @@ impl Observer for TracingObserver {
         let connection = self.connection;
         match event {
             Event::Connected => tracing::debug!(target: "drpc", connection, "connected"),
-            Event::CallStarted { stream } => {
-                tracing::debug!(target: "drpc", connection, stream, "call started");
+            Event::CallStarted { stream, path, role } => {
+                tracing::debug!(target: "drpc", connection, stream, ?role, path = std::str::from_utf8(path).ok(), "call started");
             }
-            Event::CallFinished { stream, result } => {
-                tracing::debug!(target: "drpc", connection, stream, success = result.is_ok(), "call finished");
+            Event::CallFinished {
+                stream,
+                result,
+                elapsed,
+            } => {
+                tracing::debug!(target: "drpc", connection, stream, success = result.is_ok(), code = result.as_ref().err().map_or(0, Error::code), ?elapsed, "call finished");
             }
             Event::SoftCancelled { stream, outcome } => {
                 tracing::debug!(target: "drpc", connection, stream, ?outcome, "soft cancel");

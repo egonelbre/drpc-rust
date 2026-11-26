@@ -72,3 +72,12 @@ unknown-method errors and generated defaults use the same constant; wire status
 values and messages are unchanged. Newly regenerated bindings require a runtime
 that exports this constant, so update `drpc` together with `drpc-build` when
 regenerating. Existing bindings with the numeric code continue to work.
+
+## Pre-release migration: lifecycle observation
+
+`Event::CallStarted` now includes a borrowed RPC path and local `Role`;
+`Event::CallFinished` includes elapsed time through call cleanup. Update exact
+field patterns to bind the new fields or include `..`. The tracing observer now
+records UTF-8 RPC paths, roles, remote status codes and elapsed time. Applications
+that need to redact paths can supply their own observer. Payloads, metadata and
+peer error text remain omitted from the provided tracing sink.

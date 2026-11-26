@@ -2,7 +2,7 @@ use crate::{
     Error, Status,
     connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
     metadata,
-    observe::{CancelOutcome, Event, Observer, emit},
+    observe::{CancelOutcome, Event, Observer, Role, emit},
     transition::{self, Effect, Event as StreamEvent},
     transport::{ReadProgress, Transport, WriteProgress},
     wire::{Id, Kind, Packet},
@@ -37,6 +37,7 @@ struct Server {
 }
 struct Active {
     id: u64,
+    observed_start: Option<Instant>,
     next_message: u64,
     state: Arc<CallState>,
     commands: mpsc::Receiver<Command>,
@@ -62,6 +63,22 @@ struct Active {
     fatal: bool,
 }
 impl Active {
+    fn report_finish(&self, observer: &mut Option<Arc<dyn Observer>>) {
+        if observer.is_some()
+            && let Some(start) = self.observed_start
+            && let Some(result) = self.state.terminal.get()
+        {
+            emit(
+                observer,
+                Event::CallFinished {
+                    stream: self.id,
+                    result,
+                    elapsed: start.elapsed(),
+                },
+            );
+        }
+    }
+
     fn report_cancel(&mut self, observer: &mut Option<Arc<dyn Observer>>, outcome: CancelOutcome) {
         if !self.cancel_reported {
             self.cancel_reported = true;
@@ -531,15 +548,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Err(Error::Protocol(message));
         }
         if finish == Effect::Finish {
-            if let Some(result) = active.state.terminal.get() {
-                emit(
-                    &mut self.options.observer,
-                    Event::CallFinished {
-                        stream: active.id,
-                        result,
-                    },
-                );
-            }
+            active.report_finish(&mut self.options.observer);
             active.state.mark_finished();
             self.active = None;
             #[cfg(feature = "server")]
@@ -620,6 +629,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .as_ref()
                     .map(|stats| stats.for_rpc(&open.path));
             }
+            let observed_start = self.options.observer.as_ref().map(|_| Instant::now());
+            emit(
+                &mut self.options.observer,
+                Event::CallStarted {
+                    stream: self.last_stream,
+                    path: &open.path,
+                    role: Role::Client,
+                },
+            );
             let cancel = Box::pin(open.options.cancellation.0.cancelled_owned());
             let setup = if metadata.is_empty() {
                 Some((Kind::Invoke, open.path.clone()))
@@ -633,6 +651,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             };
             self.active = Some(Active {
                 id: self.last_stream,
+                observed_start,
                 next_message: 0,
                 state: open.state,
                 commands: receive_commands,
@@ -660,12 +679,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 #[cfg(feature = "server")]
                 fatal: false,
             });
-            emit(
-                &mut self.options.observer,
-                Event::CallStarted {
-                    stream: self.last_stream,
-                },
-            );
+
             return Poll::Ready(Ok(()));
         }
         let active = self.active.as_mut().ok_or(Error::Closed)?;
@@ -933,6 +947,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .as_ref()
                 .map(|stats| stats.for_rpc(&path));
         }
+        let observed_start = self.options.observer.as_ref().map(|_| Instant::now());
+        emit(
+            &mut self.options.observer,
+            Event::CallStarted {
+                stream: packet.id.stream,
+                path: &path,
+                role: Role::Server,
+            },
+        );
         let draining = admission == Effect::RejectInvoke;
         let handler = tokio::spawn(async move {
             if draining {
@@ -947,6 +970,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let cancel = Box::pin(tokio_util::sync::CancellationToken::new().cancelled_owned());
         self.active = Some(Active {
             id: packet.id.stream,
+            observed_start,
             next_message: 0,
             state,
             commands: receive_commands,
@@ -969,12 +993,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             handler: Some(handler),
             fatal: false,
         });
-        emit(
-            &mut self.options.observer,
-            Event::CallStarted {
-                stream: self.last_stream,
-            },
-        );
+
         Ok(())
     }
 }
@@ -994,15 +1013,7 @@ impl<T> Drop for Driver<T> {
                 handler.abort();
             }
             active.state.finish(reason.clone());
-            if let Some(result) = active.state.terminal.get() {
-                emit(
-                    &mut self.options.observer,
-                    Event::CallFinished {
-                        stream: active.id,
-                        result,
-                    },
-                );
-            }
+            active.report_finish(&mut self.options.observer);
             if let Some((reply, _)) = active.opened.take() {
                 let _ = reply.send(Err(reason.clone()));
             }
