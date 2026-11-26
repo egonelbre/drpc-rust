@@ -9,7 +9,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-drpc = { path = "../crates/drpc", features = ["conformance"] }
+drpc = { path = "../crates/drpc", version = "0.1.0", features = ["conformance"] }
 
 [workspace]
 members = ["."]
@@ -31,6 +31,24 @@ bench = false
 [[bin]]
 name = "metadata_status"
 path = "fuzz_targets/metadata_status.rs"
+test = false
+doc = false
+bench = false
+
+[dependencies.tokio]
+version = "1.54.1"
+features = ["rt", "io-util", "time", "sync", "macros", "test-util"]
+
+[[bin]]
+name = "connection"
+path = "fuzz_targets/connection.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "lifecycle"
+path = "fuzz_targets/lifecycle.rs"
 test = false
 doc = false
 bench = false

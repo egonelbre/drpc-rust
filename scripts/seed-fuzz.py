@@ -3,11 +3,11 @@
 import json
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
-for target in ('frame', 'packet', 'metadata_status'):
+for target in ('frame', 'packet', 'metadata_status', 'connection', 'lifecycle'):
     (root / 'fuzz' / 'corpus' / target).mkdir(parents=True, exist_ok=True)
 for i, line in enumerate((root / 'conformance/vectors/wire.jsonl').read_text().splitlines()):
     data = bytes.fromhex(json.loads(line)['wire'])
-    for target in ('frame', 'packet'):
+    for target in ('frame', 'packet', 'connection'):
         (root / 'fuzz/corpus' / target / f'go-{i:03}').write_bytes(data)
 for i, data in enumerate([b'\x89\x01\x01\x00', b'\x05\x01\x01\x00' * 2,
                           b'\x04\x01\x01\x00\x07\x01\x01\x00',
@@ -15,3 +15,9 @@ for i, data in enumerate([b'\x89\x01\x01\x00', b'\x05\x01\x01\x00' * 2,
     (root / 'fuzz/corpus/packet' / f'regression-{i}').write_bytes(data)
 for i, data in enumerate([b'\x0a\x06\x0a\x01a\x12\x01b', bytes(8) + b'error', b'\xff', bytes(7)]):
     (root / 'fuzz/corpus/metadata_status' / f'seed-{i}').write_bytes(data)
+
+for i, data in enumerate([bytes([2,6]),bytes([2,132]),bytes([3]),bytes([5]),bytes([6,2,5]),bytes(range(16))]):
+    (root / 'fuzz/corpus/lifecycle' / f'seed-{i}').write_bytes(data)
+for target in (root / 'fuzz/seeds').iterdir():
+    for seed in target.iterdir():
+        (root / 'fuzz/corpus' / target.name / seed.name).write_bytes(seed.read_bytes())

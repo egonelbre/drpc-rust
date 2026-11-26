@@ -23,3 +23,25 @@ frame 12,834,871 executions and metadata/status 4,156,661 executions in 31
 seconds each, no crashes. Packet assembly also completed a 31-second seeded
 run without a crash. Repeat after parser or lifecycle changes; these counts
 are observations, not safety guarantees.
+
+Full-connection and lifecycle targets drive the actual Tokio server through a
+bounded duplex transport, with paused time and a virtual-time shutdown assertion.
+An independent libFuzzer wall-clock timeout also catches iterations that keep
+the runtime continuously runnable and prevent virtual time from advancing:
+
+```
+ASAN_OPTIONS=quarantine_size_mb=32:thread_local_quarantine_size_kb=1024 cargo +nightly fuzz run connection -- -timeout=10 -max_total_time=60 -rss_limit_mb=512 -max_len=8192
+ASAN_OPTIONS=quarantine_size_mb=32:thread_local_quarantine_size_kb=1024 cargo +nightly fuzz run lifecycle -- -max_total_time=60 -timeout=10 -rss_limit_mb=512 -max_len=256
+```
+
+The first connection campaign completed 520,032 executions in 31 seconds. The
+first lifecycle campaign reached the process RSS limit: ASan reported 28 MiB of
+live heap, mostly libFuzzer feature tables, plus 155 MiB in its quarantine. The
+saved input replayed 1,000 times without failure. With a 32 MiB quarantine and
+the same 512 MiB process limit, the lifecycle target completed 99,836 executions
+in 31 seconds. Address sanitization remains enabled. The repeated-invoke input
+is preserved as a deterministic seed; this was not a demonstrated library leak.
+
+The lifecycle target fuzzes lifecycle-related input, panic resistance and cleanup.
+It does not compare responses with a semantic state model; deterministic state
+traces and Go conformance remain separate requirements.
