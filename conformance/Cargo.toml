@@ -11,6 +11,8 @@ drpc = { path = "../crates/drpc", version = "0.1.0", features = ["conformance"] 
 bytes.workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.14.10", default-features = false, features = ["ring"] }
 
 [lints]
 workspace = true

@@ -27,6 +27,7 @@ jobs:
         env:
           DRPC_INTEROP: required
       - run: cargo bench -p drpc-conformance --bench allocations
+      - run: cargo test -p drpc-conformance --example tls
   msrv:
     runs-on: ubuntu-latest
     steps:

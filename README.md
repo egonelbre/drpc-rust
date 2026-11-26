@@ -50,6 +50,14 @@ within `shutdown_grace`. `abort` is immediate and out of band. On the server,
 stop accepting connections, cancel the shared `ServerOptions.shutdown` token,
 and await your connection tasks. Dropping `serve_connection` aborts its driver
 and handler. Explicit shutdown waits for handler cleanup.
+Idle orderly closure also attempts transport shutdown within the remaining grace,
+allowing TLS to send `close_notify`; expiry still releases the transport.
+
+For a verified TLS transport example, run
+`cargo run -p drpc-conformance --example tls`. It generates a temporary localhost
+certificate and explicitly trusts it in the example client. Use your deployed
+certificate and trust configuration in an application; verification remains
+enabled. TLS dependencies are confined to this example's dev dependencies.
 
 ## Observability
 
