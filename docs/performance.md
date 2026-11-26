@@ -47,6 +47,15 @@ on an already-terminal stream allocate nothing; both checks precede encoding.
 Multi-entry metadata encoding uses one output allocation and zero reallocations.
 The driver checks its complete encoded length before allocating that buffer.
 
+Already-cancelled opens previously allocated nine times per rejected call. Client
+admission now rejects cancellation and expired deadlines before creating call
+signals, reply channels or pool accounting. The allocation gate checks 1,000
+calls each for cancellation, expiry and both together, requiring zero allocations
+and reallocations with static paths and prepared, empty-metadata options. Caller
+option construction and first-use cloning are outside that region: on the measured
+macOS build, the first clone of an uncancelled token allocated 64 bytes, while the
+open itself did not. Later cancellation/expiry still uses the asynchronous checks.
+
 `parse_frame_64k` parses a borrowed frame header and returns a payload slice.
 It does not copy or scan 64 KiB, and its timing must not be presented as payload
 processing throughput. `writer_prepare_64k` prepares headers and exposes slices;

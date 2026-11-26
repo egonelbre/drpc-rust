@@ -340,3 +340,15 @@ A 31-second lifecycle fuzz campaign completed 67,449 inputs without a finding.
 Allocation counts remain zero for framing and 59 allocations/14,495 bytes per
 unary call. Public rejection tests validate caller-visible precedence; the direct
 driver admission branches are additionally covered by the decision tables.
+
+
+Early client admission now rejects already-cancelled or expired calls before
+allocating call state and reply channels, retaining later select/driver checks
+for races. The pre-change cancelled-open measurement was nine allocations per
+call; the new gate requires zero for 1,000 calls in each cancelled/expired/both
+case using prepared options and static paths. A single 64-byte cold allocation
+was isolated to caller-owned option cloning, not open, and is warmed separately.
+Successful unary counts remain 59 allocations/14,495 bytes. The full required-Go
+suite, Clippy and both reviews pass.
+Client-only tests also pass. A 31-second flush-fault fuzz campaign completed
+234,030 inputs without a finding.

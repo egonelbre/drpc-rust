@@ -1,6 +1,7 @@
 use crate::{
     Error, Status,
     metadata::Metadata,
+    transition::{self, Effect, Event as StreamEvent},
     wire::{Kind, Limits},
 };
 use bytes::Bytes;
@@ -371,6 +372,23 @@ impl Client {
         }
         if self.owner.control.draining.is_cancelled() {
             return Err(Error::Shutdown);
+        }
+        // Reject already-ineligible calls before allocating signals and reply
+        // channels. The select and driver admission still handle later races.
+        match transition::transition(
+            transition::State::default(),
+            StreamEvent::Admit {
+                abandoned: false,
+                cancelled: options.cancellation.is_cancelled(),
+                expired: options
+                    .deadline
+                    .is_some_and(|deadline| deadline <= Instant::now()),
+            },
+        ) {
+            Effect::RejectCancelled => return Err(Error::Cancelled),
+            Effect::RejectDeadline => return Err(Error::Deadline),
+            Effect::Admit => {}
+            _ => return Err(Error::Protocol("invalid admission decision")),
         }
         let state = CallState::for_client(&self.owner.control);
         let mut guard = OpenGuard {

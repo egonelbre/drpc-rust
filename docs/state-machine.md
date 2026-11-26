@@ -121,7 +121,8 @@ isolation, future-ID rejection, and replacement-handler cleanup ordering.
 
 Admission adds 64 client-request and 4,096 server-packet combinations. Abandoned
 client requests are discarded before encoding or ID assignment; cancellation
-precedes an expired deadline. Server metadata is recorded separately, Invoke
+precedes an expired deadline. The caller checks eligibility before allocating
+call state, and the driver checks again after queueing. Server metadata is recorded separately, Invoke
 starts a handler or the draining rejection, and other kinds are protocol errors.
 Public queue tests cover pre-existing, queued and capacity-waiting rejection,
 including both cancellation and deadline becoming ready before the next poll.

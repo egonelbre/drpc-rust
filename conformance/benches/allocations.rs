@@ -111,6 +111,24 @@ fn main() {
         assert_eq!(region.change().allocations, 0);
         assert_eq!(region.change().reallocations, 0);
         println!("status: oversized rejection and terminal no-op allocate nothing");
+        for (cancelled, expired) in [(true, false), (false, true), (true, true)] {
+            let mut options = CallOptions::default();
+            if cancelled { options.cancellation.cancel(); }
+            if expired { options.deadline = Some(tokio::time::Instant::now()); }
+            // Exclude first-use initialization in caller-owned option cloning.
+            // In particular, an uncancelled token's first clone allocates on macOS.
+            drop(options.clone());
+            let region = Region::new(GLOBAL);
+            for _ in 0..1000 {
+                let result = client.open("/rejected", options.clone()).await;
+                assert!(matches!((cancelled, result),
+                    (true, Err(drpc::Error::Cancelled)) | (false, Err(drpc::Error::Deadline))));
+            }
+            let stats = region.change();
+            println!("rejected open: cancelled={cancelled} expired={expired}, {} allocations/1000 calls", stats.allocations);
+            assert_eq!(stats.allocations, 0);
+            assert_eq!(stats.reallocations, 0);
+        }
         client.shutdown().await.unwrap();
         server.await.unwrap().unwrap();
     });
