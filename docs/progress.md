@@ -110,9 +110,10 @@ Remaining implementation and audit work:
   decision tables. Initial admission, stream-ID routing, timer expiry and
   supervisor events still need their corresponding coverage audited or added.
   These tables do not replace independent Go traces and public-interface tests.
-- Finish the public-interface and release-documentation audit, including optional
-  dependency isolation. M6 pool, stats, migration and HTTP baseline implementations
-  and Go fixtures now exist; their implementation is no longer a pending milestone.
+- Finish the public-interface and release-documentation audit. Optional dependency
+  isolation now has an isolated-consumer check below. M6 pool, stats, migration
+  and HTTP baseline implementations and Go fixtures now exist; their
+  implementation is no longer a pending milestone.
 
 Remaining verification gates:
 
@@ -279,3 +280,16 @@ The full required-Go suite, client-only core tests, Clippy and both reviews pass
 A 31-second lifecycle fuzz campaign completed 82,982 inputs without a finding.
 Allocation counts remain zero for framing and 59 allocations/14,495 bytes per
 unary call.
+
+
+The dependency-isolation audit found no current leak into the core default graph.
+A new offline consumer check covers core default/minimal/stats/tracing, pool,
+migration, HTTP binary/JSON and combined adapters, without workspace feature
+unification. It checks exact core features and rejects known optional ecosystem,
+codegen and test dependencies where disallowed. All nine local cases pass;
+deliberately introduced server-feature, HTTP and JSON leaks were rejected.
+The check is wired into each platform CI job after the all-feature build. Those
+remote executions remain unverified.
+The required-Go workspace suite and Clippy pass after adding the check. Both
+reviews found no actionable issue; the explicit dependency list must be extended
+when new optional packages are introduced.

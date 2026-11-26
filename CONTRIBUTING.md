@@ -23,3 +23,10 @@ Run the pool pending-call counter models with
 `RUSTFLAGS='--cfg drpc_loom' cargo test -p drpc --lib --features pool accounting::tests`.
 This substitutes Loom atomics in the implementation under test. Tokio notification
 and cancellation behavior are covered separately by paused-runtime tests.
+
+After building the workspace with all features, run
+`python3 scripts/check-features.py` to check isolated consumer dependency graphs.
+It uses the workspace lockfile and local Cargo cache, without network access.
+The cases cover core default/minimal/stats/tracing, pool, migration, HTTP with
+and without JSON, and combined adapters. They check exact core features and keep
+known optional ecosystem, codegen and test dependencies out of minimal consumers.
