@@ -226,3 +226,14 @@ The required-Go workspace suite, Clippy, strict core rustdoc and both reviews
 pass. Twenty-five repeated regression runs passed all 200 scenarios. A 31-second
 flush-fault fuzz campaign completed 232,660 inputs without a finding. The fix
 changes cleanup ordering without adding allocations.
+
+Write-flush acknowledgements and pending-send replies now use the central
+transition function. Normal completion and failed transport cleanup share reply
+precedence, with 2,112 additional exhaustive combinations. A gated runtime test
+checks metadata-to-Invoke sequencing and that open remains pending until Invoke
+flushes. Existing first-terminal and Go flush-outcome traces remain the independent
+oracle; initial invocation, timer expiry and supervisor events are not yet fully
+modeled.
+The full required-Go suite, Clippy and both reviews pass. A 31-second flush-fault
+fuzz campaign completed 219,967 inputs without a finding. Allocation checks remain
+at zero for framing and 59 allocations/14,495 bytes per unary call.

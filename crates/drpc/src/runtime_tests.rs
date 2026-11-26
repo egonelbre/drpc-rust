@@ -2354,3 +2354,64 @@ async fn hard_teardown_drops_transport_before_publishing_call_completion() {
         }
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn open_waits_for_invoke_flush_after_metadata() {
+    for with_metadata in [false, true] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let gate = Gate::new();
+            gate.flush.store(1, Ordering::SeqCst);
+            let (io, peer) = tokio::io::duplex(256);
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                ConnectionOptions::default(),
+            )
+            .unwrap();
+            let mut peer = Peer::new(peer);
+            let mut options = CallOptions::default();
+            if with_metadata {
+                options
+                    .metadata
+                    .insert(Bytes::from_static(b"key"), Bytes::from_static(b"value"));
+            }
+            let opening_client = client.clone();
+            let opening = tokio::spawn(async move { opening_client.open("/flush", options).await });
+            gate.blocked.notified().await;
+            assert!(!opening.is_finished());
+            if with_metadata {
+                assert_eq!(peer.recv().await.kind, Kind::InvokeMetadata);
+                // Release only metadata's flush. Block Invoke's write, then
+                // admit it with the flush gate closed again.
+                gate.remaining.store(0, Ordering::SeqCst);
+                gate.flush.store(0, Ordering::SeqCst);
+                gate.allow(0);
+                gate.blocked.notified().await;
+                assert!(!opening.is_finished());
+                gate.flush.store(1, Ordering::SeqCst);
+                gate.allow(usize::MAX);
+                gate.blocked.notified().await;
+            }
+            let invoke = peer.recv().await;
+            assert_eq!(invoke.kind, Kind::Invoke);
+            assert_eq!(invoke.data, "/flush");
+            assert!(
+                !opening.is_finished(),
+                "Invoke bytes do not acknowledge its flush"
+            );
+            gate.flush.store(0, Ordering::SeqCst);
+            gate.allow(usize::MAX);
+            let mut stream = opening.await.unwrap().unwrap();
+            peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+            assert!(stream.recv().await.unwrap().is_none());
+            stream.close_send().await.unwrap();
+            stream.finish().await.unwrap();
+            assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+            client.shutdown().await.unwrap();
+        })
+        .await
+        .expect("Invoke flush acknowledgement stalled");
+    }
+}

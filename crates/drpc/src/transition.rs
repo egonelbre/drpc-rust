@@ -14,6 +14,12 @@ pub(crate) struct State {
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
+    Flushed(Kind),
+    SendResult {
+        failed: bool,
+        interrupted: bool,
+        remote_cancelled: bool,
+    },
     Remote {
         kind: Kind,
         control: bool,
@@ -60,11 +66,44 @@ pub(crate) enum Effect {
     DiscardRemote,
     WriteCancel,
     Finish,
+    InvokeReady,
+    MetadataReady,
+    CancelComplete,
+    SendComplete,
+    SendCancelled,
+    SendInterrupted,
+    SendFailed,
 }
 
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
     match event {
+        Event::Flushed(kind) => match kind {
+            Kind::Invoke => InvokeReady,
+            Kind::InvokeMetadata => MetadataReady,
+            Kind::Cancel => CancelComplete,
+            Kind::Reserved
+            | Kind::Message
+            | Kind::Error
+            | Kind::Close
+            | Kind::CloseSend
+            | Kind::Unknown(_) => Ignore,
+        },
+        Event::SendResult {
+            failed,
+            interrupted,
+            remote_cancelled,
+        } => {
+            if remote_cancelled {
+                SendCancelled
+            } else if failed {
+                SendFailed
+            } else if interrupted {
+                SendInterrupted
+            } else {
+                SendComplete
+            }
+        }
         Event::Progress {
             boundary,
             remote_stop,
@@ -151,6 +190,61 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[test]
+    fn write_completion_in_every_half_state() {
+        let flushed = [
+            Ignore,
+            InvokeReady,
+            Ignore,
+            Ignore,
+            CancelComplete,
+            Ignore,
+            Ignore,
+            MetadataReady,
+        ];
+        // Row bits: failed, interrupted, remote cancellation. Cancellation
+        // wins over failure; failure wins over a discarded suffix. A remote
+        // Close/Error alone does not turn a completed send into an error.
+        let replies = [
+            SendComplete,
+            SendFailed,
+            SendInterrupted,
+            SendFailed,
+            SendCancelled,
+            SendCancelled,
+            SendCancelled,
+            SendCancelled,
+        ];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for number in 0..=u8::MAX {
+                assert_eq!(
+                    transition(state, Event::Flushed(Kind::from_number(number))),
+                    flushed.get(number as usize).copied().unwrap_or(Ignore),
+                    "flush state={bits} kind={number}"
+                );
+            }
+            for (row, expected) in replies.into_iter().enumerate() {
+                assert_eq!(
+                    transition(
+                        state,
+                        Event::SendResult {
+                            failed: row & 1 != 0,
+                            interrupted: row & 2 != 0,
+                            remote_cancelled: row & 4 != 0,
+                        }
+                    ),
+                    expected,
+                    "send result state={bits} row={row}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn progress_and_finish_in_every_half_state() {

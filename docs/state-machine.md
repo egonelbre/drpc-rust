@@ -78,7 +78,7 @@ not make the failed transport reusable.
 
 `transition::transition` is the allocation-free decision function for accepted
 local commands, packets on the active stream ID, cancellation requests, packet
-boundary interruption and finish readiness. Its
+boundary interruption, finish readiness and write completion. Its
 packet/command completeness test checks
 all eight combinations of the two half-close bits and terminal bit against all
 256 kind values, with both remote control-bit values (6,144 decisions). Expected
@@ -99,8 +99,14 @@ cancellation emits Cancel there, without replacing a pending Cancel. A stream
 cannot finish while a write/flush, inbound delivery or handler remains active.
 A quiescent panicked handler destroys the connection instead of permitting reuse.
 
-This is not yet an exhaustive lifecycle model. Stream-ID routing, invocation,
-flush result publication, cancellation timer expiry and supervisor shutdown remain in
+Write completion adds 2,112 cases for metadata/Invoke/Cancel flush effects and
+send-reply precedence. Remote cancellation wins over write failure, which wins
+over interruption; otherwise a flushed send succeeds independently of the call
+terminal result. Metadata advances to Invoke only after flush, and Invoke
+acknowledges open only after its own flush. Gated runtime tests check both phases.
+
+This is not yet an exhaustive lifecycle model. Stream-ID routing, initial
+invocation, cancellation timer expiry and supervisor shutdown remain in
 the driver and are covered by scenario and fault-schedule tests. In particular,
 a terminal decision does not imply that a pending flush has finished.
 

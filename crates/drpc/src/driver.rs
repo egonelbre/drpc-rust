@@ -145,9 +145,30 @@ impl Active {
             | Effect::SoftCancel
             | Effect::DiscardRemote
             | Effect::WriteCancel
-            | Effect::Finish => {}
+            | Effect::Finish
+            | Effect::InvokeReady
+            | Effect::MetadataReady
+            | Effect::CancelComplete
+            | Effect::SendComplete
+            | Effect::SendCancelled
+            | Effect::SendInterrupted
+            | Effect::SendFailed => {}
         }
         Ok(effect)
+    }
+    fn send_result(&self, interrupted: bool, failure: Option<&Error>) -> Result<(), Error> {
+        match self.decision(StreamEvent::SendResult {
+            failed: failure.is_some(),
+            interrupted,
+            remote_cancelled: self.remote_stop
+                && matches!(self.state.terminal.get(), Some(Err(Error::Cancelled))),
+        }) {
+            Effect::SendComplete => Ok(()),
+            Effect::SendCancelled => Err(Error::Cancelled),
+            Effect::SendInterrupted => Err(self.state.send_error()),
+            Effect::SendFailed => Err(failure.cloned().unwrap_or(Error::Closed)),
+            _ => Err(Error::Protocol("invalid send completion decision")),
+        }
     }
     fn packet(&mut self, kind: Kind, data: Bytes) -> Result<Packet, Error> {
         self.next_message = self
@@ -698,31 +719,26 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .as_mut()
                     .ok_or(Error::Protocol("write without active stream"))?;
                 if let Some(pending) = active.pending.take() {
-                    if pending.kind == Kind::Cancel {
-                        active.report_cancel(&mut self.options.observer, CancelOutcome::Clean);
-                        active.cancel_reason = None;
-                        active.cancel_deadline = None;
-                    }
-                    if pending.kind == Kind::InvokeMetadata {
-                        active.setup = active.invoke.take().map(|path| (Kind::Invoke, path));
-                    }
-                    if pending.kind == Kind::Invoke {
-                        active.invoked = true;
-                        if let Some((reply, stream)) = active.opened.take() {
-                            let _ = reply.send(Ok(stream));
+                    match active.decision(StreamEvent::Flushed(pending.kind)) {
+                        Effect::CancelComplete => {
+                            active.report_cancel(&mut self.options.observer, CancelOutcome::Clean);
+                            active.cancel_reason = None;
+                            active.cancel_deadline = None;
                         }
+                        Effect::MetadataReady => {
+                            active.setup = active.invoke.take().map(|path| (Kind::Invoke, path));
+                        }
+                        Effect::InvokeReady => {
+                            active.invoked = true;
+                            if let Some((reply, stream)) = active.opened.take() {
+                                let _ = reply.send(Ok(stream));
+                            }
+                        }
+                        Effect::Ignore => {}
+                        _ => return Poll::Ready(Err(Error::Protocol("invalid flush decision"))),
                     }
                     if let Some(reply) = pending.reply {
-                        let result = if active.remote_stop
-                            && matches!(active.state.terminal.get(), Some(Err(Error::Cancelled)))
-                        {
-                            Err(Error::Cancelled)
-                        } else if pending.interrupted {
-                            Err(active.state.send_error())
-                        } else {
-                            Ok(())
-                        };
-                        let _ = reply.send(result);
+                        let _ = reply.send(active.send_result(pending.interrupted, None));
                     }
                 }
                 Poll::Ready(Ok(()))
@@ -926,7 +942,7 @@ impl<T> Drop for Driver<T> {
                 active.report_cancel(&mut self.options.observer, CancelOutcome::Failed);
             }
             #[cfg(feature = "server")]
-            if let Some(handler) = active.handler {
+            if let Some(handler) = active.handler.take() {
                 handler.abort();
             }
             active.state.finish(reason.clone());
@@ -939,20 +955,13 @@ impl<T> Drop for Driver<T> {
                     },
                 );
             }
-            if let Some((reply, _)) = active.opened {
+            if let Some((reply, _)) = active.opened.take() {
                 let _ = reply.send(Err(reason.clone()));
             }
-            if let Some(pending) = active.pending
+            if let Some(pending) = active.pending.take()
                 && let Some(reply) = pending.reply
             {
-                let send_reason = if active.remote_stop
-                    && matches!(active.state.terminal.get(), Some(Err(Error::Cancelled)))
-                {
-                    Error::Cancelled
-                } else {
-                    reason.clone()
-                };
-                let _ = reply.send(Err(send_reason));
+                let _ = reply.send(active.send_result(pending.interrupted, Some(&reason)));
             }
         }
         self.opens.close();
