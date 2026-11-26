@@ -536,3 +536,12 @@ reservation. Exact peer packet kinds, payloads and IDs prove it emits nothing an
 consumes no ID; marker delivery, clean finish and stream-2 reuse prove it leaves
 the stream usable. All 100 repetitions (400 cases), required-Go workspace tests,
 client-only tests, Clippy and both reviews pass. No production path changed.
+
+
+Migration dispatch now has a caller-drop trace at full route capacity for both
+named and default routes. With a complete prefix and an occupied delivery slot,
+a 1 ms caller timeout abandons dispatch before its configured 60-second timeout.
+Peer EOF proves the abandoned transport closes; the queued transport remains
+usable, no abandoned item appears later, and the next dispatch succeeds. All 100
+repetitions (200 scenarios), required-Go workspace tests, Clippy and both reviews
+pass. Production routing and write allocations are unchanged.

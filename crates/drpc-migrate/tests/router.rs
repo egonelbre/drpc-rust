@@ -131,3 +131,55 @@ async fn close_wakes_all_shared_acceptors_and_dropping_dispatch_releases_io() {
     .await
     .expect("route closure or canceled dispatch stalled");
 }
+
+#[tokio::test(start_paused = true)]
+async fn abandoned_full_queue_dispatch_drops_only_its_transport() {
+    for named in [false, true] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (router, default) = Router::<DuplexStream, 8>::new(Options {
+                queue_capacity: 1,
+                timeout: Duration::from_secs(60),
+                ..Options::default()
+            })
+            .unwrap();
+            let route = if named {
+                router.register(*DRPC_HEADER).unwrap()
+            } else {
+                default
+            };
+            let prefix: &[u8] = if named { DRPC_HEADER } else { b"GET /one" };
+            let (first, mut first_peer) = input(prefix).await;
+            router.dispatch(first).await.unwrap();
+            let (abandoned, mut abandoned_peer) = input(prefix).await;
+            // The complete prefix is ready, but the sole delivery slot is
+            // occupied. The caller drops dispatch before its own 60s timeout.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), router.dispatch(abandoned))
+                    .await
+                    .is_err()
+            );
+            assert_eq!(abandoned_peer.read(&mut [0]).await.unwrap(), 0);
+            let mut accepted = route.accept().await.unwrap();
+            accepted.write_all(b"first survives").await.unwrap();
+            let mut response = [0; 14];
+            first_peer.read_exact(&mut response).await.unwrap();
+            assert_eq!(&response, b"first survives");
+            let expected: &[u8] = if named { b"" } else { prefix };
+            assert_eq!(read(accepted).await, expected);
+            // No abandoned transport may be delivered after capacity returns.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), route.accept())
+                    .await
+                    .is_err()
+            );
+            let (next, mut next_peer) = input(prefix).await;
+            router.dispatch(next).await.unwrap();
+            assert_eq!(read(route.accept().await.unwrap()).await, expected);
+            assert_eq!(next_peer.read(&mut [0]).await.unwrap(), 0);
+            router.close();
+            assert!(route.accept().await.is_err());
+        })
+        .await
+        .expect("abandoned dispatch leaked a transport or delivery slot");
+    }
+}
