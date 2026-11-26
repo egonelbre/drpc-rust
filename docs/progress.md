@@ -102,6 +102,10 @@ Completed slices:
   typed protobuf/JSON behavior matches 36 Go fixtures. JSON output is bounded in
   both serialization passes and has a one-allocation string encoding baseline.
 
+The requirement index and concrete gaps are tracked in
+[plan-audit.md](plan-audit.md). The chronological entries below remain evidence,
+not a substitute for that audit.
+
 Remaining implementation and audit work:
 
 - Complete the lifecycle model and requirement-by-requirement trace audit.
