@@ -157,3 +157,13 @@ counts; descriptors stayed at 11, net retained allocation at 0–1,472 bytes, an
 RSS at 3.06–3.13 MB. These are macOS results; Linux/Windows and longer-duration
 soaks remain unverified. Deadline expiry before handler entry is classified
 rather than waiting indefinitely for a notification.
+
+Strict rustdoc now passes for all five publishable crates with both default and
+all features, denying warnings and undocumented public items (the intentionally
+hidden conformance wire module remains excluded). HTTP protocol fields gained
+missing docs, and its stale generated-registration note was corrected. Four
+crate-root examples execute as doctests; the Prost build-script example compiles.
+Core and HTTP documentation also pass without default features. A temporary
+standalone Cargo project built the hello proto/build script/source with explicit
+dependencies and printed `Hello, Rust!` over loopback TCP. The required-Go suite
+and Clippy pass; CI now includes strict public-crate rustdoc checking.

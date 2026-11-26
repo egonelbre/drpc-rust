@@ -17,7 +17,12 @@ pub enum Protocol {
     Twirp(Encoding),
     /// Framed messages followed by an in-body status trailer. Text responses
     /// base64-encode each frame separately, including its own padding.
-    GrpcWeb { encoding: Encoding, text: bool },
+    GrpcWeb {
+        /// Message codec selected by the exact content type.
+        encoding: Encoding,
+        /// Whether frames use base64 text rather than binary bytes.
+        text: bool,
+    },
 }
 impl Protocol {
     /// Select Go's default protocol. Unknown, absent and parameterized content

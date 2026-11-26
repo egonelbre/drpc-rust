@@ -1,5 +1,30 @@
 //! Keyed caching of DRPC connections. Limits bound cached connections, not RPC
 //! concurrency. Checked-out connections are owned by the caller until returned.
+//!
+//! Prefer [`Pool::get`] for a logical client that acquires and returns connections
+//! around calls. [`PooledStream::finish`] also waits for its connection to return
+//! to the cache. The lower-level [`Pool::take`] and [`Pool::put`] methods let the
+//! application manage that ownership explicitly, as this cache-only example shows:
+//!
+//! ```
+//! use drpc::{Client, ConnectionOptions};
+//! use drpc_pool::{Options, Pool};
+//!
+//! # #[tokio::main(flavor = "current_thread")]
+//! # async fn main() -> Result<(), drpc::Error> {
+//! let pool = Pool::new(Options {
+//!     capacity: Some(8), key_capacity: Some(2), ..Options::default()
+//! })?;
+//! let (io, _peer) = tokio::io::duplex(64);
+//! let connection = Client::attach(io, ConnectionOptions::default())?;
+//! // Return only idle connections, with no other clone being used by a caller.
+//! pool.put("backend", connection);
+//! let connection = pool.take(&"backend").expect("cached connection");
+//! assert!(pool.take(&"backend").is_none());
+//! connection.shutdown().await?;
+//! # Ok(())
+//! # }
+//! ```
 #![deny(missing_docs)]
 
 use drpc::{Client, Error};

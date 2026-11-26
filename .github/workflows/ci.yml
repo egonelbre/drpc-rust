@@ -21,6 +21,9 @@ jobs:
           path: target/upstream-drpc
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo doc -p drpc -p drpc-build -p drpc-pool -p drpc-migrate -p drpc-http --all-features --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
       - shell: bash
         run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh
       - run: cargo test --workspace --all-features

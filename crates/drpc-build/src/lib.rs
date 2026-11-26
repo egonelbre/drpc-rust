@@ -1,5 +1,24 @@
 //! Generate typed DRPC clients and servers through Prost's descriptor pipeline.
 //! Generated applications depend on `drpc`, `prost`, and `bytes`.
+//!
+//! Install the generator in a Cargo build script. Message definitions remain
+//! owned by Prost; its extern paths and other configuration stay available.
+//!
+//! ```no_run
+//! # fn main() -> std::io::Result<()> {
+//! drpc_build::configure()
+//!     .include_file("bindings.rs")
+//!     .compile_protos(&["proto/service.proto"], &["proto"])?;
+//! # Ok(())
+//! # }
+//! ```
+//!
+//! Include the generated `bindings.rs` from `OUT_DIR` in the application. It
+//! contains package modules with typed clients, service traits and `register`.
+//! Use [`configure_http`] to additionally emit `register_http` for unary and
+//! server-streaming HTTP; that generated code also requires `drpc-http` and a
+//! message-specific JSON codec. The default generator adds no HTTP dependency.
+#![deny(missing_docs)]
 use std::path::Path;
 mod generate;
 pub use generate::{generate_service, generate_service_with_http};
