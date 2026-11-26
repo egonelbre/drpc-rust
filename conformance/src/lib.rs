@@ -7,3 +7,8 @@ pub mod generated {
 
 /// Shared handlers for Rust and Go interoperability tests.
 pub mod fixture;
+
+/// Opt-in HTTP generation, including keyword/imported/extern compile fixtures.
+pub mod http_generated {
+    include!(concat!(env!("OUT_DIR"), "/http/bindings.rs"));
+}

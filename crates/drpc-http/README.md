@@ -1,8 +1,8 @@
 # drpc-http
 
 HTTP support lives outside the core DRPC transport. This crate exposes
-metadata headers, content-type selection and grpc-web frame primitives. Unary Twirp and grpc-web dispatch use `service::Mux`. Generated service
-registration is still being implemented.
+metadata headers, content-type selection and grpc-web frame primitives. Unary Twirp and grpc-web dispatch use `service::Mux`. Opt-in generated service
+registration uses `drpc_build::configure_http()`.
 
 `metadata::encode_entry` appends into a reusable byte vector. It escapes binary
 bytes and whitespace so the result survives HTTP header validation and trimming.
@@ -138,3 +138,36 @@ those cases, then proves incremental delivery by gating the handler's second sen
 on client receipt of its first. The allocation benchmark emits 1,024 static binary
 messages and a trailer with four allocations after response construction (channel
 and polling overhead); binary framing still needs no payload concatenation buffer.
+
+For typed registration, replace `drpc_build::configure()` with
+`drpc_build::configure_http()` in the application build script and add `drpc-http`
+to its runtime dependencies. Generated `register` and `register_http` accept the
+same service trait implementation. Unary and server-streaming HTTP methods call
+that implementation directly. Client-streaming and bidirectional HTTP paths return
+code 12; all four shapes remain available through the normal DRPC registration.
+
+`register_http::<_, Codec>(&mut http_mux, service)` takes a stateless JSON codec
+implementing `encoding::JsonCodec<Message>` for each unary/server-stream input and
+output type. Protobuf encoding is generated automatically. Server send wrappers
+use a function pointer for JSON conversion, without boxing an encoder per message.
+Twirp checks its one-message limit before invoking the encoder on a second send.
+
+The optional `json` feature supplies `encoding::SerdeJson`. For protobuf messages,
+generate compatible Serde implementations with `pbjson-build` from the same Prost
+descriptor set; plain `Serialize`/`Deserialize` derives do not provide the complete
+protobuf JSON mapping. The conformance build script demonstrates descriptor
+registration and including generated implementations. Applications using well-known
+types must configure their pbjson-compatible types and Prost extern paths too.
+
+`SerdeJson` bounds input and encoded output at 4 MiB. Encoding first counts bytes,
+then reserves one output buffer; both passes enforce the cap. It performs no
+intermediate JSON tree conversion. A custom serializer runs twice and may itself
+allocate or change its output. The string allocation benchmark measures one output
+allocation and no reallocations. JSON parse error messages are codec-specific;
+JSON whitespace and object ordering need not match Go byte for byte.
+
+Thirty-six typed Go HTTP fixtures cover empty/binary/Unicode payloads, unary and
+server-stream methods, and all six content types. Tests compare response statuses,
+content types, binary payloads, frame order and trailers; JSON payloads are compared
+as values. Compile fixtures include services named `C` and `T`, imported and external
+types, and default/generated HTTP snapshots under denied compiler warnings.

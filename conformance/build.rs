@@ -3,7 +3,7 @@ fn main() -> std::io::Result<()> {
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc unavailable");
     println!("cargo:rustc-env=DRPC_PROTOC={}", protoc.display());
     drpc_build::configure()
-        .protoc_executable(protoc)
+        .protoc_executable(protoc.clone())
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")
         .include_file("bindings.rs")
         .compile_protos(
@@ -12,5 +12,35 @@ fn main() -> std::io::Result<()> {
                 std::path::PathBuf::from("proto"),
                 protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
             ],
-        )
+        )?;
+    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR unavailable"))
+        .join("http");
+    std::fs::create_dir_all(&out)?;
+    let descriptors = out.join("descriptor.bin");
+    drpc_build::configure_http()
+        .protoc_executable(protoc)
+        .out_dir(&out)
+        .file_descriptor_set_path(&descriptors)
+        .extern_path(".external.Timestamp", "::prost_types::Timestamp")
+        .include_file("bindings.rs")
+        .compile_protos(
+            &["proto/echo.proto", "proto/keywords.proto"],
+            &[
+                std::path::PathBuf::from("proto"),
+                protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
+            ],
+        )?;
+    pbjson_build::Builder::new()
+        .out_dir(&out)
+        .register_descriptors(&std::fs::read(descriptors)?)?
+        .build(&[".matrix"])?;
+    // include_file owns the module structure; add Serde inside the matrix module.
+    use std::io::Write;
+    writeln!(
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(out.join("matrix.rs"))?,
+        "#[allow(clippy::useless_borrows_in_formatting)] mod protobuf_json {{ use super::*; include!(concat!(env!(\"OUT_DIR\"), \"/http/matrix.serde.rs\")); }}"
+    )?;
+    Ok(())
 }

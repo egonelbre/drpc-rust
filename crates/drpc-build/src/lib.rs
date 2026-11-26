@@ -2,7 +2,7 @@
 //! Generated applications depend on `drpc`, `prost`, and `bytes`.
 use std::path::Path;
 mod generate;
-pub use generate::generate_service;
+pub use generate::{generate_service, generate_service_with_http};
 
 /// A Prost service generator. Message generation remains owned by Prost.
 #[derive(Default)]
@@ -17,6 +17,28 @@ impl prost_build::ServiceGenerator for ServiceGenerator {
             }
         }
     }
+}
+/// Opt-in generator that also emits direct HTTP registration. Generated code
+/// additionally depends on `drpc-http`; the default generator is unchanged.
+#[derive(Default)]
+pub struct HttpServiceGenerator;
+impl prost_build::ServiceGenerator for HttpServiceGenerator {
+    fn generate(&mut self, service: prost_build::Service, buffer: &mut String) {
+        match generate_service_with_http(&service) {
+            Ok(source) => buffer.push_str(&source),
+            Err(error) => {
+                let message = error.to_string();
+                buffer.push_str(&quote::quote!(compile_error!(#message);).to_string());
+            }
+        }
+    }
+}
+/// Configure Prost with opt-in unary/server-streaming HTTP registration. Supply
+/// a message-specific JSON codec when calling the generated `register_http`.
+pub fn configure_http() -> prost_build::Config {
+    let mut config = prost_build::Config::new();
+    config.service_generator(Box::new(HttpServiceGenerator));
+    config
 }
 /// Return a normal Prost Config with DRPC service generation installed.
 /// Extern paths, type attributes, protoc location, and other Prost options remain available.

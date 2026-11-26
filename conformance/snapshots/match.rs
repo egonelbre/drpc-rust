@@ -96,7 +96,7 @@ pub mod match_drpc {
         }
     }
     ///Register all service paths. Duplicate paths are errors.
-    pub fn register<T: Match + 'static>(
+    pub fn register<T: self::Match + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> Result<(), ::drpc::Error> {
@@ -341,7 +341,7 @@ pub mod edge_cases_drpc {
         }
     }
     ///Register all service paths. Duplicate paths are errors.
-    pub fn register<T: EdgeCases + 'static>(
+    pub fn register<T: self::EdgeCases + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> Result<(), ::drpc::Error> {
@@ -770,7 +770,7 @@ pub mod rpc_123_drpc {
         }
     }
     ///Register all service paths. Duplicate paths are errors.
-    pub fn register<T: _123 + 'static>(
+    pub fn register<T: self::_123 + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> Result<(), ::drpc::Error> {
@@ -786,6 +786,186 @@ pub mod rpc_123_drpc {
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Type = decode(input).map_err(status)?;
                     let output = service._123(ctx, input).await?;
+                    stream.send(encode(&output)).await.map_err(status)?;
+                    Ok(())
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+///Typed DRPC bindings for this service.
+pub mod c_drpc {
+    #[allow(unused_imports)]
+    use ::drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _, RpcStream as _};
+    ///Canonical RPC wire path.
+    pub const ECHO_RPC: &str = "/match.C/Echo";
+    #[allow(dead_code)]
+    fn encode<M: ::prost::Message>(message: &M) -> ::bytes::Bytes {
+        message.encode_to_vec().into()
+    }
+    #[allow(dead_code)]
+    fn decode<M: ::prost::Message + Default>(bytes: ::bytes::Bytes) -> Result<M, ::drpc::Error> {
+        M::decode(bytes).map_err(|error| ::drpc::Error::Decode(error.to_string().into()))
+    }
+    #[allow(dead_code)]
+    fn status(error: ::drpc::Error) -> ::drpc::Status {
+        match error {
+            ::drpc::Error::Remote(status) => status,
+            other => ::drpc::Status::new(0, other.to_string()),
+        }
+    }
+    ///Cloneable typed client over a DRPC connection adapter.
+    #[derive(Clone)]
+    pub struct CClient<C: ::drpc::RpcConnection = ::drpc::Client> {
+        conn: C,
+        options: ::drpc::CallOptions,
+    }
+    impl<C: ::drpc::RpcConnection> CClient<C> {
+        ///Wrap an existing DRPC connection.
+        pub fn new(conn: C) -> Self {
+            Self {
+                conn,
+                options: ::drpc::CallOptions::default(),
+            }
+        }
+        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
+            self.options = options;
+            self
+        }
+        ///Invoke one request/response RPC. Dropping cancels the owned call.
+        pub async fn echo(&self, input: &super::Type) -> Result<super::Type, ::drpc::Error> {
+            decode(
+                self.conn
+                    .unary(
+                        ::bytes::Bytes::from_static(ECHO_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
+                    .await?,
+            )
+        }
+    }
+    ///Implement service methods; omitted methods return code 12.
+    pub trait C: Send + Sync {
+        ///Handle a unary RPC.
+        fn echo(
+            &self,
+            _ctx: ::drpc::Ctx,
+            _input: super::Type,
+        ) -> impl ::core::future::Future<Output = Result<super::Type, ::drpc::Status>> + Send
+        {
+            async { Err(::drpc::Status::new(12, "method not implemented")) }
+        }
+    }
+    ///Register all service paths. Duplicate paths are errors.
+    pub fn register<T: self::C + 'static>(
+        mux: &mut ::drpc::Mux,
+        service: ::std::sync::Arc<T>,
+    ) -> Result<(), ::drpc::Error> {
+        {
+            let service = service.clone();
+            mux.register(ECHO_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                let service = service.clone();
+                async move {
+                    let input = stream
+                        .recv()
+                        .await
+                        .map_err(status)?
+                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                    let input: super::Type = decode(input).map_err(status)?;
+                    let output = service.echo(ctx, input).await?;
+                    stream.send(encode(&output)).await.map_err(status)?;
+                    Ok(())
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+///Typed DRPC bindings for this service.
+pub mod t_drpc {
+    #[allow(unused_imports)]
+    use ::drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _, RpcStream as _};
+    ///Canonical RPC wire path.
+    pub const ECHO_RPC: &str = "/match.T/Echo";
+    #[allow(dead_code)]
+    fn encode<M: ::prost::Message>(message: &M) -> ::bytes::Bytes {
+        message.encode_to_vec().into()
+    }
+    #[allow(dead_code)]
+    fn decode<M: ::prost::Message + Default>(bytes: ::bytes::Bytes) -> Result<M, ::drpc::Error> {
+        M::decode(bytes).map_err(|error| ::drpc::Error::Decode(error.to_string().into()))
+    }
+    #[allow(dead_code)]
+    fn status(error: ::drpc::Error) -> ::drpc::Status {
+        match error {
+            ::drpc::Error::Remote(status) => status,
+            other => ::drpc::Status::new(0, other.to_string()),
+        }
+    }
+    ///Cloneable typed client over a DRPC connection adapter.
+    #[derive(Clone)]
+    pub struct TClient<C: ::drpc::RpcConnection = ::drpc::Client> {
+        conn: C,
+        options: ::drpc::CallOptions,
+    }
+    impl<C: ::drpc::RpcConnection> TClient<C> {
+        ///Wrap an existing DRPC connection.
+        pub fn new(conn: C) -> Self {
+            Self {
+                conn,
+                options: ::drpc::CallOptions::default(),
+            }
+        }
+        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
+            self.options = options;
+            self
+        }
+        ///Invoke one request/response RPC. Dropping cancels the owned call.
+        pub async fn echo(&self, input: &super::Type) -> Result<super::Type, ::drpc::Error> {
+            decode(
+                self.conn
+                    .unary(
+                        ::bytes::Bytes::from_static(ECHO_RPC.as_bytes()),
+                        self.options.clone(),
+                        encode(input),
+                    )
+                    .await?,
+            )
+        }
+    }
+    ///Implement service methods; omitted methods return code 12.
+    pub trait T: Send + Sync {
+        ///Handle a unary RPC.
+        fn echo(
+            &self,
+            _ctx: ::drpc::Ctx,
+            _input: super::Type,
+        ) -> impl ::core::future::Future<Output = Result<super::Type, ::drpc::Status>> + Send
+        {
+            async { Err(::drpc::Status::new(12, "method not implemented")) }
+        }
+    }
+    ///Register all service paths. Duplicate paths are errors.
+    pub fn register<T: self::T + 'static>(
+        mux: &mut ::drpc::Mux,
+        service: ::std::sync::Arc<T>,
+    ) -> Result<(), ::drpc::Error> {
+        {
+            let service = service.clone();
+            mux.register(ECHO_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                let service = service.clone();
+                async move {
+                    let input = stream
+                        .recv()
+                        .await
+                        .map_err(status)?
+                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                    let input: super::Type = decode(input).map_err(status)?;
+                    let output = service.echo(ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }

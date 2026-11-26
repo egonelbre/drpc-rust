@@ -30,6 +30,17 @@ fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
 /// Services occupy separate modules; method names colliding with client helpers
 /// receive deterministic suffixes. RPC wire paths always retain their proto names.
 pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
+    generate(service, false)
+}
+
+/// Generate opt-in HTTP registration alongside the normal DRPC bindings.
+/// Unary and server-streaming methods reuse the service trait; client-streaming
+/// HTTP paths explicitly return code 12. JSON conversion is supplied by a codec.
+pub fn generate_service_with_http(service: &prost_build::Service) -> syn::Result<String> {
+    generate(service, true)
+}
+
+fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
     let mut module_name = format!("{}_drpc", service.name.to_snake_case());
     if module_name.starts_with(|c: char| c.is_ascii_digit()) {
         module_name.insert_str(0, "rpc_");
@@ -48,6 +59,9 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
     let mut client_methods = Vec::new();
     let mut trait_methods = Vec::new();
     let mut registrations = Vec::new();
+    let mut http_registrations = Vec::new();
+    let mut codec_bounds = Vec::new();
+    let mut codec_types = HashSet::new();
     let mut wrappers = Vec::new();
     let mut constants = Vec::new();
     for method in &service.methods {
@@ -61,7 +75,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
             if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
                 prefix.insert_str(0, "Rpc");
             }
-            let generated_types = [
+            let mut generated_types: Vec<_> = [
                 "ClientRecv",
                 "ClientSend",
                 "ClientStream",
@@ -70,7 +84,12 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 "ServerSend",
                 "ServerStream",
             ]
-            .map(|suffix| format!("{prefix}{suffix}"));
+            .map(|suffix| format!("{prefix}{suffix}"))
+            .into_iter()
+            .collect();
+            if http {
+                generated_types.push(format!("{prefix}ServerSendInner"));
+            }
             if !names.contains(&name.to_string())
                 && !prefixes.contains(&prefix)
                 && generated_types
@@ -96,6 +115,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
         let server_recv = format_ident!("{prefix}ServerRecv");
         let server_send = format_ident!("{prefix}ServerSend");
         let server_bidi = format_ident!("{prefix}ServerStream");
+        let http_inner = format_ident!("{prefix}ServerSendInner");
         let unimplemented =
             quote!(async { Err(::drpc::Status::new(12, "method not implemented")) });
         let decode_input = quote! {
@@ -121,7 +141,13 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
             ),
             (false, true) => {
                 wrappers.push(recv_wrapper(&client_recv, &output, false));
-                wrappers.push(send_wrapper(&server_send, &output, true));
+                let server_inner = if http {
+                    wrappers.push(http_send_wrapper(&server_send, &http_inner, &output));
+                    quote!(inner: #http_inner::Drpc(inner))
+                } else {
+                    wrappers.push(send_wrapper(&server_send, &output, true));
+                    quote!(inner)
+                };
                 (
                     quote! {
                         #[doc = "Invoke a server stream. Dropping the result cancels the call."]
@@ -135,7 +161,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                         #[doc = "Handle a request with streamed responses."]
                         fn #name(&self,_ctx: ::drpc::Ctx,_input:#input,_output:#server_send)->impl ::core::future::Future<Output=Result<(),::drpc::Status>>+Send {#unimplemented}
                     },
-                    quote! {#decode_input let (inner,_)=stream.split();service.#name(ctx,input,#server_send{inner}).await},
+                    quote! {#decode_input let (inner,_)=stream.split();service.#name(ctx,input,#server_send{#server_inner}).await},
                 )
             }
             (true, false) => {
@@ -201,6 +227,45 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
                 )
             }
         };
+        if http {
+            if method.client_streaming {
+                http_registrations.push(quote! {
+                    mux.register(#constant, |_,_,_| async { Err(::drpc_http::service::RpcError::new(12,"HTTP client streaming is not supported")) })?;
+                });
+            } else {
+                for message in [&input, &output] {
+                    if codec_types.insert(quote!(#message).to_string()) {
+                        codec_bounds.push(quote!(::drpc_http::encoding::JsonCodec<#message>));
+                    }
+                }
+                let invocation = if method.server_streaming {
+                    quote! {
+                        mux.register_stream(#constant, move |ctx, encoding, input, sender| {
+                            let service = service.clone();
+                            async move {
+                                let input: #input = http_decode::<#input,C>(input, encoding)?;
+                                let ctx = ::drpc::Ctx { metadata:ctx.metadata, cancellation:ctx.cancellation };
+                                let output = #server_send { inner: #http_inner::Http { sender, encoding, encode:http_encode::<#output,C> } };
+                                service.#name(ctx,input,output).await.map_err(Into::into)
+                            }
+                        })?;
+                    }
+                } else {
+                    quote! {
+                        mux.register(#constant, move |ctx, encoding, input| {
+                            let service = service.clone();
+                            async move {
+                                let input: #input = http_decode::<#input,C>(input, encoding)?;
+                                let ctx = ::drpc::Ctx { metadata:ctx.metadata, cancellation:ctx.cancellation };
+                                let output = service.#name(ctx,input).await?;
+                                http_encode::<#output,C>(&output,encoding).map_err(Into::into)
+                            }
+                        })?;
+                    }
+                };
+                http_registrations.push(quote! {{ let service = service.clone(); #invocation }});
+            }
+        }
         client_methods.push(client_method);
         trait_methods.push(trait_method);
         registrations.push(quote! {{
@@ -210,6 +275,29 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
             })?;
         }});
     }
+    let http_helpers = if http {
+        quote! {
+            #[allow(dead_code)]
+            fn http_decode<M: ::prost::Message+Default,C: ::drpc_http::encoding::JsonCodec<M>>(input: ::bytes::Bytes, encoding: ::drpc_http::protocol::Encoding)->Result<M,::drpc::Status> {
+                match encoding { ::drpc_http::protocol::Encoding::Protobuf => decode(input).map_err(status), ::drpc_http::protocol::Encoding::Json => C::decode(&input) }
+            }
+            #[allow(dead_code)]
+            fn http_encode<M: ::prost::Message,C: ::drpc_http::encoding::JsonCodec<M>>(message:&M, encoding: ::drpc_http::protocol::Encoding)->Result<::bytes::Bytes,::drpc::Status> {
+                match encoding {
+                    ::drpc_http::protocol::Encoding::Protobuf => {
+                        if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE { return Err(::drpc::Status::new(0,"response message too large")); }
+                        Ok(encode(message))
+                    },
+                    ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                }
+            }
+            #[doc = "Register unary/server-streaming HTTP paths using the supplied JSON codec. Client-streaming paths return code 12."]
+            pub fn register_http<T:self::#trait_name+'static,C>(mux:&mut ::drpc_http::service::Mux,service: ::std::sync::Arc<T>)->Result<(),::drpc::Error>
+            where C:Send+Sync+'static #(+ #codec_bounds)* { #(#http_registrations)* Ok(()) }
+        }
+    } else {
+        quote!()
+    };
     let tokens = quote! {
         #[doc = "Typed DRPC bindings for this service."]
         pub mod #module {
@@ -237,9 +325,10 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
             #[doc = "Implement service methods; omitted methods return code 12."]
             pub trait #trait_name:Send+Sync {#(#trait_methods)*}
             #[doc = "Register all service paths. Duplicate paths are errors."]
-            pub fn register<T:#trait_name+'static>(mux:&mut ::drpc::Mux,service: ::std::sync::Arc<T>)->Result<(),::drpc::Error>{
+            pub fn register<T:self::#trait_name+'static>(mux:&mut ::drpc::Mux,service: ::std::sync::Arc<T>)->Result<(),::drpc::Error>{
                 #(#registrations)* Ok(())
             }
+            #http_helpers
             #(#wrappers)*
         }
     };
@@ -392,6 +481,30 @@ fn bidi_wrapper(
             pub async fn finish(&self)->Result<(),#error>{#finish}
             #[doc = "Transfer independently spawnable owned halves."]
             pub fn split(self)->#halves{let (send,recv)=self.inner.split();(#send{inner:send},#recv{inner:recv})}
+        }
+    }
+}
+
+fn http_send_wrapper(name: &syn::Ident, inner: &syn::Ident, message: &syn::Type) -> TokenStream {
+    quote! {
+        enum #inner {
+            Drpc(::drpc::SendHalf),
+            Http { sender: ::drpc_http::stream::Sender, encoding: ::drpc_http::protocol::Encoding, encode:fn(&#message,::drpc_http::protocol::Encoding)->Result<::bytes::Bytes,::drpc::Status> },
+        }
+        #[doc = "Typed server output over DRPC or HTTP, preserving the service method signature."]
+        pub struct #name { inner: #inner }
+        impl #name {
+            #[doc = "Send one encoded response with backpressure. Accepted DRPC sends survive dropping this future; a pending HTTP send is not queued if its future is dropped."]
+            pub async fn send(&mut self,message:&#message)->Result<(),::drpc::Status> {
+                match &mut self.inner {
+                    #inner::Drpc(inner) => inner.send(encode(message)).await.map_err(status),
+                    #inner::Http { sender,encoding,encode } => sender.send_with(|| encode(message,*encoding).map_err(Into::into)).await.map_err(|error|::drpc::Status::new(error.code,error.message)),
+                }
+            }
+            #[doc = "Half-close DRPC output; accepted closes survive dropping this future. HTTP CloseSend completes immediately as a no-op like Go's HTTP stream."]
+            pub async fn close_send(&mut self)->Result<(),::drpc::Status> {
+                match &mut self.inner { #inner::Drpc(inner) => inner.close_send().await.map_err(status), #inner::Http { .. } => Ok(()) }
+            }
         }
     }
 }

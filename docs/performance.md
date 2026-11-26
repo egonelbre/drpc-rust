@@ -131,3 +131,11 @@ bytes changed by -352 to 1,088 bytes and resident memory stayed between 2.92 and
 3.00 MB. Linux and Windows sampling is configured in scheduled CI but has not
 been executed locally. The existing 200,000-call duplex stress test exercises a
 different workload: many calls on reused connections rather than socket churn.
+
+The optional HTTP JSON codec preflights length before allocating its output. Its
+string encoding benchmark measures one allocation and zero reallocations per
+message. Custom serializers and protobuf JSON field helpers may allocate too;
+this is not a universal allocation count for every message type. Binary framing
+continues to borrow payloads and keep headers inline. Generated HTTP registration
+uses an encoding function pointer in each server send wrapper, without allocating
+an encoder object per send.

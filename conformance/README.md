@@ -109,3 +109,10 @@ zero/one/three messages, and success/error completion. It includes Twirp's secon
 send `EOF` behavior. A real TCP connection repeats the fixtures, then gates the
 second message on client receipt of the first to detect accidental buffering of
 the whole handler output. Codec conversion remains passthrough at this seam.
+
+`http-typed` emits 36 exchanges through Go's generated Echo service and protojson
+codec. `vectors/http-typed.jsonl` is checked by `generated_http`: binary data and
+trailers are exact, JSON payloads are compared as values because protojson may vary
+whitespace. Refresh with `target/conformance/go-oracle http-typed` after preparing
+the pinned oracle. The optional HTTP generator is also compiled alongside the
+normal generator with imported/extern/keyword and service-name collision cases.

@@ -107,3 +107,8 @@ varies message counts and terminal errors, and drops bodies between frames. It
 checks response bounds, optional exact size hints, final termination and context
 cancellation on both completion and early drop. The local ASan campaign completed
 185,709 inputs in 31 seconds without failure.
+
+The `http_framing` target also exercises the optional bounded Serde JSON codec.
+A local 31-second run completed 397,511 inputs after finding and fixing a finite
+float round-trip discrepancy with serde_json's default parsing mode. The codec
+now enables `float_roundtrip`; `tests/encoding.rs` retains the failing value.

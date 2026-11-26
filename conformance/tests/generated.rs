@@ -178,6 +178,14 @@ fn generated_api_matches_formatted_snapshots() {
             include_str!(concat!(env!("OUT_DIR"), "/r#match.rs")),
             include_str!("../snapshots/match.rs"),
         ),
+        (
+            include_str!(concat!(env!("OUT_DIR"), "/http/matrix.rs")),
+            include_str!("../snapshots/http-matrix.rs"),
+        ),
+        (
+            include_str!(concat!(env!("OUT_DIR"), "/http/r#match.rs")),
+            include_str!("../snapshots/http-match.rs"),
+        ),
     ] {
         let mut formatter = Command::new("rustfmt")
             .args(["--edition", "2024", "--emit", "stdout"])

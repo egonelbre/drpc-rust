@@ -25,6 +25,7 @@ pub struct Sender {
     maximum: usize,
     unary: bool,
     sent: bool,
+    encoding_error: Option<RpcError>,
 }
 impl Sender {
     pub(crate) fn channel(maximum: usize, unary: bool) -> (Self, mpsc::Receiver<Bytes>) {
@@ -35,6 +36,7 @@ impl Sender {
                 maximum: maximum.min(crate::grpc_web::MAX_MESSAGE_SIZE),
                 unary,
                 sent: false,
+                encoding_error: None,
             },
             receiver,
         )
@@ -42,9 +44,28 @@ impl Sender {
     /// Queue one already-encoded response message. Encodings live at the service
     /// edge. Size limits are checked before waiting or transferring ownership.
     pub async fn send(&mut self, message: Bytes) -> Result<(), RpcError> {
+        self.send_with(|| Ok(message)).await
+    }
+    /// Encode and queue one response. Twirp checks for a previous send before
+    /// invoking the encoder, matching Go's EOF precedence. A Twirp encoding
+    /// failure is retained and returned on later sends without encoding again.
+    /// Dropping a pending
+    /// future does not enqueue its message; the encoder may already have run.
+    pub async fn send_with(
+        &mut self,
+        encode: impl FnOnce() -> Result<Bytes, RpcError>,
+    ) -> Result<(), RpcError> {
+        if let Some(error) = &self.encoding_error {
+            return Err(error.clone());
+        }
         if self.unary && self.sent {
             return Err(RpcError::new(0, "EOF"));
         }
+        let message = encode().inspect_err(|error| {
+            if self.unary {
+                self.encoding_error = Some(error.clone());
+            }
+        })?;
         if message.len() > self.maximum
             || (!self.unary && message.len() == crate::grpc_web::MAX_MESSAGE_SIZE)
         {

@@ -109,6 +109,10 @@ func execute(q Request) (r Response) {
 	return
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "http-typed" {
+		httpTypedVectors()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "http-stream" {
 		httpStreamVectors()
 		return

@@ -1,0 +1,282 @@
+struct Input(Option<Bytes>);
+impl http_body::Body for Input {
+    type Data = Bytes;
+    type Error = std::convert::Infallible;
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
+        std::task::Poll::Ready(self.0.take().map(|b| Ok(http_body::Frame::data(b))))
+    }
+}
+use bytes::{Buf, Bytes};
+use drpc_conformance::http_generated::matrix::{Payload, echo_drpc::*};
+use drpc_http::{
+    encoding::{JsonCodec, SerdeJson},
+    protocol::{Encoding, Protocol},
+    service::Mux,
+};
+use http_body::Body as _;
+use prost::Message as _;
+use std::{pin::Pin, sync::Arc};
+
+struct Service;
+impl Echo for Service {
+    async fn unary(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
+        Ok(input)
+    }
+    async fn server_stream(
+        &self,
+        _: drpc::Ctx,
+        input: Payload,
+        mut output: ServerStreamServerSend,
+    ) -> Result<(), drpc::Status> {
+        for _ in 0..3 {
+            output.send(&input).await?;
+        }
+        output.close_send().await
+    }
+    async fn client_stream(
+        &self,
+        _: drpc::Ctx,
+        mut input: ClientStreamServerRecv,
+    ) -> Result<Payload, drpc::Status> {
+        let mut body = Vec::new();
+        while let Some(message) = input.recv().await? {
+            body.extend_from_slice(&message.body);
+        }
+        Ok(Payload { body })
+    }
+    async fn bidi(&self, _: drpc::Ctx, mut stream: BidiServerStream) -> Result<(), drpc::Status> {
+        while let Some(message) = stream.recv().await? {
+            stream.send(&message).await?;
+        }
+        Ok(())
+    }
+}
+async fn collect(mut body: drpc_http::body::Body) -> Vec<u8> {
+    let mut result = Vec::new();
+    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
+        let mut data = frame.unwrap().into_data().unwrap();
+        while data.has_remaining() {
+            result.extend_from_slice(data.chunk());
+            let n = data.chunk().len();
+            data.advance(n);
+        }
+    }
+    result
+}
+
+#[tokio::test]
+async fn one_generated_service_implementation_serves_drpc_and_http() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let service = Arc::new(Service);
+        let mut raw = drpc::Mux::new();
+        register(&mut raw, service.clone()).unwrap();
+        let mut http = Mux::new();
+        register_http::<_, SerdeJson>(&mut http, service).unwrap();
+        let input = Payload {
+            body: vec![0, 1, 255],
+        };
+        let (client, peer) = tokio::io::duplex(64);
+        let server = tokio::spawn(drpc::serve_connection(
+            peer,
+            Arc::new(raw),
+            drpc::ServerOptions::default(),
+        ));
+        let conn = drpc::Client::attach(client, drpc::ConnectionOptions::default()).unwrap();
+        let client = EchoClient::new(conn.clone());
+        assert_eq!(client.unary(&input).await.unwrap(), input);
+        let mut responses = client.server_stream(&input).await.unwrap();
+        for _ in 0..3 {
+            assert_eq!(responses.recv().await.unwrap().unwrap(), input);
+        }
+        assert!(responses.recv().await.unwrap().is_none());
+        responses.finish().await.unwrap();
+        let mut requests = client.client_stream().await.unwrap();
+        requests.send(&input).await.unwrap();
+        assert_eq!(requests.finish().await.unwrap(), input);
+        let mut bidi = client.bidi().await.unwrap();
+        bidi.send(&input).await.unwrap();
+        bidi.close_send().await.unwrap();
+        assert_eq!(bidi.recv().await.unwrap().unwrap(), input);
+        assert!(bidi.recv().await.unwrap().is_none());
+        bidi.finish().await.unwrap();
+        for content_type in [
+            "application/proto",
+            "application/json",
+            "application/grpc-web+proto",
+            "application/grpc-web+json",
+            "application/grpc-web-text+proto",
+            "application/grpc-web-text+json",
+        ] {
+            let protocol = Protocol::from_content_type(content_type.as_bytes());
+            let payload = match protocol.encoding() {
+                Encoding::Protobuf => input.encode_to_vec(),
+                Encoding::Json => SerdeJson::encode(&input).unwrap().to_vec(),
+            };
+            let mut wire = Vec::new();
+            match protocol {
+                Protocol::Twirp(_) => wire.extend_from_slice(&payload),
+                Protocol::GrpcWeb { text, .. } => drpc_http::grpc_web::Frame::message(&payload)
+                    .unwrap()
+                    .write_to(&mut wire, text)
+                    .unwrap(),
+            }
+            for path in [UNARY_RPC, SERVER_STREAM_RPC] {
+                let response = http
+                    .handle(
+                        http::Request::builder()
+                            .uri(path)
+                            .header("content-type", content_type)
+                            .body(Input(Some(wire.clone().into())))
+                            .unwrap(),
+                    )
+                    .await
+                    .unwrap();
+                if path == SERVER_STREAM_RPC && matches!(protocol, Protocol::Twirp(_)) {
+                    assert_eq!(response.status(), 500);
+                    continue;
+                }
+                assert_eq!(response.status(), 200);
+                let output = collect(response.into_body()).await;
+                let mut expected = Vec::new();
+                match protocol {
+                    Protocol::Twirp(_) => expected.extend_from_slice(&payload),
+                    Protocol::GrpcWeb { text, .. } => {
+                        for _ in 0..if path == SERVER_STREAM_RPC { 3 } else { 1 } {
+                            drpc_http::grpc_web::Frame::message(&payload)
+                                .unwrap()
+                                .write_to(&mut expected, text)
+                                .unwrap();
+                        }
+                        drpc_http::grpc_web::Frame::trailer(b"grpc-status: 0\r\n", 128)
+                            .unwrap()
+                            .write_to(&mut expected, text)
+                            .unwrap();
+                    }
+                }
+                assert_eq!(output, expected);
+            }
+        }
+        conn.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("generated DRPC/HTTP test timed out");
+}
+
+#[tokio::test]
+async fn http_client_streaming_paths_are_explicitly_unimplemented() {
+    let mut mux = Mux::new();
+    register_http::<_, SerdeJson>(&mut mux, Arc::new(Service)).unwrap();
+    for path in [CLIENT_STREAM_RPC, BIDI_RPC] {
+        let response = mux
+            .handle(
+                http::Request::builder()
+                    .uri(path)
+                    .body(String::new())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 500);
+        assert!(
+            std::str::from_utf8(&collect(response.into_body()).await)
+                .unwrap()
+                .contains("drpcerr(12)")
+        );
+    }
+}
+
+#[derive(Debug, serde::Deserialize)]
+struct Vector {
+    content_type: String,
+    path: String,
+    input: String,
+    status: u16,
+    output_type: String,
+    body: String,
+}
+fn unhex(value: &str) -> Vec<u8> {
+    value
+        .as_bytes()
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
+        .collect()
+}
+// JSON formatting is not a wire guarantee: Go protojson may vary whitespace.
+// Preserve frame flags/order and trailer bytes while normalizing JSON payloads.
+fn normalize(input: &[u8], protocol: Protocol) -> Vec<(u8, Vec<u8>)> {
+    let normalize_payload = |data: &[u8]| match protocol.encoding() {
+        Encoding::Json => {
+            serde_json::to_vec(&serde_json::from_slice::<serde_json::Value>(data).unwrap()).unwrap()
+        }
+        Encoding::Protobuf => data.to_vec(),
+    };
+    match protocol {
+        Protocol::Twirp(_) => vec![(0, normalize_payload(input))],
+        Protocol::GrpcWeb { text, .. } => {
+            let mut binary = Vec::new();
+            if text {
+                use base64::Engine;
+                for quartet in input.chunks(4) {
+                    binary.extend(
+                        base64::engine::general_purpose::STANDARD
+                            .decode(quartet)
+                            .unwrap(),
+                    );
+                }
+            } else {
+                binary.extend_from_slice(input);
+            }
+            let mut result = Vec::new();
+            let mut remaining = binary.as_slice();
+            while !remaining.is_empty() {
+                let frame = drpc_http::grpc_web::decode(remaining, 4 * 1024 * 1024)
+                    .unwrap()
+                    .unwrap();
+                result.push((
+                    frame.flags,
+                    if frame.flags == 0 {
+                        normalize_payload(frame.payload)
+                    } else {
+                        frame.payload.to_vec()
+                    },
+                ));
+                remaining = &remaining[frame.consumed..];
+            }
+            result
+        }
+    }
+}
+#[tokio::test]
+async fn generated_http_matches_pinned_go_typed_service() {
+    let mut mux = Mux::new();
+    register_http::<_, SerdeJson>(&mut mux, Arc::new(Service)).unwrap();
+    for line in include_str!("../vectors/http-typed.jsonl").lines() {
+        let v: Vector = serde_json::from_str(line).unwrap();
+        let request = http::Request::builder()
+            .uri(&v.path)
+            .header("content-type", &v.content_type)
+            .body(Input(Some(unhex(&v.input).into())))
+            .unwrap();
+        let response = mux.handle(request).await.unwrap();
+        assert_eq!(response.status(), v.status, "{v:?}");
+        assert_eq!(response.headers()["content-type"], v.output_type, "{v:?}");
+        let actual = collect(response.into_body()).await;
+        let expected = unhex(&v.body);
+        if v.status != 200 {
+            assert_eq!(actual, expected, "{v:?}");
+        } else {
+            let protocol = Protocol::from_content_type(v.content_type.as_bytes());
+            assert_eq!(
+                normalize(&actual, protocol),
+                normalize(&expected, protocol),
+                "{v:?}"
+            );
+        }
+    }
+}

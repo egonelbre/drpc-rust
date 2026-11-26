@@ -93,11 +93,14 @@ Completed slices:
   rejection and text-input bounds deliberately harden Go behavior.
 - Direct unary HTTP dispatch matches 72 Go exchanges, with a real Hyper/Tokio
   TCP reuse test. Binary response headers stay inline and payloads are shared.
-  Generated HTTP registration remains.
 - Bounded HTTP server streaming matches 36 Go cases, including Twirp fallback.
   Bodies own handler futures; drop/panic/cancelled-send tests verify cleanup.
   Real TCP confirms delivery before handler completion, and static-message
   emission has a measured four-allocation baseline for 1,024 messages.
+
+- Opt-in generated HTTP registration shares the service implementation with DRPC;
+  typed protobuf/JSON behavior matches 36 Go fixtures. JSON output is bounded in
+  both serialization passes and has a one-allocation string encoding baseline.
 
 Still to complete or broaden:
 
@@ -111,7 +114,7 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Generated HTTP registration remains; pool/stats/migration concurrency
+  all-parts scope. Pool/stats/migration concurrency
   and fuzz coverage can continue expanding.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual

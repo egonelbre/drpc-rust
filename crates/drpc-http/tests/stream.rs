@@ -253,3 +253,52 @@ async fn dropping_sender_before_an_independent_await_keeps_handler_wakeups() {
     assert_eq!(&next(&mut body).await.unwrap()[5..], b"grpc-status: 0\r\n");
     assert!(next(&mut body).await.is_none());
 }
+
+#[tokio::test]
+async fn twirp_second_send_rejects_before_encoding() {
+    let mut mux = Mux::new();
+    mux.register_stream("/stream", |_, _, _, mut sender| async move {
+        sender.send(Bytes::from_static(b"first")).await?;
+        let error = sender
+            .send_with(|| panic!("Twirp must check EOF before encoding"))
+            .await
+            .unwrap_err();
+        assert_eq!(error.message, "EOF");
+        Ok(())
+    })
+    .unwrap();
+    let mut body = mux
+        .handle(request("application/proto"))
+        .await
+        .unwrap()
+        .into_body();
+    assert_eq!(next(&mut body).await.unwrap(), b"first".as_slice());
+    assert!(next(&mut body).await.is_none());
+}
+
+#[tokio::test]
+async fn twirp_retains_the_first_encoding_failure() {
+    let mut mux = Mux::new();
+    mux.register_stream("/stream", |_, _, _, mut sender| async move {
+        let first = sender
+            .send_with(|| Err(RpcError::new(7, "encode failed")))
+            .await
+            .unwrap_err();
+        let retry = sender
+            .send_with(|| panic!("must retain Twirp encoding failure"))
+            .await
+            .unwrap_err();
+        assert_eq!(retry.code, first.code);
+        assert_eq!(retry.message, first.message);
+        Err(retry)
+    })
+    .unwrap();
+    let response = mux.handle(request("application/proto")).await.unwrap();
+    assert_eq!(response.status(), 500);
+    let mut body = response.into_body();
+    assert!(
+        std::str::from_utf8(&next(&mut body).await.unwrap())
+            .unwrap()
+            .contains("encode failed")
+    );
+}

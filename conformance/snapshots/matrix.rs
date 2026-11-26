@@ -176,7 +176,7 @@ pub mod echo_drpc {
         }
     }
     ///Register all service paths. Duplicate paths are errors.
-    pub fn register<T: Echo + 'static>(
+    pub fn register<T: self::Echo + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> Result<(), ::drpc::Error> {
@@ -575,7 +575,7 @@ pub mod other_drpc {
         }
     }
     ///Register all service paths. Duplicate paths are errors.
-    pub fn register<T: Other + 'static>(
+    pub fn register<T: self::Other + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> Result<(), ::drpc::Error> {

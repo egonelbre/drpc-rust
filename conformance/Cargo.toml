@@ -8,12 +8,12 @@ publish = false
 
 # Referenced by generated source included from OUT_DIR.
 [package.metadata.cargo-machete]
-ignored = ["prost", "prost-types"]
+ignored = ["prost", "prost-types", "pbjson"]
 
 [dev-dependencies]
+base64 = "0.23.1"
 http = "1"
 http-body = "1"
-drpc-http = { path = "../crates/drpc-http", version = "0.1.0" }
 drpc-migrate = { path = "../crates/drpc-migrate", version = "0.1.0" }
 drpc-pool = { path = "../crates/drpc-pool", version = "0.1.0" }
 drpc = { path = "../crates/drpc", version = "0.1.0", features = ["conformance", "stats"] }
@@ -33,13 +33,17 @@ workspace = true
 features = ["net", "process", "io-util", "rt", "rt-multi-thread", "macros", "time"]
 
 [dependencies]
+drpc-http = { path = "../crates/drpc-http", version = "0.1.0", features = ["json"] }
 prost = "0.14.6"
 prost-types = "0.14.6"
 bytes.workspace = true
 drpc = { path = "../crates/drpc", version = "0.1.0" }
+pbjson = "0.9"
+serde = "1"
 
 [build-dependencies]
 drpc-build = { path = "../crates/drpc-build", version = "0.1.0" }
+pbjson-build = "0.9"
 protoc-bin-vendored = "3"
 
 [dev-dependencies.criterion]
