@@ -1,7 +1,7 @@
-//! Packet, accepted-command and cancellation decisions for an active stream.
+//! Semantic decisions for an active stream.
 //!
 //! This function has no I/O or owned payloads. The driver applies its effects
-//! and retains responsibility for timer registration and flush completion.
+//! and retains responsibility for I/O, timer registration and completion signals.
 use crate::wire::Kind;
 
 #[derive(Clone, Copy)]
@@ -17,6 +17,18 @@ pub(crate) enum Event {
     Remote {
         kind: Kind,
         control: bool,
+    },
+    Progress {
+        boundary: bool,
+        remote_stop: bool,
+        cancelling: bool,
+        cancel_pending: bool,
+    },
+    Finish {
+        pending: bool,
+        inbound: bool,
+        handler: bool,
+        fatal: bool,
     },
     Cancel {
         invoked: bool,
@@ -45,11 +57,42 @@ pub(crate) enum Effect {
     CancelTerminal,
     CancelBusy,
     SoftCancel,
+    DiscardRemote,
+    WriteCancel,
+    Finish,
 }
 
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
     match event {
+        Event::Progress {
+            boundary,
+            remote_stop,
+            cancelling,
+            cancel_pending,
+        } => {
+            if !boundary || !(remote_stop || (cancelling && !cancel_pending)) {
+                Ignore
+            } else if cancelling {
+                WriteCancel
+            } else {
+                DiscardRemote
+            }
+        }
+        Event::Finish {
+            pending,
+            inbound,
+            handler,
+            fatal,
+        } => {
+            if !state.terminal || pending || inbound || handler {
+                Ignore
+            } else if fatal {
+                Protocol("handler panicked")
+            } else {
+                Finish
+            }
+        }
         // Terminal streams still own pending I/O. Cancellation must close
         // that transport rather than abandon the write/flush barrier.
         Event::Cancel {
@@ -108,6 +151,81 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[test]
+    fn progress_and_finish_in_every_half_state() {
+        // Progress columns: boundary unavailable/available. Row bits are
+        // remote-stop, cancellation requested, Cancel already pending.
+        let progress = [
+            [Ignore, Ignore],
+            [Ignore, DiscardRemote],
+            [Ignore, WriteCancel],
+            [Ignore, WriteCancel],
+            [Ignore, Ignore],
+            [Ignore, DiscardRemote],
+            [Ignore, Ignore],
+            [Ignore, WriteCancel],
+        ];
+        // Finish rows: pending write, inbound delivery, handler alive, fatal.
+        // Only fully quiescent terminal streams can finish or report panic.
+        let finish = [
+            Finish,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Protocol("handler panicked"),
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+            Ignore,
+        ];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for (row, expected) in progress.into_iter().enumerate() {
+                for (column, boundary) in [false, true].into_iter().enumerate() {
+                    assert_eq!(
+                        transition(
+                            state,
+                            Event::Progress {
+                                boundary,
+                                remote_stop: row & 1 != 0,
+                                cancelling: row & 2 != 0,
+                                cancel_pending: row & 4 != 0,
+                            }
+                        ),
+                        expected[column],
+                        "progress state={bits} row={row} boundary={boundary}"
+                    );
+                }
+            }
+            for (row, expected) in finish.into_iter().enumerate() {
+                assert_eq!(
+                    transition(
+                        state,
+                        Event::Finish {
+                            pending: row & 1 != 0,
+                            inbound: row & 2 != 0,
+                            handler: row & 4 != 0,
+                            fatal: row & 8 != 0,
+                        }
+                    ),
+                    if bits < 4 { Ignore } else { expected },
+                    "finish state={bits} row={row}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn cancellation_policy_in_every_half_state() {

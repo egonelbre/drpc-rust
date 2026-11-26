@@ -142,7 +142,10 @@ impl Active {
             | Effect::CancelBeforeInvoke
             | Effect::CancelTerminal
             | Effect::CancelBusy
-            | Effect::SoftCancel => {}
+            | Effect::SoftCancel
+            | Effect::DiscardRemote
+            | Effect::WriteCancel
+            | Effect::Finish => {}
         }
         Ok(effect)
     }
@@ -432,14 +435,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .transport
             .as_ref()
             .is_some_and(Transport::can_discard_packet);
-        if boundary
-            && (active.remote_stop
-                || (cancel.is_some()
-                    && active
-                        .pending
-                        .as_ref()
-                        .is_none_or(|p| p.kind != Kind::Cancel)))
-        {
+        let progress = active.decision(StreamEvent::Progress {
+            boundary,
+            remote_stop: active.remote_stop,
+            cancelling: cancel.is_some(),
+            cancel_pending: active
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.kind == Kind::Cancel),
+        });
+        if matches!(progress, Effect::DiscardRemote | Effect::WriteCancel) {
             if cancel.is_none()
                 && let Some(pending) = active.pending.as_mut()
             {
@@ -471,18 +476,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.remote_stop = false;
             }
         }
-        if active.state.terminal.get().is_some()
-            && active.pending.is_none()
-            && active.inbound.is_none()
-        {
+        let finish = active.decision(StreamEvent::Finish {
+            pending: active.pending.is_some(),
+            inbound: active.inbound.is_some(),
             #[cfg(feature = "server")]
-            if active.handler.is_some() {
-                return Ok(());
-            }
+            handler: active.handler.is_some(),
+            #[cfg(not(feature = "server"))]
+            handler: false,
             #[cfg(feature = "server")]
-            if active.fatal {
-                return Err(Error::Protocol("handler panicked"));
-            }
+            fatal: active.fatal,
+            #[cfg(not(feature = "server"))]
+            fatal: false,
+        });
+        if let Effect::Protocol(message) = finish {
+            return Err(Error::Protocol(message));
+        }
+        if finish == Effect::Finish {
             if let Some(result) = active.state.terminal.get() {
                 emit(
                     &mut self.options.observer,

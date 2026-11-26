@@ -203,3 +203,15 @@ the driver; this does not yet complete the full lifecycle model.
 The 31-second flush-fault fuzz run completed 233,233 inputs without a finding;
 allocation checks remain unchanged (zero for framing, 59 allocations/14,495 bytes
 per unary call).
+
+Packet-boundary interruption and finish readiness now use the central decision
+function, with 256 additional combinations covering remote stop, cancellation,
+pending Cancel, terminal state, pending I/O, inbound delivery and handler state.
+All core tests pass. A temporary mutation removing the pending-I/O finish guard
+made the terminal-flush regression fail because a terminal operation completed
+before flush release; restoring the guard passed. Invocation, flush result
+publication, timer expiry and supervisor teardown still need model coverage.
+The full required-Go suite, Clippy and both reviews pass, including transition
+tests without default features. A 31-second flush-fault campaign completed
+228,506 inputs without a finding. Allocation counts remain zero for framing and
+59 allocations/14,495 bytes per unary call.
