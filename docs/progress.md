@@ -257,3 +257,14 @@ whose old timer cannot affect the next active stream. These use paused time and
 public operations, with wire assertions and watchdog-bounded cleanup.
 All three regressions passed 50 repetitions each (200 top-level scenarios).
 The full required-Go workspace suite, Clippy and both reviews pass.
+
+Handler completion now uses the central transition function, with 32 combinations
+covering success, status errors, panics and aborts across half/terminal states.
+The driver retains bounded payload encoding and accepted-command ordering.
+A regression panics in a handler destructor after remote Close triggers abort;
+the connection must still close fatally while the client's first terminal result
+remains Closed. Ordinary terminal-handler abort remains nonfatal cleanup.
+The full required-Go suite, client-only core tests, Clippy and both reviews pass.
+A 31-second lifecycle fuzz campaign completed 82,982 inputs without a finding.
+Allocation counts remain zero for framing and 59 allocations/14,495 bytes per
+unary call.

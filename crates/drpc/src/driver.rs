@@ -134,6 +134,8 @@ impl Active {
                 self.remote_stop = true;
             }
             Effect::Protocol(message) => return Err(Error::Protocol(message)),
+            #[cfg(feature = "server")]
+            Effect::Handler { .. } => return Err(Error::Protocol("handler effect for packet")),
             Effect::Ignore
             | Effect::Send
             | Effect::SendClosed
@@ -355,12 +357,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if let Poll::Ready(result) = Pin::new(handler).poll(cx) {
                 active.handler = None;
                 active.commands.close();
-                if result.as_ref().is_err_and(|e| e.is_panic()) {
-                    active.fatal = true;
-                }
-                if active.state.terminal.get().is_none() {
-                    let terminal = match result {
-                        Ok(Ok(())) => (Kind::CloseSend, Bytes::new()),
+                use transition::HandlerResult;
+                let outcome = match &result {
+                    Ok(Ok(())) => HandlerResult::Success,
+                    Ok(Err(_)) => HandlerResult::Error,
+                    Err(error) if error.is_panic() => HandlerResult::Panicked,
+                    Err(_) => HandlerResult::Aborted,
+                };
+                let Effect::Handler { send, fatal } =
+                    active.decision(StreamEvent::Handler(outcome))
+                else {
+                    return Err(Error::Protocol("invalid handler completion decision"));
+                };
+                active.fatal |= fatal;
+                if let Some(kind) = send {
+                    let data = match result {
+                        Ok(Ok(())) => Bytes::new(),
                         Ok(Err(status)) => {
                             if status
                                 .message
@@ -370,17 +382,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                             {
                                 return Err(Error::Configuration("handler status limit exceeded"));
                             }
-                            (Kind::Error, status.encode())
+                            status.encode()
                         }
-                        Err(_) => {
-                            active.fatal = true;
-                            (Kind::Error, Status::new(0, "handler panicked").encode())
-                        }
+                        Err(_) => Status::new(0, "handler panicked").encode(),
                     };
-                    if terminal.1.len() > self.options.max_message_size {
+                    if data.len() > self.options.max_message_size {
                         return Err(Error::Configuration("handler status limit exceeded"));
                     }
-                    active.setup = Some(terminal);
+                    active.setup = Some((kind, data));
                 }
             }
         }

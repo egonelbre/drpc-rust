@@ -11,9 +11,20 @@ pub(crate) struct State {
     pub terminal: bool,
 }
 
+#[cfg(feature = "server")]
+#[derive(Clone, Copy)]
+pub(crate) enum HandlerResult {
+    Success,
+    Error,
+    Panicked,
+    Aborted,
+}
+
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
+    #[cfg(feature = "server")]
+    Handler(HandlerResult),
     Flushed(Kind),
     SendResult {
         failed: bool,
@@ -73,11 +84,34 @@ pub(crate) enum Effect {
     SendCancelled,
     SendInterrupted,
     SendFailed,
+    #[cfg(feature = "server")]
+    Handler {
+        send: Option<Kind>,
+        fatal: bool,
+    },
 }
 
 pub(crate) fn transition(state: State, event: Event) -> Effect {
     use Effect::*;
     match event {
+        #[cfg(feature = "server")]
+        Event::Handler(result) => {
+            use HandlerResult::*;
+            let fatal = match result {
+                Panicked => true,
+                Aborted => !state.terminal,
+                Success | Error => false,
+            };
+            let send = if state.terminal {
+                None
+            } else {
+                Some(match result {
+                    Success => Kind::CloseSend,
+                    Error | Panicked | Aborted => Kind::Error,
+                })
+            };
+            Handler { send, fatal }
+        }
         Event::Flushed(kind) => match kind {
             Kind::Invoke => InvokeReady,
             Kind::InvokeMetadata => MetadataReady,
@@ -190,6 +224,73 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
 #[cfg(test)]
 mod tests {
     use super::{Effect::*, *};
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn handler_completion_in_every_half_state() {
+        let live = [
+            Handler {
+                send: Some(Kind::CloseSend),
+                fatal: false,
+            },
+            Handler {
+                send: Some(Kind::Error),
+                fatal: false,
+            },
+            Handler {
+                send: Some(Kind::Error),
+                fatal: true,
+            },
+            Handler {
+                send: Some(Kind::Error),
+                fatal: true,
+            },
+        ];
+        let terminal = [
+            Handler {
+                send: None,
+                fatal: false,
+            },
+            Handler {
+                send: None,
+                fatal: false,
+            },
+            Handler {
+                send: None,
+                fatal: true,
+            },
+            Handler {
+                send: None,
+                fatal: false,
+            },
+        ];
+        for bits in 0..8 {
+            let state = State {
+                send_closed: bits & 1 != 0,
+                receive_closed: bits & 2 != 0,
+                terminal: bits & 4 != 0,
+            };
+            for (column, result) in [
+                HandlerResult::Success,
+                HandlerResult::Error,
+                HandlerResult::Panicked,
+                HandlerResult::Aborted,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                assert_eq!(
+                    transition(state, Event::Handler(result)),
+                    if bits < 4 {
+                        live[column]
+                    } else {
+                        terminal[column]
+                    },
+                    "handler state={bits} column={column}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn write_completion_in_every_half_state() {

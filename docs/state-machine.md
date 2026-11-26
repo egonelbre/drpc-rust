@@ -78,7 +78,7 @@ not make the failed transport reusable.
 
 `transition::transition` is the allocation-free decision function for accepted
 local commands, packets on the active stream ID, cancellation requests, packet
-boundary interruption, finish readiness and write completion. Its
+boundary interruption, finish readiness, write completion and handler outcomes. Its
 packet/command completeness test checks
 all eight combinations of the two half-close bits and terminal bit against all
 256 kind values, with both remote control-bit values (6,144 decisions). Expected
@@ -104,6 +104,13 @@ send-reply precedence. Remote cancellation wins over write failure, which wins
 over interruption; otherwise a flushed send succeeds independently of the call
 terminal result. Metadata advances to Invoke only after flush, and Invoke
 acknowledges open only after its own flush. Gated runtime tests check both phases.
+
+Handler completion adds 32 combinations of success, status error, panic and abort
+across half/terminal states. Live success queues CloseSend; live errors queue
+Error behind accepted commands. A terminal call emits no new status. Panics
+remain fatal even after terminal state, while aborting a terminal handler is
+normal cleanup. A destructor-panic regression checks that distinction through
+connection closure and preservation of the first stream result.
 
 This is not yet an exhaustive lifecycle model. Stream-ID routing, initial
 invocation, cancellation timer expiry and supervisor shutdown remain in

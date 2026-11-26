@@ -2736,3 +2736,58 @@ async fn completed_call_deadline_cannot_cancel_the_next_call() {
     .await
     .expect("completed call deadline affected a later stream");
 }
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn handler_cleanup_panic_after_terminal_still_closes_connection() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        struct PanicsOnDrop;
+        impl Drop for PanicsOnDrop {
+            fn drop(&mut self) {
+                panic!("handler cleanup panic");
+            }
+        }
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let mut mux = Mux::new();
+        mux.register("/cleanup", {
+            let entered = entered.clone();
+            move |_, _stream| {
+                let entered = entered.clone();
+                async move {
+                    let _guard = PanicsOnDrop;
+                    entered.notify_one();
+                    std::future::pending::<Result<(), Status>>().await
+                }
+            }
+        })
+        .unwrap();
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(128);
+        let server = tokio::spawn(serve_connection(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        let client = Client::attach(peer, ConnectionOptions::default()).unwrap();
+        let mut stream = client
+            .open("/cleanup", CallOptions::default())
+            .await
+            .unwrap();
+        entered.notified().await;
+        stream.close().await.unwrap();
+        assert!(matches!(stream.finish().await, Err(Error::Closed)));
+        assert!(matches!(
+            server.await.unwrap(),
+            Err(Error::Protocol("handler panicked"))
+        ));
+        assert!(gate.dropped.load(Ordering::SeqCst));
+        assert!(client.open("/again", CallOptions::default()).await.is_err());
+        assert!(matches!(stream.finish().await, Err(Error::Closed)));
+        let _ = client.shutdown().await;
+    })
+    .await
+    .expect("terminal handler cleanup panic leaked a connection");
+}
