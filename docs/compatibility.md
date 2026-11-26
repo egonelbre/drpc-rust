@@ -23,6 +23,26 @@ grace is unavailable or has no Go counterpart. With soft cancel enabled:
 - A transport write error is sticky and destroys the connection. Resetting a
   writer must never make the failed transport reusable.
 
+## Versioned manifest
+
+[`conformance/compatibility.json`](../conformance/compatibility.json) is the
+machine-readable manifest. It records all publishable crate versions, the exact
+Go revision, MSRV/edition, fixture format version and four required RPC shapes.
+Wire deviations and generated-source changes have separate document references.
+A test compares the manifest with Cargo metadata and the oracle pin.
+
+The manifest currently declares an unreleased implementation and no
+release-supported platforms. Linux/macOS/Windows are verification targets, not
+support claims. Local test evidence is recorded in `progress.md` and the Linux
+report; only reviewed required CI results can establish a released support row.
+A release must update both the manifest and its explicit unreleased test guard.
+
+Fixture format version 1 identifies the current schemas under
+`conformance/vectors`. Adding cases within those schemas does not change the
+format version. Removing/renaming required fields, changing their types or
+changing their meaning requires a version change and review of fixture consumers.
+It is independent of the Go revision and Rust crate/API versions.
+
 ## Deliberate parser differences
 
 - Rust accounts for 31 bytes of maximum frame overhead. Go still uses 28 in

@@ -161,3 +161,11 @@ the established client spelling is `Self_Client`. A declaration-local naming-lin
 allowance preserves that public API while compiling under denied warnings. A
 runtime regression names both types explicitly and checks the default code-12
 response and orderly shutdown.
+
+
+`compatibility.json` records the versioned fixture format, exact Go baseline,
+publishable crate versions, required RPC shapes and release-support status.
+`tests/manifest.rs` compares it with Cargo metadata and `go-pin`. Update the
+manifest when changing those contracts; the policy for fixture schema changes
+and release claims is in `docs/compatibility.md`. A green local conformance run
+does not turn the current unreleased manifest into a supported release.

@@ -475,3 +475,14 @@ remain compatible. No wire value, message or allocation path changed.
 The 2026-11-27 dependency refresh passed cargo-deny advisories, bans, licenses and
 sources with no ignored advisories. Cargo-machete found no unused dependencies.
 Duplicate-version warnings remain allowed by the repository's configured policy.
+
+
+The compatibility audit now has a versioned machine-readable manifest under
+conformance, recording the exact Go revision, all publishable crate versions,
+MSRV/edition, fixture format and four RPC shapes. Wire deviations and generated
+source changes have separate references. A Cargo-metadata test rejects stale
+versions/pins and guards the explicit unreleased/no-supported-platform status.
+Deliberate crate, pin and support-list mismatches all failed as intended; the
+restored manifest passes the full required-Go suite and Clippy. Both reviews
+passed. Fixture schema meaning and release-support evidence still require review;
+this structural check does not certify either by itself.

@@ -1,0 +1,22 @@
+{
+  "manifest_format_version": 1,
+  "fixture_format_version": 1,
+  "release_status": "unreleased",
+  "crate_versions": {
+    "drpc": "0.1.0",
+    "drpc-build": "0.1.0",
+    "drpc-pool": "0.1.0",
+    "drpc-migrate": "0.1.0",
+    "drpc-http": "0.1.0"
+  },
+  "minimum_rust_version": "1.100",
+  "edition": "2024",
+  "go_revision": "8bb742481cf5b1b30e73287e61a75173b81f4a39",
+  "rpc_shapes": ["unary", "client_streaming", "server_streaming", "bidirectional"],
+  "generated_source_status": "unreleased",
+  "release_supported_platforms": [],
+  "verification_targets": ["linux", "macos", "windows"],
+  "deviations_document": "docs/compatibility.md",
+  "generated_source_changes_document": "CHANGELOG.md",
+  "verification_document": "docs/progress.md"
+}
