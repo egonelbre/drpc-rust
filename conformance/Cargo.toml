@@ -19,7 +19,7 @@ workspace = true
 
 [dev-dependencies.tokio]
 workspace = true
-features = ["net", "process", "io-util", "rt", "macros", "time"]
+features = ["net", "process", "io-util", "rt", "rt-multi-thread", "macros", "time"]
 
 [dependencies]
 prost = "0.14.6"

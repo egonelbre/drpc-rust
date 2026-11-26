@@ -4,7 +4,7 @@ use drpc_conformance::fixture::raw_router;
 use std::time::Duration;
 
 /// Long-running gate, kept separate from the quick unit suite.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore = "run explicitly in scheduled stress jobs"]
 async fn repeated_calls_cancel_and_reconnect() {
     tokio::time::timeout(Duration::from_secs(300), async {
@@ -56,4 +56,36 @@ async fn repeated_calls_cancel_and_reconnect() {
     })
     .await
     .expect("stress run exceeded five-minute watchdog");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn cloned_clients_share_one_active_call_under_contention() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let (a, b) = tokio::io::duplex(128);
+        let server = tokio::spawn(serve_connection(b, raw_router(), ServerOptions::default()));
+        let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+        let mut tasks = tokio::task::JoinSet::new();
+        for task in 0..32u8 {
+            let client = client.clone();
+            tasks.spawn(async move {
+                for call in 0..32u8 {
+                    let payload = Bytes::from(vec![task, call]);
+                    assert_eq!(
+                        client
+                            .unary("/echo", CallOptions::default(), payload.clone())
+                            .await
+                            .unwrap(),
+                        payload
+                    );
+                }
+            });
+        }
+        while let Some(task) = tasks.join_next().await {
+            task.unwrap();
+        }
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("contended connection failed to release a call slot");
 }
