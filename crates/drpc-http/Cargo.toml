@@ -1,0 +1,21 @@
+[package]
+name = "drpc-http"
+description = "HTTP protocol adapters for DRPC"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+bytes.workspace = true
+drpc = { path = "../drpc", version = "0.1.0", default-features = false }
+
+[dev-dependencies]
+stats_alloc = "0.1.10"
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "allocations"
+harness = false

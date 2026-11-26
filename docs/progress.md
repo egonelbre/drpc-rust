@@ -78,6 +78,9 @@ Completed slices:
   prevents reserved capacity from delivering after closure.
 - 52 pinned-Go migration fixtures match header output, write counts, routing,
   prefix stripping/default replay and short-input rejection across read chunks.
+- HTTP metadata primitives match 269 pinned-Go cases, preserve literal plus and
+  binary fields, and reject malformed input before allocating. Reused header
+  writes and plain-field reads allocate nothing. HTTP dispatch remains pending.
 
 Still to complete or broaden:
 
@@ -91,7 +94,7 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Migration and HTTP adapters remain; pool/stats concurrency
+  all-parts scope. HTTP dispatch remains; pool/stats/migration concurrency
   and fuzz coverage can continue expanding.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual

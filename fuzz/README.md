@@ -63,3 +63,12 @@ ASAN_OPTIONS=quarantine_size_mb=32:thread_local_quarantine_size_kb=1024 cargo +n
 
 The initial local pool campaign completed 19,549 inputs in 31 seconds without
 failure. CI runs a short campaign and scheduled hardening runs 20 minutes.
+
+The `http_metadata` target round-trips arbitrary binary keys and values through
+HTTP-safe header encoding, parses arbitrary malformed headers, and checks
+collection assembly against individual-entry decoding. The first local ASan
+campaign completed 451,551 inputs in 31 seconds without failure, with a 32 MiB
+quarantine and 512 MiB process limit. Independent Go semantics are covered by the
+269-case oracle, including an upstream malformed-escape panic that Rust rejects.
+After replacing internal invariant panics with error propagation, a second
+31-second campaign completed 292,414 inputs without failure.

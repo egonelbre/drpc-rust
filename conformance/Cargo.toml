@@ -11,6 +11,7 @@ publish = false
 ignored = ["prost", "prost-types"]
 
 [dev-dependencies]
+drpc-http = { path = "../crates/drpc-http" }
 drpc-migrate = { path = "../crates/drpc-migrate" }
 drpc-pool = { path = "../crates/drpc-pool" }
 drpc = { path = "../crates/drpc", version = "0.1.0", features = ["conformance", "stats"] }

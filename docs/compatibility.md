@@ -63,3 +63,9 @@ transport. No unsafe Rust. Metadata and status are bounded by packet limits.
 Ecosystem adapters remain optional dependencies. The current all-parts task
 includes the named M6 pool, stats, migration and HTTP adapters; release readiness
 is tracked separately in `progress.md`.
+
+HTTP metadata preserves Go's literal `+`, first-`=` splitting, binary percent
+decoding and last-value-wins behavior. The bounded Rust parser returns an error
+on malformed escapes, including percent-only fields that panic in pinned Go.
+Go's HTTP wrapper silently discards metadata parsing errors; the Rust primitive
+returns them so a future adapter can choose that policy explicitly.

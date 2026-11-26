@@ -76,3 +76,7 @@ read chunks of 1, 2, 8 and 32 bytes for DRPC, HTTP/HTTP2-like, TLS-like, binary 
 short-prefix inputs. Rust compares write counts, output bytes, route selection
 and remaining bytes. These establish normal prefix compatibility; Rust's bounded
 task/queue policy and async drop behavior have separate regression tests.
+
+`http-metadata` records 269 results from pinned `drpchttp.Context`, including all
+256 percent-escaped byte values. Oracle recovery records upstream panics as a
+separate field; Rust must reject those inputs without panicking.
