@@ -8,11 +8,11 @@ license.workspace = true
 
 [dependencies]
 bytes.workspace = true
-drpc = { path = "../drpc", default-features = false, features = ["pool"] }
+drpc = { path = "../drpc", version = "0.1.0", default-features = false, features = ["pool"] }
 tokio.workspace = true
 
 [dev-dependencies]
-drpc = { path = "../drpc", features = ["server"] }
+drpc = { path = "../drpc", version = "0.1.0", features = ["server"] }
 stats_alloc = "0.1.10"
 tokio = { workspace = true, features = ["test-util"] }
 
