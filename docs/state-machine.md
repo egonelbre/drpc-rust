@@ -1,0 +1,65 @@
+# Stream state and events
+
+The runtime implements one active stream per transport. These rules derive
+from Go `drpcstream/stream.go` and `drpcmanager/manager.go` at `conformance/go-pin`.
+They are the input to implementation, not a generated test oracle.
+
+State consists of send-closed, receive-closed, terminal reason, finished,
+write-stopped, and invoke-complete. Terminal reason is first-wins. Finished
+means terminal and no transport read delivery or write remains in flight.
+A stream's connection permit is released only on finished.
+
+| Event | Live stream outcome | Terminal stream outcome |
+|---|---|---|
+| Local send | Reject if send-closed/write-stopped; otherwise enqueue one message | Reject |
+| Local close-send | Set send-closed, emit CloseSend; terminate if receive-closed | Successful no-op |
+| Local close | Set terminal closed, emit Close | Successful no-op |
+| Local send-error | Set send-closed and terminal error, emit Error | Successful no-op |
+| Remote message | Deliver through capacity-1 queue unless receive-closed | Discard |
+| Remote close-send | Set receive-closed, finish if send-closed | No-op |
+| Remote close | Set receive-closed and terminal remote-closed | No-op |
+| Remote error | Set send-closed and terminal remote status | No-op |
+| Remote cancel | Set send-closed, cancellation and terminal cancelled | No-op |
+| Remote invoke on active stream ID | Protocol failure, destroy connection | Protocol failure |
+| Unknown control packet | Ignore | Ignore |
+| Unknown non-control packet | Protocol failure, destroy connection | Discard stale stream |
+| Local cancellation/deadline/drop | Stop new writes; apply cancellation policy below | No-op once finished |
+| Transport EOF/read/write error | Set terminal transport failure, destroy connection | Preserve first reason; destroy connection |
+| Driver hard shutdown | Set terminal shutdown, destroy connection | Preserve first reason |
+| Handler success | Close sending side, finish accepted output | No-op |
+| Handler error | Send Error, finish accepted output | No-op |
+| Handler panic | Finish safe output if possible, fail and destroy connection | Destroy connection |
+
+An InvokeMetadata applies only to the following Invoke with the same stream
+ID. A new higher stream ID interrupts the old stream. Lower IDs are stale and
+cannot be delivered to a new stream. The wire reader independently rejects
+frame replay or kind changes within a packet.
+
+## Cancellation policy
+
+Before a client's Invoke completes, always hard-close. With soft cancel off,
+hard-close. With soft cancel on and zero grace, any in-flight write causes
+hard-close; otherwise send Cancel with its control bit. Positive grace stops
+new writes immediately, lets the current frame complete, then discards the
+unsent suffix and sends Cancel with a new packet ID. A timer bounds the whole
+operation, including the Cancel write and flush. On expiry, hard-close.
+Transport write failure never permits reuse. Clean soft cancellation releases
+the permit only after its Cancel is fully flushed.
+
+## Operations and drop
+
+Send/close/error linearize at bounded command-queue Permit::send. Before
+that point, dropped futures enqueue nothing; afterwards the driver completes
+the operation. Recv consumes only when the capacity-1 receiver returns an
+item, and never awaits afterwards. Open abandonment skips an inactive request
+or cancels an already activated stream. The last stream half's drop cancels;
+owned halves otherwise remain independently usable from spawned tasks.
+
+## Connection shutdown
+
+Running -> Draining -> Closed, irreversible. Draining rejects new and queued
+opens, permits the active call to finish within grace, then hard-closes. The
+supervisor has an out-of-band cancellation signal and abort handle; it never
+queues teardown behind a full command channel. Last-owner drop and a dropped
+serve_connection future abort deterministically. Repeated shutdown shares the
+same completion. The server draining status is code 0, `server shutting down`.

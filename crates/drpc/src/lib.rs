@@ -11,3 +11,15 @@ pub mod wire;
 #[cfg(not(feature = "conformance"))]
 #[allow(dead_code)]
 mod wire;
+
+#[allow(dead_code)]
+mod transport;
+
+mod connection;
+mod driver;
+pub use connection::{
+    CallOptions, Cancellation, Client, ConnectionOptions, RawStream, RecvHalf, SendHalf,
+};
+
+#[cfg(test)]
+mod runtime_tests;

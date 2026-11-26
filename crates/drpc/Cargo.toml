@@ -14,6 +14,8 @@ conformance = []
 
 [dependencies]
 bytes.workspace = true
+tokio.workspace = true
+tokio-util = { version = "0.7", features = ["rt"] }
 
 [dev-dependencies]
 proptest = "1"

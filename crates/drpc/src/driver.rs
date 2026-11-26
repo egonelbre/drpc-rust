@@ -1,0 +1,535 @@
+use crate::{
+    Error, Status,
+    connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
+    metadata,
+    transport::{ReadProgress, Transport, WriteProgress},
+    wire::{Id, Kind, Packet},
+};
+use bytes::Bytes;
+use std::{
+    future::{Future, poll_fn},
+    pin::Pin,
+    sync::{Arc, Weak, atomic::Ordering},
+    task::{Context, Poll},
+};
+use tokio::{
+    io::{AsyncRead, AsyncWrite},
+    sync::{mpsc, oneshot},
+    time::{Instant, Sleep},
+};
+use tokio_util::sync::{PollSender, WaitForCancellationFutureOwned};
+
+type CancelWait = Pin<Box<WaitForCancellationFutureOwned>>;
+struct Pending {
+    kind: Kind,
+    reply: Option<oneshot::Sender<Result<(), Error>>>,
+}
+struct Active {
+    id: u64,
+    next_message: u64,
+    state: Arc<CallState>,
+    commands: mpsc::Receiver<Command>,
+    messages: Option<PollSender<Bytes>>,
+    inbound: Option<Bytes>,
+    opened: Option<(oneshot::Sender<Result<RawStream, Error>>, RawStream)>,
+    setup: Option<(Kind, Bytes)>,
+    invoke: Option<Bytes>,
+    invoked: bool,
+    pending: Option<Pending>,
+    local_send_closed: bool,
+    recv_closed: bool,
+    remote_stop: bool,
+    abandoned: CancelWait,
+    cancel: CancelWait,
+    deadline: Option<Pin<Box<Sleep>>>,
+    cancel_deadline: Option<Pin<Box<Sleep>>>,
+    cancel_reason: Option<Error>,
+}
+impl Active {
+    fn end_receive(&mut self, result: Result<(), Error>) {
+        let _ = self.state.receive_end.set(result);
+        self.messages = None;
+        self.inbound = None;
+    }
+    fn terminate(&mut self, result: Result<(), Error>) {
+        if self.state.terminal.get().is_none() {
+            self.state.terminate(result.clone());
+            self.end_receive(result);
+        }
+    }
+    fn half_finished(&mut self) {
+        if self.local_send_closed && self.recv_closed {
+            self.terminate(Ok(()));
+        }
+    }
+    fn packet(&mut self, kind: Kind, data: Bytes) -> Result<Packet, Error> {
+        self.next_message = self
+            .next_message
+            .checked_add(1)
+            .ok_or(Error::Protocol("message ID exhausted"))?;
+        Ok(Packet {
+            id: Id {
+                stream: self.id,
+                message: self.next_message,
+            },
+            kind,
+            control: kind == Kind::Cancel,
+            data,
+        })
+    }
+}
+
+pub(crate) struct Driver<T> {
+    transport: Option<Transport<T>>,
+    options: ConnectionOptions,
+    control: Arc<Control>,
+    owner: Weak<Owner>,
+    opens: mpsc::Receiver<Open>,
+    active: Option<Active>,
+    last_stream: u64,
+    turn: usize,
+    draining: CancelWait,
+    shutdown_deadline: Option<Pin<Box<Sleep>>>,
+}
+impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
+    pub fn client(
+        io: T,
+        options: ConnectionOptions,
+        control: Arc<Control>,
+        owner: Weak<Owner>,
+        opens: mpsc::Receiver<Open>,
+    ) -> Result<Self, Error> {
+        let transport = Transport::new(io, options.limits()?, options.split_size)?;
+        let draining = Box::pin(control.draining.clone().cancelled_owned());
+        Ok(Self {
+            transport: Some(transport),
+            options,
+            control,
+            owner,
+            opens,
+            active: None,
+            last_stream: 0,
+            turn: 0,
+            draining,
+            shutdown_deadline: None,
+        })
+    }
+    pub async fn run(mut self) {
+        let result = poll_fn(|cx| self.poll(cx)).await;
+        let reason = result.err().unwrap_or(Error::Closed);
+        let _ = self.control.reason.set(reason);
+        // Drop owns cleanup even when the supervisor aborts this future.
+    }
+    fn transport(&mut self) -> Result<&mut Transport<T>, Error> {
+        self.transport.as_mut().ok_or(Error::Closed)
+    }
+    fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        for _ in 0..64 {
+            if let Err(e) = self.tick(cx) {
+                return Poll::Ready(Err(e));
+            }
+            let mut progressed = false;
+            for offset in 0..3 {
+                let action = (self.turn + offset) % 3;
+                let result = match action {
+                    0 => self.poll_command(cx),
+                    1 => self.poll_write(cx),
+                    _ => self.poll_read(cx),
+                };
+                match result {
+                    Poll::Ready(Ok(())) => {
+                        self.turn = (action + 1) % 3;
+                        progressed = true;
+                        break;
+                    }
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => {}
+                }
+            }
+            if !progressed {
+                return Poll::Pending;
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+    fn tick(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
+        if let Some(e) = self.control.reason.get() {
+            return Err(e.clone());
+        }
+        if self.shutdown_deadline.is_none() && self.draining.as_mut().poll(cx).is_ready() {
+            self.shutdown_deadline =
+                Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
+            self.opens.close();
+            while let Ok(open) = self.opens.try_recv() {
+                let _ = open.reply.send(Err(Error::Shutdown));
+            }
+        }
+        if let Some(timer) = &mut self.shutdown_deadline
+            && (self.active.is_none() || timer.as_mut().poll(cx).is_ready())
+        {
+            return Err(Error::Shutdown);
+        }
+        let Some(active) = self.active.as_mut() else {
+            return Ok(());
+        };
+        if let Some(timer) = &mut active.cancel_deadline
+            && timer.as_mut().poll(cx).is_ready()
+        {
+            return Err(active.cancel_reason.clone().unwrap_or(Error::Cancelled));
+        }
+        if active.cancel_reason.is_none()
+            && (active.state.terminal.get().is_none() || active.pending.is_some())
+        {
+            let reason = if active.abandoned.as_mut().poll(cx).is_ready()
+                || active.cancel.as_mut().poll(cx).is_ready()
+            {
+                Some(Error::Cancelled)
+            } else if active
+                .deadline
+                .as_mut()
+                .is_some_and(|d| d.as_mut().poll(cx).is_ready())
+            {
+                Some(Error::Deadline)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                if active.state.terminal.get().is_some()
+                    || !self.options.soft_cancel
+                    || !active.invoked
+                {
+                    return Err(if self.shutdown_deadline.is_some() {
+                        Error::Shutdown
+                    } else {
+                        reason
+                    });
+                }
+                if active.pending.is_some() && self.options.soft_cancel_grace.is_zero() {
+                    return Err(reason);
+                }
+                let grace = if self.options.soft_cancel_grace.is_zero() {
+                    self.options.cancel_write_timeout
+                } else {
+                    self.options.soft_cancel_grace
+                };
+                let mut timer = Box::pin(tokio::time::sleep(grace));
+                let _ = timer.as_mut().poll(cx); // Register even if the first Cancel write never wakes.
+                active.cancel_deadline = Some(timer);
+                active.cancel_reason = Some(reason);
+                active.setup = None;
+                active.invoke = None;
+            }
+        }
+        let cancel = active.cancel_reason.clone();
+        let boundary = self
+            .transport
+            .as_ref()
+            .is_some_and(Transport::at_frame_boundary);
+        if boundary
+            && (active.remote_stop
+                || (cancel.is_some()
+                    && active
+                        .pending
+                        .as_ref()
+                        .is_none_or(|p| p.kind != Kind::Cancel)))
+        {
+            self.transport
+                .as_mut()
+                .ok_or(Error::Closed)?
+                .discard_at_boundary()?;
+            if let Some(pending) = active.pending.take()
+                && let Some(reply) = pending.reply
+            {
+                let _ = reply.send(Err(cancel
+                    .clone()
+                    .unwrap_or_else(|| active.state.send_error())));
+            }
+            if let Some(reason) = cancel {
+                let packet = active.packet(Kind::Cancel, Bytes::new())?;
+                self.transport
+                    .as_mut()
+                    .ok_or(Error::Closed)?
+                    .start(packet)?;
+                active.pending = Some(Pending {
+                    kind: Kind::Cancel,
+                    reply: None,
+                });
+                active.state.send_closed.store(true, Ordering::Release);
+                active.terminate(Err(reason));
+                active.remote_stop = false;
+            }
+        }
+        if active.state.terminal.get().is_some()
+            && active.pending.is_none()
+            && active.inbound.is_none()
+        {
+            active.state.finished.cancel();
+            self.active = None;
+            cx.waker().wake_by_ref();
+        }
+        Ok(())
+    }
+    fn poll_command(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if self.active.is_none() {
+            if self.shutdown_deadline.is_some() {
+                return Poll::Ready(Err(Error::Shutdown));
+            }
+            let open = match self.opens.poll_recv(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(None) => return Poll::Ready(Err(Error::Closed)),
+                Poll::Ready(Some(open)) => open,
+            };
+            if open.reply.is_closed() || open.state.cancel.is_cancelled() {
+                return Poll::Ready(Ok(()));
+            }
+            if open.options.cancellation.is_cancelled() {
+                let _ = open.reply.send(Err(Error::Cancelled));
+                return Poll::Ready(Ok(()));
+            }
+            if open.options.deadline.is_some_and(|d| d <= Instant::now()) {
+                let _ = open.reply.send(Err(Error::Deadline));
+                return Poll::Ready(Ok(()));
+            }
+            let metadata = metadata::encode(&open.options.metadata);
+            if metadata.len() > self.options.max_message_size {
+                let _ = open
+                    .reply
+                    .send(Err(Error::Configuration("metadata limit exceeded")));
+                return Poll::Ready(Ok(()));
+            }
+            self.last_stream = self
+                .last_stream
+                .checked_add(1)
+                .ok_or(Error::Protocol("stream ID exhausted"))?;
+            let (commands, receive_commands) = mpsc::channel(1);
+            let (messages, receive_messages) = mpsc::channel(1);
+            let stream = RawStream::new(
+                open.state.clone(),
+                self.owner.upgrade().ok_or(Error::Closed)?,
+                commands,
+                receive_messages,
+                self.options.max_message_size,
+                true,
+            );
+            let abandoned = Box::pin(open.state.cancel.clone().cancelled_owned());
+            let cancel = Box::pin(open.options.cancellation.0.cancelled_owned());
+            let setup = if metadata.is_empty() {
+                Some((Kind::Invoke, open.path.clone()))
+            } else {
+                Some((Kind::InvokeMetadata, metadata))
+            };
+            let invoke = if setup.as_ref().is_some_and(|p| p.0 == Kind::InvokeMetadata) {
+                Some(open.path)
+            } else {
+                None
+            };
+            self.active = Some(Active {
+                id: self.last_stream,
+                next_message: 0,
+                state: open.state,
+                commands: receive_commands,
+                messages: Some(PollSender::new(messages)),
+                inbound: None,
+                opened: Some((open.reply, stream)),
+                setup,
+                invoke,
+                invoked: false,
+                pending: None,
+                local_send_closed: false,
+                recv_closed: false,
+                remote_stop: false,
+                abandoned,
+                cancel,
+                deadline: open
+                    .options
+                    .deadline
+                    .map(|d| Box::pin(tokio::time::sleep_until(d))),
+                cancel_deadline: None,
+                cancel_reason: None,
+            });
+            return Poll::Ready(Ok(()));
+        }
+        let active = self.active.as_mut().ok_or(Error::Closed)?;
+        if active.pending.is_some()
+            || active.cancel_reason.is_some()
+            || active.state.terminal.get().is_some()
+        {
+            return Poll::Pending;
+        }
+        if let Some((kind, data)) = active.setup.take() {
+            let packet = active.packet(kind, data)?;
+            active.pending = Some(Pending { kind, reply: None });
+            self.transport()?.start(packet)?;
+            return Poll::Ready(Ok(()));
+        }
+        let command = match active.commands.poll_recv(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(None) => return Poll::Pending,
+            Poll::Ready(Some(c)) => c,
+        };
+        if active.local_send_closed && command.kind == Kind::Message {
+            let _ = command.reply.send(Err(Error::SendClosed));
+            return Poll::Ready(Ok(()));
+        }
+        if active.local_send_closed && command.kind == Kind::CloseSend {
+            let _ = command.reply.send(Ok(()));
+            return Poll::Ready(Ok(()));
+        }
+        match command.kind {
+            Kind::CloseSend => {
+                active.local_send_closed = true;
+                active.state.send_closed.store(true, Ordering::Release);
+                active.half_finished();
+            }
+            Kind::Close => active.terminate(Err(Error::Closed)),
+            Kind::Error => {
+                active.state.send_closed.store(true, Ordering::Release);
+                active.terminate(Err(Error::Remote(Status::decode(&command.data))));
+            }
+            Kind::Message => {}
+            _ => return Poll::Ready(Err(Error::Protocol("invalid local command"))),
+        }
+        let packet = active.packet(command.kind, command.data)?;
+        active.pending = Some(Pending {
+            kind: command.kind,
+            reply: Some(command.reply),
+        });
+        self.transport()?.start(packet)?;
+        Poll::Ready(Ok(()))
+    }
+    fn poll_write(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        match self.transport()?.poll_write(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(WriteProgress::Progress)) => Poll::Ready(Ok(())),
+            Poll::Ready(Ok(WriteProgress::Flushed)) => {
+                let active = self
+                    .active
+                    .as_mut()
+                    .ok_or(Error::Protocol("write without active stream"))?;
+                if let Some(pending) = active.pending.take() {
+                    if pending.kind == Kind::Cancel {
+                        active.cancel_reason = None;
+                        active.cancel_deadline = None;
+                    }
+                    if pending.kind == Kind::InvokeMetadata {
+                        active.setup = active.invoke.take().map(|path| (Kind::Invoke, path));
+                    }
+                    if pending.kind == Kind::Invoke {
+                        active.invoked = true;
+                        if let Some((reply, stream)) = active.opened.take() {
+                            let _ = reply.send(Ok(stream));
+                        }
+                    }
+                    if let Some(reply) = pending.reply {
+                        let _ = reply.send(Ok(()));
+                    }
+                }
+                Poll::Ready(Ok(()))
+            }
+        }
+    }
+    fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        if let Some(active) = self.active.as_mut()
+            && active.inbound.is_some()
+        {
+            let Some(sender) = active.messages.as_mut() else {
+                active.inbound = None;
+                return Poll::Ready(Ok(()));
+            };
+            match sender.poll_reserve(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(_)) => {
+                    active.inbound = None;
+                    active.state.cancel.cancel();
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Ready(Ok(())) => {}
+            }
+            if let Some(message) = active.inbound.take()
+                && sender.send_item(message).is_err()
+            {
+                active.state.cancel.cancel();
+            }
+            return Poll::Ready(Ok(()));
+        }
+        match self.transport()?.poll_read(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
+            Poll::Ready(Ok(ReadProgress::Eof)) => Poll::Ready(Err(Error::Closed)),
+            Poll::Ready(Ok(ReadProgress::Progress)) => Poll::Ready(Ok(())),
+            Poll::Ready(Ok(ReadProgress::Packet(packet))) => Poll::Ready(self.handle(packet)),
+        }
+    }
+    fn handle(&mut self, packet: Packet) -> Result<(), Error> {
+        let Some(active) = self.active.as_mut() else {
+            return if packet.id.stream <= self.last_stream {
+                Ok(())
+            } else {
+                Err(Error::Protocol("packet for unopened stream"))
+            };
+        };
+        if packet.id.stream < active.id {
+            return Ok(());
+        }
+        if packet.id.stream > active.id {
+            return Err(Error::Protocol("unexpected stream ID"));
+        }
+        if active.state.terminal.get().is_some() {
+            return Ok(());
+        }
+        match packet.kind {
+            Kind::Message => {
+                if !active.recv_closed {
+                    active.inbound = Some(packet.data);
+                }
+            }
+            Kind::CloseSend => {
+                active.recv_closed = true;
+                active.end_receive(Ok(()));
+                active.half_finished();
+            }
+            Kind::Close => {
+                active.end_receive(Ok(()));
+                active.terminate(Err(Error::Closed));
+                active.remote_stop = true;
+            }
+            Kind::Error | Kind::Cancel => {
+                active.state.send_closed.store(true, Ordering::Release);
+                active.terminate(Err(if packet.kind == Kind::Cancel {
+                    Error::Cancelled
+                } else {
+                    Error::Remote(Status::decode(&packet.data))
+                }));
+                active.remote_stop = true;
+            }
+            Kind::Invoke => return Err(Error::Protocol("invoke on existing stream")),
+            _ if packet.control => {}
+            _ => return Err(Error::Protocol("unknown packet kind")),
+        }
+        Ok(())
+    }
+}
+impl<T> Drop for Driver<T> {
+    fn drop(&mut self) {
+        let reason = self.control.reason.get_or_init(|| Error::Closed).clone();
+        if let Some(active) = self.active.take() {
+            active.state.finish(reason.clone());
+            if let Some((reply, _)) = active.opened {
+                let _ = reply.send(Err(reason.clone()));
+            }
+            if let Some(pending) = active.pending
+                && let Some(reply) = pending.reply
+            {
+                let _ = reply.send(Err(reason.clone()));
+            }
+        }
+        self.opens.close();
+        while let Ok(open) = self.opens.try_recv() {
+            let _ = open.reply.send(Err(reason.clone()));
+        }
+        drop(self.transport.take());
+        self.control.finished.cancel();
+    }
+}

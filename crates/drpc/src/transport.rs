@@ -1,0 +1,137 @@
+//! Resumable transport steps shared by the connection driver and its fault tests.
+use crate::{
+    Error,
+    wire::{Limits, Packet, Reader, Writer},
+};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+};
+use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+
+pub(crate) enum ReadProgress {
+    Progress,
+    Packet(Packet),
+    Eof,
+}
+pub(crate) enum WriteProgress {
+    Progress,
+    Flushed,
+}
+
+pub(crate) struct Transport<T> {
+    io: T,
+    reader: Reader,
+    writer: Writer,
+    writing: bool,
+    failed: Option<Error>,
+}
+impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
+    pub(crate) fn new(io: T, limits: Limits, split: usize) -> Result<Self, Error> {
+        if split > limits.max_frame {
+            return Err(Error::Configuration("split size exceeds frame limit"));
+        }
+        Ok(Self {
+            io,
+            reader: Reader::new(limits)?,
+            writer: Writer::new(if split == 0 {
+                limits.max_frame.min(crate::wire::DEFAULT_SPLIT)
+            } else {
+                split
+            }),
+            writing: false,
+            failed: None,
+        })
+    }
+    pub(crate) fn start(&mut self, packet: Packet) -> Result<(), Error> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        if self.writing {
+            return Err(Error::Configuration("write already active"));
+        }
+        self.writer.start(packet)?;
+        self.writing = true;
+        Ok(())
+    }
+    pub(crate) fn at_frame_boundary(&self) -> bool {
+        self.writer.at_frame_boundary()
+    }
+    pub(crate) fn writing(&self) -> bool {
+        self.writing
+    }
+    pub(crate) fn discard_at_boundary(&mut self) -> Result<(), Error> {
+        self.writer.discard_at_boundary()?;
+        self.writing = false;
+        Ok(())
+    }
+    fn fail(&mut self, e: Error) -> Error {
+        self.failed.get_or_insert(e).clone()
+    }
+    pub(crate) fn poll_write(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<WriteProgress, Error>> {
+        if let Some(e) = &self.failed {
+            return Poll::Ready(Err(e.clone()));
+        }
+        if !self.writing {
+            return Poll::Pending;
+        }
+        if self.writer.is_empty() {
+            return match Pin::new(&mut self.io).poll_flush(cx) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
+                Poll::Ready(Ok(())) => {
+                    self.writing = false;
+                    Poll::Ready(Ok(WriteProgress::Flushed))
+                }
+            };
+        }
+        match Pin::new(&mut self.io).poll_write(cx, self.writer.remaining()) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
+            Poll::Ready(Ok(n)) => match self.writer.advance(n) {
+                Ok(()) => Poll::Ready(Ok(WriteProgress::Progress)),
+                Err(e) => Poll::Ready(Err(self.fail(e))),
+            },
+        }
+    }
+    pub(crate) fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<ReadProgress, Error>> {
+        if let Some(e) = &self.failed {
+            return Poll::Ready(Err(e.clone()));
+        }
+        match self.reader.has_frame() {
+            Err(e) => return Poll::Ready(Err(self.fail(e))),
+            Ok(true) => {
+                return match self.reader.step() {
+                    Ok(Some(p)) => Poll::Ready(Ok(ReadProgress::Packet(p))),
+                    Ok(None) => Poll::Ready(Ok(ReadProgress::Progress)),
+                    Err(e) => Poll::Ready(Err(self.fail(e))),
+                };
+            }
+            Ok(false) => {}
+        }
+        let mut bytes = [0; 4096];
+        let len = self.reader.available().min(bytes.len());
+        if len == 0 {
+            return Poll::Ready(Err(self.fail(Error::Protocol("read buffer full"))));
+        }
+        let mut read = ReadBuf::new(&mut bytes[..len]);
+        match Pin::new(&mut self.io).poll_read(cx, &mut read) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
+            Poll::Ready(Ok(())) if read.filled().is_empty() => {
+                if self.reader.is_partial() {
+                    Poll::Ready(Err(self.fail(Error::Protocol("truncated packet"))))
+                } else {
+                    Poll::Ready(Ok(ReadProgress::Eof))
+                }
+            }
+            Poll::Ready(Ok(())) => match self.reader.feed(read.filled()) {
+                Ok(()) => Poll::Ready(Ok(ReadProgress::Progress)),
+                Err(e) => Poll::Ready(Err(self.fail(e))),
+            },
+        }
+    }
+}
