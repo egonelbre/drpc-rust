@@ -50,3 +50,7 @@ harness = false
 [[bench]]
 name = "allocations"
 harness = false
+
+[[bench]]
+name = "resources"
+harness = false

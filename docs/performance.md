@@ -97,3 +97,30 @@ To reproduce with a fresh target directory, set `CARGO_TARGET_DIR` to an empty
 directory and run `cargo build --release -p drpc-hello --timings`. Cargo's timing
 report separates build-script, crate compilation and linking work. Use
 `--message-format=json` to obtain the executable path for binary-size tracking.
+
+## TCP resource soak
+
+Run `cargo bench -p drpc-conformance --bench resources` as its own process. It
+warms up 100 TCP connections, then samples ten batches of 100 more connections
+on a four-worker Tokio runtime. Cases include soft cancellation followed by reuse,
+orderly shutdown, and abrupt client disconnect with an active RPC. Each batch
+must leave zero observed active drivers and calls, and all server tasks are joined.
+The abrupt case waits until a server write completes, then disconnects without
+reading that response through the application API.
+Orderly shutdown must succeed; abrupt peer disconnect may report a transport error.
+
+The regression thresholds relative to warm-up are 256 KiB retained Rust allocation,
+32 MiB resident-memory growth, and at most two additional open descriptors/handles.
+They allow allocator/runtime caches while detecting growth across repeated teardown;
+they are not application memory or latency guarantees. Linux samples `/proc`,
+macOS samples `/dev/fd` and `ps`, and Windows samples `HandleCount` and `WorkingSet64`
+through PowerShell. Sampler subprocesses have a ten-second timeout and are killed
+and reaped on expiry. Windows handles include more than sockets. Unsupported
+platforms explicitly report missing OS sampling while still running allocator and
+lifecycle checks.
+
+The reviewed macOS run kept 11 descriptors throughout all ten batches. Net allocated
+bytes changed by -352 to 1,088 bytes and resident memory stayed between 2.92 and
+3.00 MB. Linux and Windows sampling is configured in scheduled CI but has not
+been executed locally. The existing 200,000-call duplex stress test exercises a
+different workload: many calls on reused connections rather than socket churn.

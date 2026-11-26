@@ -15,6 +15,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - run: cargo test -p drpc-conformance --test stress --release -- --ignored
       - run: cargo bench -p drpc-conformance --bench allocations
+      - run: cargo bench -p drpc-conformance --bench resources
   fuzz:
     runs-on: ubuntu-latest
     timeout-minutes: 40

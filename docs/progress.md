@@ -40,6 +40,8 @@ Completed slices:
 - Allocation-free status rejection/terminal no-op and pre-sized metadata writes.
 - 72 direct Go-stream state fixtures covering every half-close combination,
   known/reserved/unknown kinds and both control bits; public Rust outcomes match.
+- Isolated TCP resource soak: 1,100 connections including warm-up, cancellation,
+  reuse and abrupt disconnect; local descriptor/RSS/allocation budgets pass.
 
 Still to complete or broaden:
 
