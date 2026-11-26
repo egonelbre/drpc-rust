@@ -210,8 +210,8 @@ The extended macOS run kept 11 descriptors throughout all 100 measured batches
 (10,000 connections plus 100 warm-up connections). Net allocated bytes changed
 by 0 to 1,472 bytes and resident memory stayed between 3.06 and 3.13 MB. All 101
 deadline cases, including warm-up, observed handler entry; none expired before
-entry. Linux and Windows sampling is configured in scheduled CI but has not
-been executed locally. The separate one-million-call duplex stress test passed
+entry. Linux arm64 sampling subsequently passed in a local container, recorded below;
+Windows sampling remains unverified. The separate one-million-call duplex stress test passed
 in 30.21 seconds on this machine across 100 reused connections, including
 cancellation after Invoke, send and receive. This is a correctness workload,
 not a portable throughput promise.
@@ -223,3 +223,15 @@ this is not a universal allocation count for every message type. Binary framing
 continues to borrow payloads and keep headers inline. Generated HTTP registration
 uses an encoding function pointer in each server send wrapper, without allocating
 an encoder object per send.
+
+
+A clean Linux arm64 container run at source revision 5477746 passed the same
+resource soak on 2026-11-27: 11 descriptors, 0–1,344 retained bytes and
+2,985,984–3,137,536 resident bytes over 100 measured batches. All 101 deadline
+handlers were entered. Its separate million-call stress test passed in 132.86
+seconds. Rust/Cargo were 1.100.0 and Go was 1.27.2. This container timing is not
+a throughput comparison with native macOS. The [Linux verification report](linux-verification.md)
+records commands, image/source identity and allocation observations, including
+35 allocations/12,319 bytes per unary. Framing, warmed pool cycles and migration
+adapter cycles still allocated nothing. Platform-dependent totals remain
+observations rather than portable budgets.

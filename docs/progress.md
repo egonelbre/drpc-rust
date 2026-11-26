@@ -122,7 +122,9 @@ Remaining verification gates:
 - Complete the fault/fairness, shutdown/drop, deadline and cancellation matrix
   audit. Recent tests cover graceful shutdown, deadline queueing and reuse, and
   abort notification ordering, but do not certify every planned interleaving.
-- Run longer soaks and verify OS resource stability beyond the local macOS runs.
+- Complete remaining platform/long-campaign verification. Local macOS and Linux
+  arm64 million-call and 10,100-connection resource runs now pass; Windows remains
+  unverified.
 - Measure end-to-end copy counts and record consumer latency budgets. Unary,
   alternating-stream and pipelined-stream timing now have local measurements;
   allocation counts do not establish copy counts or universal throughput.
@@ -430,3 +432,15 @@ transport/allocator/typed-codec copies. It does not claim end-to-end zero-copy.
 The required-Go workspace suite, Clippy, allocation benchmark and both reviews
 pass. Writer framing remains allocation-free; unary counts remain 59 allocations
 and 14,495 bytes per call. No production code changed.
+
+
+Linux arm64 verification now passes from a clean archive of 5477746 in an isolated
+Docker container, using Rust/Cargo 1.100.0 and Go 1.27.2. This includes required-Go
+workspace tests, client-only tests, strict docs, fmt/Clippy, dependency isolation,
+packaged consumers, Loom, all allocation gates and TLS. The million-call stress
+run passed in 132.86 seconds; the TCP resource soak passed 10,000 measured plus
+100 warm-up connections with 11 descriptors, 0–1,344 retained bytes and
+2,985,984–3,137,536 resident bytes. All 101 deadline handlers were entered.
+The runner exited zero and was removed; docs/linux-verification.md records the
+image digest, source revision, commands, results and log hash. Linux x86-64,
+Windows and hosted CI are not established by this Linux arm64 run.
