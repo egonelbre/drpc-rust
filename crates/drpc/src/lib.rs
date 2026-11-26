@@ -1,5 +1,6 @@
 //! DRPC over Tokio transports. Wire compatibility is tested against Go DRPC.
 #![forbid(unsafe_code)]
+#![deny(missing_docs)]
 
 mod error;
 pub mod metadata;
@@ -7,12 +8,12 @@ pub use error::{Error, Status};
 
 #[cfg(feature = "conformance")]
 #[doc(hidden)]
+#[allow(missing_docs)]
 pub mod wire;
 #[cfg(not(feature = "conformance"))]
 #[allow(dead_code)]
 mod wire;
 
-#[allow(dead_code)]
 mod transport;
 
 mod connection;

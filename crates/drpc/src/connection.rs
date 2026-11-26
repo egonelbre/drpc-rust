@@ -80,10 +80,27 @@ impl Default for ConnectionOptions {
 }
 impl ConnectionOptions {
     pub(crate) fn limits(&self) -> Result<Limits, Error> {
-        if self.open_capacity == 0 || self.cancel_write_timeout.is_zero() {
+        if self.open_capacity == 0
+            || self.open_capacity > tokio::sync::Semaphore::MAX_PERMITS
+            || self.cancel_write_timeout.is_zero()
+        {
             return Err(Error::Configuration(
                 "queue capacity and cancel write timeout must be positive",
             ));
+        }
+        let now = Instant::now();
+        for duration in [
+            Some(self.soft_cancel_grace),
+            Some(self.cancel_write_timeout),
+            Some(self.shutdown_grace),
+            self.inactivity_timeout,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if now.checked_add(duration).is_none() {
+                return Err(Error::Configuration("duration exceeds clock range"));
+            }
         }
         Limits {
             max_frame: self.max_frame_size,
@@ -214,6 +231,8 @@ impl Client {
         options: ConnectionOptions,
     ) -> Result<Self, Error> {
         options.limits()?;
+        tokio::runtime::Handle::try_current()
+            .map_err(|_| Error::Configuration("attach requires a Tokio runtime"))?;
         let (opens, receiver) = mpsc::channel(options.open_capacity);
         let control = Control::new();
         let owner = Arc::new(Owner {

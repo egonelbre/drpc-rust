@@ -57,9 +57,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
     pub(crate) fn at_frame_boundary(&self) -> bool {
         self.writer.at_frame_boundary()
     }
-    pub(crate) fn writing(&self) -> bool {
-        self.writing
-    }
     pub(crate) fn discard_at_boundary(&mut self) -> Result<(), Error> {
         self.writer.discard_at_boundary()?;
         self.writing = false;

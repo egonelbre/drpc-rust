@@ -20,7 +20,7 @@ A stream's connection permit is released only on finished.
 | Remote close | Set receive-closed and terminal remote-closed | No-op |
 | Remote error | Set send-closed and terminal remote status | No-op |
 | Remote cancel | Set send-closed, cancellation and terminal cancelled | No-op |
-| Remote invoke on active stream ID | Protocol failure, destroy connection | Protocol failure |
+| Remote invoke on active stream ID | Protocol failure, destroy connection | Discard (Go ignores packets after terminal) |
 | Unknown control packet | Ignore | Ignore |
 | Unknown non-control packet | Protocol failure, destroy connection | Discard stale stream |
 | Local cancellation/deadline/drop | Stop new writes; apply cancellation policy below | No-op once finished |

@@ -989,3 +989,113 @@ async fn handler_panic_reports_status_and_closes_connection() {
     assert!(server.await.unwrap().is_err());
     assert!(client.open("/again", CallOptions::default()).await.is_err());
 }
+
+#[test]
+fn invalid_runtime_configuration_returns_errors_instead_of_panicking() {
+    let io = || Wedged {
+        dropped: Arc::new(AtomicBool::new(false)),
+        zero: false,
+    };
+    assert!(matches!(
+        Client::attach(io(), ConnectionOptions::default()),
+        Err(Error::Configuration(_))
+    ));
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    for options in [
+        ConnectionOptions {
+            open_capacity: usize::MAX,
+            ..Default::default()
+        },
+        ConnectionOptions {
+            soft_cancel_grace: Duration::MAX,
+            ..Default::default()
+        },
+        ConnectionOptions {
+            max_buffered_bytes: 0,
+            ..Default::default()
+        },
+    ] {
+        assert!(matches!(
+            Client::attach(io(), options),
+            Err(Error::Configuration(_))
+        ));
+    }
+}
+
+struct AlwaysReady {
+    invoked: bool,
+    message: u64,
+    dropped: Arc<AtomicBool>,
+}
+impl Drop for AlwaysReady {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::SeqCst);
+    }
+}
+impl AsyncRead for AlwaysReady {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buffer: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if !self.invoked {
+            return Poll::Pending;
+        }
+        self.message += 1;
+        let mut frame = vec![255, 1];
+        crate::wire::append_varint(&mut frame, self.message);
+        frame.push(0);
+        buffer.put_slice(&frame);
+        Poll::Ready(Ok(()))
+    }
+}
+impl AsyncWrite for AlwaysReady {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        Poll::Ready(Ok(data.len()))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        self.invoked = true;
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+#[tokio::test(start_paused = true)]
+async fn always_ready_peer_and_sender_cannot_starve_deadlines() {
+    let dropped = Arc::new(AtomicBool::new(false));
+    let client = Client::attach(
+        AlwaysReady {
+            invoked: false,
+            message: 0,
+            dropped: dropped.clone(),
+        },
+        ConnectionOptions::default(),
+    )
+    .unwrap();
+    let stream = client
+        .open(
+            "/busy",
+            CallOptions {
+                deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let (mut send, recv) = stream.split();
+    let sender =
+        tokio::spawn(async move { while send.send(Bytes::from_static(b"busy")).await.is_ok() {} });
+    tokio::time::advance(Duration::from_millis(10)).await;
+    assert!(matches!(recv.finish().await, Err(Error::Deadline)));
+    sender.await.unwrap();
+    assert!(dropped.load(Ordering::SeqCst));
+}
