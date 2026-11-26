@@ -26,8 +26,27 @@ jobs:
       - run: cargo test --workspace
         env:
           DRPC_INTEROP: required
+      - run: cargo bench -p drpc-conformance --bench allocations
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+      - run: cargo +1.100.0 test --workspace --locked
+      - run: cargo +1.100.0 check -p drpc --no-default-features --locked
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo install cargo-deny --version 0.22.1 --locked
+      - run: cargo deny check
   fuzz:
     runs-on: ubuntu-latest
+    env:
+      ASAN_OPTIONS: quarantine_size_mb=32:thread_local_quarantine_size_kb=1024
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@nightly
@@ -36,3 +55,5 @@ jobs:
       - run: cargo +nightly fuzz run frame -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
       - run: cargo +nightly fuzz run packet -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
       - run: cargo +nightly fuzz run metadata_status -- -max_total_time=30 -rss_limit_mb=512 -max_len=8192
+      - run: cargo +nightly fuzz run connection -- -max_total_time=30 -timeout=10 -rss_limit_mb=512 -max_len=8192
+      - run: cargo +nightly fuzz run lifecycle -- -max_total_time=30 -timeout=10 -rss_limit_mb=512 -max_len=256

@@ -1,0 +1,66 @@
+name: scheduled hardening
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 3 * * 1'
+jobs:
+  stress:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test -p drpc-conformance --test stress --release -- --ignored
+      - run: cargo bench -p drpc-conformance --bench allocations
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [frame, packet, metadata_status, connection, lifecycle]
+        include:
+          - target: lifecycle
+            max_len: 256
+    env:
+      ASAN_OPTIONS: quarantine_size_mb=32:thread_local_quarantine_size_kb=1024
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@nightly
+      - run: cargo install cargo-fuzz --locked
+      - run: python3 scripts/seed-fuzz.py
+      - run: cargo +nightly fuzz run ${{ matrix.target }} -- -max_total_time=1200 -timeout=10 -rss_limit_mb=1024 -max_len=${{ matrix.max_len || 8192 }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: |
+            fuzz/artifacts
+            fuzz/corpus
+  upstream-main:
+    # Informational drift detector; this never changes the checked-in pin.
+    continue-on-error: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+      - uses: actions/checkout@v4
+        with:
+          repository: storj/drpc
+          ref: main
+          path: target/upstream-drpc
+      - name: Record candidate revision in this disposable checkout
+        run: git -C target/upstream-drpc rev-parse HEAD | tee conformance/go-pin
+      - run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh
+      - run: cargo test --workspace
+        env:
+          DRPC_INTEROP: required
