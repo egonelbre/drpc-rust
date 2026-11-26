@@ -54,6 +54,17 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         let stream=client.open("/wait",CallOptions::default()).await.unwrap();stream.cancel();assert!(matches!(stream.finish().await,Err(Error::Cancelled)));
         assert_eq!(client.unary("/echo",CallOptions::default(),Bytes::from_static(b"reused")).await.unwrap(),"reused");
         assert!(matches!(client.unary("/error",CallOptions::default(),Bytes::new()).await,Err(Error::Remote(s)) if s.code==12));
+        use drpc_conformance::generated::matrix::{Payload,echo_drpc::EchoClient};
+        let typed=EchoClient::new(client.clone());let input=Payload{body:b"generated".to_vec()};
+        assert_eq!(typed.unary(&input).await.unwrap(),input);
+        let mut download=typed.server_stream(&input).await.unwrap();let mut count=0;
+        while let Some(message)=download.recv().await.unwrap(){assert_eq!(message,input);count+=1;}
+        assert_eq!(count,3);download.finish().await.unwrap();
+        let mut upload=typed.client_stream().await.unwrap();upload.send(&input).await.unwrap();upload.send(&input).await.unwrap();
+        assert_eq!(upload.finish().await.unwrap().body,b"generatedgenerated");
+        let mut bidi=typed.bidi().await.unwrap();
+        for _ in 0..3 {bidi.send(&input).await.unwrap();assert_eq!(bidi.recv().await.unwrap().unwrap(),input);}
+        bidi.close_send().await.unwrap();assert!(bidi.recv().await.unwrap().is_none());bidi.finish().await.unwrap();
         client.shutdown().await.unwrap();
     }).await.expect("Go/Rust RPC conformance timed out");
     child.kill().await.unwrap();
@@ -78,6 +89,11 @@ async fn go_client_calls_rust_server() {
         }
         Ok(())
     })
+    .unwrap();
+    drpc_conformance::generated::matrix::echo_drpc::register(
+        &mut mux,
+        std::sync::Arc::new(drpc_conformance::fixture::EchoService),
+    )
     .unwrap();
     let server = tokio::spawn(async move {
         let (io, _) = listener.accept().await.unwrap();

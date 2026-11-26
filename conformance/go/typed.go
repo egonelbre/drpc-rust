@@ -1,0 +1,142 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"drpc-rust-conformance/generated"
+	"io"
+	"storj.io/drpc"
+	"storj.io/drpc/drpcmux"
+)
+
+type typedEcho struct {
+	generated.DRPCEchoUnimplementedServer
+}
+
+func (typedEcho) Unary(_ context.Context, in *generated.Payload) (*generated.Payload, error) {
+	return in, nil
+}
+func (typedEcho) ServerStream(in *generated.Payload, stream generated.DRPCEcho_ServerStreamStream) error {
+	for i := 0; i < 3; i++ {
+		if err := stream.Send(in); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+func (typedEcho) ClientStream(stream generated.DRPCEcho_ClientStreamStream) error {
+	var out generated.Payload
+	for {
+		in, err := stream.Recv()
+		if err == io.EOF {
+			return stream.SendAndClose(&out)
+		}
+		if err != nil {
+			return err
+		}
+		out.Body = append(out.Body, in.Body...)
+	}
+}
+func (typedEcho) Bidi(stream generated.DRPCEcho_BidiStream) error {
+	for {
+		in, err := stream.Recv()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err = stream.Send(in); err != nil {
+			return err
+		}
+	}
+}
+
+type combinedHandler struct{ mux *drpcmux.Mux }
+
+func (h combinedHandler) HandleRPC(stream drpc.Stream, path string) error {
+	if len(path) >= 8 && path[:8] == "/matrix." {
+		return h.mux.HandleRPC(stream, path)
+	}
+	return echoHandler{}.HandleRPC(stream, path)
+}
+func typedHandler() drpc.Handler {
+	mux := drpcmux.New()
+	if err := generated.DRPCRegisterEcho(mux, &typedEcho{}); err != nil {
+		panic(err)
+	}
+	return combinedHandler{mux}
+}
+func typedClient(ctx context.Context, conn drpc.Conn) {
+	client := generated.NewDRPCEchoClient(conn)
+	input := &generated.Payload{Body: []byte("typed")}
+	out, err := client.Unary(ctx, input)
+	if err != nil {
+		panic(err)
+	}
+	if !bytes.Equal(out.Body, input.Body) {
+		panic("typed unary mismatch")
+	}
+	server, err := client.ServerStream(ctx, input)
+	if err != nil {
+		panic(err)
+	}
+	count := 0
+	for {
+		out, err := server.Recv()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			panic(err)
+		}
+		if !bytes.Equal(out.Body, input.Body) {
+			panic("server stream mismatch")
+		}
+		count++
+	}
+	if count != 3 {
+		panic("server stream count")
+	}
+	_ = server.Close()
+	upload, err := client.ClientStream(ctx)
+	if err != nil {
+		panic(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err = upload.Send(input); err != nil {
+			panic(err)
+		}
+	}
+	out, err = upload.CloseAndRecv()
+	if err != nil {
+		panic(err)
+	}
+	if string(out.Body) != "typedtyped" {
+		panic("client stream mismatch")
+	}
+	_ = upload.Close()
+	bidi, err := client.Bidi(ctx)
+	if err != nil {
+		panic(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err = bidi.Send(input); err != nil {
+			panic(err)
+		}
+		out, err = bidi.Recv()
+		if err != nil {
+			panic(err)
+		}
+		if !bytes.Equal(out.Body, input.Body) {
+			panic("bidi mismatch")
+		}
+	}
+	if err = bidi.CloseSend(); err != nil {
+		panic(err)
+	}
+	if _, err = bidi.Recv(); err != io.EOF {
+		panic("bidi EOF")
+	}
+	_ = bidi.Close()
+}

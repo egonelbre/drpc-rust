@@ -17,3 +17,13 @@ workspace = true
 [dev-dependencies.tokio]
 workspace = true
 features = ["net", "process", "io-util", "rt", "macros", "time"]
+
+[dependencies]
+prost = "0.14.6"
+prost-types = "0.14.6"
+bytes.workspace = true
+drpc = { path = "../crates/drpc" }
+
+[build-dependencies]
+drpc-build = { path = "../crates/drpc-build" }
+protoc-bin-vendored = "3"

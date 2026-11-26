@@ -1,0 +1,3 @@
+syntax = "proto3";
+package shared;
+message Outer { message Inner { string value = 1; } Inner inner = 1; }

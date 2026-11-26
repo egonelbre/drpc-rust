@@ -57,7 +57,7 @@ func serveRPC() {
 	}
 	defer listener.Close()
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"address": listener.Addr().String()})
-	server := drpcserver.New(echoHandler{})
+	server := drpcserver.New(typedHandler())
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -111,5 +111,6 @@ func clientRPC(address string) {
 		panic("expected EOF")
 	}
 	_ = stream.Close()
+	typedClient(ctx, conn)
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true})
 }

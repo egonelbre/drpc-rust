@@ -1,0 +1,21 @@
+syntax = "proto3";
+package match;
+import "external.proto";
+import "shared.proto";
+import "google/protobuf/wrappers.proto";
+message Type { string match = 1; }
+service Match {
+  rpc Type(shared.Outer.Inner) returns (external.Timestamp);
+  rpc Self(.match.Type) returns (.match.Type);
+}
+
+service EdgeCases {
+  rpc Foo1(stream Type) returns (stream Type);
+  rpc Foo_1(stream Type) returns (stream Type);
+  rpc _123(Type) returns (Type);
+  rpc Bool(google.protobuf.BoolValue) returns (google.protobuf.BoolValue);
+  rpc Int(google.protobuf.Int32Value) returns (google.protobuf.UInt64Value);
+  rpc Float(google.protobuf.FloatValue) returns (google.protobuf.DoubleValue);
+  rpc Bytes(google.protobuf.BytesValue) returns (google.protobuf.StringValue);
+}
+service _123 { rpc _123(Type) returns (Type); }

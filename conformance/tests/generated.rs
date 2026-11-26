@@ -1,0 +1,90 @@
+use bytes::Bytes;
+use drpc::{CallOptions, Client, ConnectionOptions, Mux, ServerOptions, serve_connection};
+use drpc_conformance::generated::matrix::{Payload, echo_drpc::*};
+use std::sync::Arc;
+
+use drpc_conformance::fixture::EchoService;
+#[tokio::test]
+async fn generated_four_shapes_and_unimplemented_default() {
+    let mut mux = Mux::new();
+    register(&mut mux, Arc::new(EchoService)).unwrap();
+    let (a, b) = tokio::io::duplex(17);
+    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+    let conn = Client::attach(a, ConnectionOptions::default()).unwrap();
+    let client = EchoClient::new(conn.clone());
+    let input = Payload {
+        body: b"hello".to_vec(),
+    };
+    assert_eq!(client.unary(&input).await.unwrap(), input);
+    let mut stream = client.server_stream(&input).await.unwrap();
+    let mut count = 0;
+    while let Some(message) = stream.recv().await.unwrap() {
+        assert_eq!(message, input);
+        count += 1;
+    }
+    assert_eq!(count, 3);
+    stream.finish().await.unwrap();
+    let mut stream = client.client_stream().await.unwrap();
+    stream.send(&input).await.unwrap();
+    stream.send(&input).await.unwrap();
+    assert_eq!(stream.finish().await.unwrap().body, b"hellohello");
+    let stream = client.bidi().await.unwrap();
+    let (mut send, mut recv) = stream.split();
+    let source = input.clone();
+    let sender = tokio::spawn(async move {
+        for _ in 0..10 {
+            send.send(&source).await.unwrap();
+        }
+        send.close_send().await.unwrap();
+    });
+    let mut count = 0;
+    while let Some(message) = recv.recv().await.unwrap() {
+        assert_eq!(message, input);
+        count += 1;
+    }
+    sender.await.unwrap();
+    assert_eq!(count, 10);
+    recv.finish().await.unwrap();
+    assert!(matches!(client.r#type(&input).await,Err(drpc::Error::Remote(s)) if s.code==12));
+    assert!(
+        conn.unary("/missing", CallOptions::default(), Bytes::new())
+            .await
+            .is_err()
+    );
+    conn.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[test]
+fn generated_api_matches_formatted_snapshots() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    for (source, expected) in [
+        (
+            include_str!(concat!(env!("OUT_DIR"), "/matrix.rs")),
+            include_str!("../snapshots/matrix.rs"),
+        ),
+        (
+            include_str!(concat!(env!("OUT_DIR"), "/r#match.rs")),
+            include_str!("../snapshots/match.rs"),
+        ),
+    ] {
+        let mut formatter = Command::new("rustfmt")
+            .args(["--edition", "2024", "--emit", "stdout"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        formatter
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(source.as_bytes())
+            .unwrap();
+        let output = formatter.wait_with_output().unwrap();
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+}
