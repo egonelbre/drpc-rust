@@ -45,8 +45,19 @@ dependencies = [
 name = "drpc-fuzz"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "drpc",
+ "drpc-pool",
  "libfuzzer-sys",
+ "tokio",
+]
+
+[[package]]
+name = "drpc-pool"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "drpc",
  "tokio",
 ]
 

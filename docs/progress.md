@@ -62,6 +62,9 @@ Completed slices:
 - Generated clients accept direct or pooled connections through static byte
   interfaces. All four typed RPC shapes reuse one pooled connection, including
   spawned split halves; direct-client defaults and source snapshots are checked.
+- Pool lifecycle hardening: 8,192 seeded operations, a 19,549-input local ASan
+  campaign, and 512 streaming calls on four workers while clearing the cache.
+  Teardown checks driver release and server joins; CI schedules pool fuzzing.
 
 Still to complete or broaden:
 
@@ -75,8 +78,8 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope. Broader Go logical-client traces and pool concurrency/fuzz
-  hardening remain before stats, migration and HTTP adapters.
+  all-parts scope. Broader Go logical-client traces remain before stats, migration
+  and HTTP adapters; pool concurrency and fuzz coverage can continue expanding.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.

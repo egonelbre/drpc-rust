@@ -49,3 +49,17 @@ traces and Go conformance remain separate requirements.
 After the observability and TLS shutdown changes, fresh 31-second campaigns
 completed 454,680 connection inputs and 67,538 lifecycle inputs without failure,
 using the explicit 10-second per-input timeout and 32 MiB ASan quarantine.
+
+The `pool` target reuses the deterministic pool lifecycle harness. Up to 64
+operations exercise keyed acquisition, echo messages, normal completion, cancel,
+stream drop, dropped finish waits, cache clearing, expiration and abrupt client
+abort over 32-byte duplex transports. Teardown must release all observed client
+drivers and join every server task within two seconds of virtual time. This is
+an ownership/cleanup check, not a Go semantic oracle or proof of all interleavings.
+
+```
+ASAN_OPTIONS=quarantine_size_mb=32:thread_local_quarantine_size_kb=1024 cargo +nightly fuzz run pool -- -max_total_time=60 -timeout=10 -rss_limit_mb=512 -max_len=64
+```
+
+The initial local pool campaign completed 19,549 inputs in 31 seconds without
+failure. CI runs a short campaign and scheduled hardening runs 20 minutes.

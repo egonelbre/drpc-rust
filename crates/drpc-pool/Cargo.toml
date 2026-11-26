@@ -12,6 +12,7 @@ drpc = { path = "../drpc", default-features = false, features = ["pool"] }
 tokio.workspace = true
 
 [dev-dependencies]
+drpc = { path = "../drpc", features = ["server"] }
 stats_alloc = "0.1.10"
 tokio = { workspace = true, features = ["test-util"] }
 

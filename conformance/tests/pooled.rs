@@ -9,6 +9,90 @@ use std::{
     time::Duration,
 };
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn contending_pooled_streams_survive_concurrent_cache_clear() {
+    tokio::time::timeout(Duration::from_secs(10), async {
+        let pool = Pool::new(Options {
+            capacity: Some(4),
+            key_capacity: Some(2),
+            expiration: Some(Duration::from_millis(2)),
+        })
+        .unwrap();
+        let servers = Arc::new(Mutex::new(Vec::new()));
+        let client = pool.get(1, {
+            let servers = servers.clone();
+            move |_| {
+                let servers = servers.clone();
+                async move {
+                    let (io, peer) = tokio::io::duplex(64);
+                    servers
+                        .lock()
+                        .unwrap()
+                        .push(tokio::spawn(drpc::serve_connection(
+                            peer,
+                            drpc_conformance::fixture::raw_router(),
+                            ServerOptions::default(),
+                        )));
+                    Client::attach(
+                        io,
+                        ConnectionOptions {
+                            soft_cancel: true,
+                            ..ConnectionOptions::default()
+                        },
+                    )
+                }
+            }
+        });
+        let mut workers = tokio::task::JoinSet::new();
+        for worker in 0..16u8 {
+            let client = client.clone();
+            workers.spawn(async move {
+                for iteration in 0..32u8 {
+                    let message = Bytes::from(vec![worker, iteration]);
+                    let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
+                    stream.send(message.clone()).await.unwrap();
+                    assert_eq!(stream.recv().await.unwrap(), Some(message));
+                    if iteration % 3 == 0 {
+                        stream.cancel();
+                        assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
+                    } else {
+                        stream.close_send().await.unwrap();
+                        assert!(stream.recv().await.unwrap().is_none());
+                        stream.finish().await.unwrap();
+                    }
+                }
+            });
+        }
+        let completed = drpc::Cancellation::new();
+        let clearing = tokio::spawn({
+            let pool = pool.clone();
+            let completed = completed.clone();
+            async move {
+                loop {
+                    pool.close();
+                    tokio::select! {
+                        biased;
+                        _ = completed.cancelled() => break,
+                        _ = tokio::task::yield_now() => {},
+                    }
+                }
+            }
+        });
+        while let Some(result) = workers.join_next().await {
+            result.unwrap();
+        }
+        completed.cancel();
+        clearing.await.unwrap();
+        pool.close();
+        let tasks = std::mem::take(&mut *servers.lock().unwrap());
+        for server in tasks {
+            let _ = server.await.unwrap();
+        }
+    })
+    .await
+    .expect("contending pool calls or teardown stalled");
+}
+
 #[tokio::test]
 async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
     tokio::time::timeout(Duration::from_secs(2), async {

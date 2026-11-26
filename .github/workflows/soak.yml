@@ -22,10 +22,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [frame, packet, metadata_status, connection, lifecycle]
+        target: [frame, packet, metadata_status, connection, lifecycle, pool]
         include:
           - target: lifecycle
             max_len: 256
+          - target: pool
+            max_len: 64
     env:
       ASAN_OPTIONS: quarantine_size_mb=32:thread_local_quarantine_size_kb=1024
     steps:
