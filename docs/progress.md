@@ -545,3 +545,15 @@ Peer EOF proves the abandoned transport closes; the queued transport remains
 usable, no abandoned item appears later, and the next dispatch succeeds. All 100
 repetitions (200 scenarios), required-Go workspace tests, Clippy and both reviews
 pass. Production routing and write allocations are unchanged.
+
+
+Fresh fuzz setup now seeds the three HTTP targets from pinned Go fixtures instead
+of leaving them with empty corpora. Framing also retains the JSON float and status
+expansion regressions. The script uses Cargo's registered target list and rejects
+any target for which this invocation writes no deterministic seed, regardless of
+existing local corpus files. An isolated fresh setup produced 2,141 seed files
+across ten targets; a second run was byte-identical, a new unseeded target was
+rejected, all HTTP fixture bytes were compared, and all three HTTP seed corpora
+replayed successfully under ASan. The metadata CI input caps now match their
+4 KiB harness limits. Workflow YAML and script syntax checks pass. These setup
+checks are separate from the ten long campaigns already running.

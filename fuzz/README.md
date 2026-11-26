@@ -1,6 +1,7 @@
 # Fuzzing
 
-Install `cargo-fuzz` and a nightly Rust toolchain, then from the repo root:
+Install `cargo-fuzz`, a nightly Rust toolchain and Python 3.11 or newer, then
+from the repo root:
 
 ```
 python3 scripts/seed-fuzz.py
@@ -17,6 +18,15 @@ fixing them. Short runs are smoke tests, not evidence that all inputs are safe.
 Default cargo-fuzz sanitizer instrumentation is enabled. Generated coverage
 corpora and artifacts are local; deterministic seeds are regenerated from
 checked-in Go vectors and explicit regressions.
+
+The seed script reads the target list from `fuzz/Cargo.toml` and fails if any
+registered target receives no deterministic seed in that invocation, even when a
+local corpus already exists. HTTP targets receive the pinned Go metadata entries,
+framing bodies and request bytes within their input caps. The metadata harness
+uses newline-separated entries; the request harness tries each input under all
+three protocol modes. These seeds guide exploration; differential Go assertions
+remain in the conformance suite. The framing corpus also retains the JSON float
+round-trip and 8 KiB status-expansion regressions.
 
 Initial local smoke results (2026-11-26, macOS arm64, nightly 1.102):
 frame 12,834,871 executions and metadata/status 4,156,661 executions in 31

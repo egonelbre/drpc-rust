@@ -32,6 +32,10 @@ jobs:
       matrix:
         target: [frame, packet, metadata_status, http_metadata, http_framing, http_request, connection, lifecycle, pool, flush]
         include:
+          - target: metadata_status
+            max_len: 4096
+          - target: http_metadata
+            max_len: 4096
           - target: http_request
             max_len: 4096
           - target: lifecycle
