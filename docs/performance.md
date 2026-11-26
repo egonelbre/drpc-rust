@@ -79,3 +79,17 @@ and payload buffering. That is a different workload from borrowed frame parsing.
 Criterion streaming throughput counts application bytes in both directions
 (`16 × payload × 2`), excluding headers. The earlier scheduler/transport caveats
 apply to all comparisons.
+
+## Generated tutorial build cost
+
+Building `drpc-hello` in release mode into an empty target directory took 7.28
+seconds wall time locally; its unstripped executable was 1,283,184 bytes. This
+includes the generated one-method service, Prost, Tokio and the DRPC runtime.
+The crate download cache was warm and global caches were not purged. It is an
+end-to-end example build measurement, not the incremental cost of code generation
+relative to an otherwise identical handwritten service.
+
+To reproduce with a fresh target directory, set `CARGO_TARGET_DIR` to an empty
+directory and run `cargo build --release -p drpc-hello --timings`. Cargo's timing
+report separates build-script, crate compilation and linking work. Use
+`--message-format=json` to obtain the executable path for binary-size tracking.
