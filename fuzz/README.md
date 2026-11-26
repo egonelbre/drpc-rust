@@ -142,3 +142,26 @@ fail on premature flush release; restoring the current driver made it pass.
 The flag-based invariant starts only once poll_flush actually returns Pending.
 It does not replace targeted interrupted-prefix flushing or retained-send outcome
 tests, which cover failures this harness would not necessarily observe.
+
+
+## Extended local adapter campaigns
+
+On 2026-11-27, macOS arm64 with nightly 1.102, two campaigns used
+`-max_total_time=180 -timeout=10 -rss_limit_mb=512` with address sanitization
+and `ASAN_OPTIONS=quarantine_size_mb=32:thread_local_quarantine_size_kb=1024`.
+They reused the accumulated local corpus; execution counts are not counts of
+unique cases and depend on that corpus.
+
+| Target | Maximum input | Executions | Elapsed | Final reported RSS | Result |
+|---|---:|---:|---:|---:|---|
+| pool | 64 bytes | 102,989 | 181 s | 119 MiB | No finding |
+| http_request | 4,096 bytes | 961,668 | 181 s | 115 MiB | No finding |
+
+The pool campaign exercises ownership and cleanup schedules. The HTTP campaign
+checks bounded request parsing and unary/streaming dispatch, including abandoned
+reads and response-body drops. These are longer than the earlier 31-second smoke
+runs but do not replace the configured 20-minute scheduled campaigns or Go
+semantic fixtures. Both processes exited successfully. The campaigns overlapped
+briefly with each other and test builds, so their execution rates are not
+performance measurements. Reproduce by running the commands above with
+`-max_total_time=180` and the respective maximum input sizes.

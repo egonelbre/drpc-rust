@@ -387,3 +387,11 @@ and Clippy; both reviews passed after excluding setup reads from the assertion.
 The fault-adapter audit found remaining deterministic coverage to add: selected
 byte-offset read/write failures, including reset after a partial transfer.
 Go main was rechecked on 2026-11-27 and still matches the pinned 8bb7424 revision.
+
+
+Extended local adapter fuzzing completed 102,989 pool schedules and 961,668 HTTP
+request inputs in 181 seconds per target without a finding. Both used ASan, a
+10-second per-input timeout, a 512 MiB process cap and bounded input lengths.
+The fuzz README records exact settings and limits; these accumulated-corpus runs
+do not establish semantic conformance or satisfy the unexecuted 20-minute remote
+CI campaigns.
