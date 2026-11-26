@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/drpc", "crates/drpc-build", "conformance", "examples/hello"]
+members = ["crates/drpc", "crates/drpc-build", "crates/drpc-pool", "conformance", "examples/hello"]
 resolver = "3"
 
 [workspace.package]

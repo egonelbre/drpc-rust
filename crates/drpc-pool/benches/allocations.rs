@@ -1,0 +1,37 @@
+use drpc::{Client, ConnectionOptions};
+use drpc_pool::{Options, Pool};
+use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
+use std::{alloc::System, time::Duration};
+
+#[global_allocator]
+static GLOBAL: &StatsAlloc<System> = &INSTRUMENTED_SYSTEM;
+
+fn main() {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for expiration in [None, Some(Duration::from_secs(60))] {
+                let pool = Pool::new(Options {
+                    expiration,
+                    capacity: Some(1),
+                    ..Options::default()
+                }).unwrap();
+                let (io, _peer) = tokio::io::duplex(256);
+                let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+                pool.put(1, client);
+                tokio::task::yield_now().await;
+                let region = Region::new(GLOBAL);
+                for _ in 0..10_000 {
+                    let client = pool.take(&1).unwrap();
+                    pool.put(1, client);
+                }
+                let stats = region.change();
+                assert_eq!(stats.allocations, 0);
+                assert_eq!(stats.reallocations, 0);
+                println!("pool: 10,000 warmed take/put cycles, expiration={expiration:?}, zero allocations/reallocations");
+                pool.close();
+            }
+        });
+}

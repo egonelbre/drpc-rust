@@ -1,0 +1,170 @@
+use drpc::{Client, ConnectionOptions};
+use drpc_pool::{Options, Pool};
+use std::time::Duration;
+
+fn client() -> (Client, tokio::io::DuplexStream) {
+    let (io, peer) = tokio::io::duplex(256);
+    (
+        Client::attach(io, ConnectionOptions::default()).unwrap(),
+        peer,
+    )
+}
+
+#[tokio::test]
+async fn per_key_eviction_precedes_global_fifo_and_close_allows_reuse() {
+    let pool = Pool::new(Options {
+        capacity: Some(2),
+        key_capacity: Some(1),
+        ..Options::default()
+    })
+    .unwrap();
+    let (a, _a) = client();
+    let (b, _b) = client();
+    let (c, _c) = client();
+    pool.put("a", a.clone());
+    pool.put("b", b.clone());
+    pool.put("b", c.clone());
+    assert!(b.is_closed());
+    assert!(!a.is_closed());
+    let (d, _d) = client();
+    pool.put("d", d.clone());
+    assert!(a.is_closed());
+    assert!(pool.take(&"a").is_none());
+    let checked_out = pool.take(&"b").unwrap();
+    pool.close();
+    assert!(d.is_closed());
+    assert!(!checked_out.is_closed());
+    pool.put("b", checked_out);
+    assert!(pool.take(&"b").is_some());
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiration_is_from_return_and_runs_without_cache_access() {
+    let pool = Pool::new(Options {
+        expiration: Some(Duration::from_secs(10)),
+        ..Options::default()
+    })
+    .unwrap();
+    let (a, _a) = client();
+    pool.put(1, a.clone());
+    tokio::time::advance(Duration::from_secs(9)).await;
+    let taken = pool.take(&1).unwrap();
+    tokio::time::advance(Duration::from_secs(2)).await;
+    assert!(!taken.is_closed());
+    pool.put(1, taken);
+    tokio::time::advance(Duration::from_secs(9)).await;
+    assert!(!a.is_closed());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(a.is_closed());
+    assert!(pool.take(&1).is_none());
+}
+
+#[tokio::test]
+async fn disabled_cache_and_final_owner_drop_abort_connections() {
+    let pool = Pool::new(Options {
+        capacity: Some(0),
+        ..Options::default()
+    })
+    .unwrap();
+    let (a, _a) = client();
+    pool.put(1, a.clone());
+    assert!(a.is_closed());
+    let pool = Pool::new(Options::default()).unwrap();
+    let clone = pool.clone();
+    let (b, _b) = client();
+    pool.put(1, b.clone());
+    drop(pool);
+    assert!(!b.is_closed());
+    drop(clone);
+    assert!(b.is_closed());
+}
+
+#[test]
+fn expiration_requires_runtime_and_rejects_overflow() {
+    assert!(Pool::<u8>::new(Options::default()).is_ok());
+    assert!(
+        Pool::<u8>::new(Options {
+            expiration: Some(Duration::from_secs(1)),
+            ..Options::default()
+        })
+        .is_err()
+    );
+    assert!(
+        Pool::<u8>::new(Options {
+            expiration: Some(Duration::MAX),
+            ..Options::default()
+        })
+        .is_err()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn busy_connections_are_skipped_until_cancel_cleanup_finishes() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let pool = Pool::new(Options::default()).unwrap();
+        let (io, _peer) = tokio::io::duplex(256);
+        let busy = Client::attach(
+            io,
+            ConnectionOptions {
+                soft_cancel: true,
+                ..ConnectionOptions::default()
+            },
+        )
+        .unwrap();
+        let stream = busy
+            .open("/busy", drpc::CallOptions::default())
+            .await
+            .unwrap();
+        pool.put(1, busy.clone());
+        assert!(pool.take(&1).is_none());
+        let (idle, _idle_peer) = client();
+        pool.put(1, idle.clone());
+        let taken = pool.take(&1).unwrap();
+        taken.abort();
+        assert!(idle.is_closed());
+        assert!(!busy.is_closed());
+        stream.cancel();
+        let _ = stream.finish().await;
+        busy.wait_idle().await.unwrap();
+        assert!(pool.take(&1).is_some());
+    })
+    .await
+    .expect("pool cancel cleanup stalled");
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiration_task_does_not_keep_the_cache_or_transport_alive() {
+    use tokio::io::AsyncReadExt;
+    let pool = Pool::new(Options {
+        expiration: Some(Duration::from_secs(3600)),
+        ..Options::default()
+    })
+    .unwrap();
+    let (client, mut peer) = client();
+    pool.put(1, client.clone());
+    tokio::task::yield_now().await;
+    drop(pool);
+    assert!(client.is_closed());
+    let mut byte = [0];
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(1), peer.read(&mut byte))
+            .await
+            .unwrap()
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+#[should_panic(expected = "timers are disabled")]
+fn expiration_without_time_driver_panics_at_construction() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let _entered = runtime.enter();
+    let _pool = Pool::<u8>::new(Options {
+        expiration: Some(Duration::from_secs(1)),
+        ..Options::default()
+    });
+}

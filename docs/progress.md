@@ -44,6 +44,8 @@ Completed slices:
   reuse and abrupt disconnect; local descriptor/RSS/allocation budgets pass.
 - Optional pool readiness includes queued calls and cancellation cleanup, with
   Loom acquisition/release models and paused-runtime waiter/drop regressions.
+- Keyed cache with FIFO limits, cancellation-readiness filtering, reusable close
+  and one expiration task; warmed take/put allocation checks pass locally.
 
 Still to complete or broaden:
 
@@ -57,7 +59,8 @@ Still to complete or broaden:
 - CI execution on Linux/macOS/Windows, MSRV, scheduled fuzz/stress/main-drift jobs.
   The configuration exists; local passing tests do not prove remote jobs passed.
 - M6 pool/stats/migration/HTTP adapters. Implementation has begun under the user's
-  all-parts scope, starting with connection readiness for pooling.
+  all-parts scope. Pool lazy dialing, automatic return, generated-client usage
+  and differential Go cache fixtures remain after the explicit take/put slice.
 
 Current evidence is recorded in the conformance/fuzz READMEs and individual
 commit history. No final release or complete-plan claim has been made.
