@@ -1,7 +1,16 @@
-[package]
-name = "drpc-rust"
+[workspace]
+members = ["crates/drpc", "conformance"]
+resolver = "3"
+
+[workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
+license = "MIT"
 
-[dependencies]
+[workspace.dependencies]
+bytes = "1"
+tokio = { version = "1.54.1", features = ["io-util", "sync", "rt", "macros", "time"] }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
