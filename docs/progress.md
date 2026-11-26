@@ -518,3 +518,12 @@ runs (150 scenarios), required-Go workspace tests, client-only tests and Clippy
 pass. Spec review found no issue; the standards review caught a stale audit row,
 which was removed. README now explains terminal delay and that finish does not
 drain receive delivery. Production write paths are unchanged.
+
+
+Migration TCP tests now observe the spawned inspection task before queueing the
+next connection or aborting the listener. Each test owns an explicit
+current-thread runtime, so the router and inspection tasks provide an acceptance
+barrier without readiness sleeps or production hooks. Both tests also wait for
+zero live tasks after termination, under their existing failure watchdogs. All
+100 repetitions (200 scenarios), required-Go workspace tests, Clippy and both
+reviews pass. The count proves acceptance, not that prefix inspection has polled.

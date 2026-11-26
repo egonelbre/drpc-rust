@@ -43,30 +43,27 @@ every interleaving is proven or every supported-platform gate has run.
 | M5: allocation/copy and timing audit | Framing allocation gates, raw-send storage identity, receive-copy inventory, Rust/Go unary and streaming benches | Partial: end-to-end copy totals and consumer latency budgets absent |
 | M6: pool semantics and cleanup | Go cache/logical-client fixtures, readiness accounting/Loom, paused TTL/drop tests and lifecycle fuzz | Covered locally; no universal concurrency proof |
 | M6: per-RPC stats | Go payload totals, attempted-frame/failure tests, documented buffered-write differences | Covered locally |
-| M6: migration routing | 52 Go fixtures, header/probe/replay and closure tests, TCP/shared-port DRPC/HTTP reuse | Covered locally; two TCP tests still infer readiness using sleeps |
+| M6: migration routing | 52 Go fixtures, header/probe/replay and closure tests, TCP/shared-port DRPC/HTTP reuse | Covered locally; TCP acceptance and task cleanup use current-thread task-count barriers |
 | M6: HTTP protocols and bounded codecs | Go metadata/framing/request/status/unary/streaming fixtures, generated shared-service tests and fuzz targets | Covered locally within documented Go-compatible shape limits |
 | M6: optional dependencies stay out of default core | Nine isolated Cargo consumers in `scripts/check-features.py` | Covered locally on macOS and Linux arm64 |
 | Release compatibility manifest | `conformance/compatibility.json` and Cargo/pin consistency test | Present; explicitly unreleased with no release-supported platform rows |
 
 ## Concrete remaining work
 
-1. Remove readiness sleeps from the migration TCP tests or replace their setup
-   with an observable acceptance/inspection barrier. A timeout may bound failure;
-   elapsed time must not establish readiness.
-2. Finish the requirement-by-requirement review of the remaining plan details.
+1. Finish the requirement-by-requirement review of the remaining plan details.
    This table is an index to inspected evidence, not a substitute for checking
    individual event classes, public async methods and fixture scope.
-3. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
+2. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Local Linux arm64 results are recorded at source revision `5477746`; subsequent
    changes are not automatically covered by that run. Linux x86-64 remains
    unverified. The checkout's `origin` URL is blank; no hosted repository was
    supplied in response to the pending clarification.
-4. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
+3. Complete the longer fuzz campaign gates, and retain/replay any findings. Local
    31- and 181-second campaigns do not establish the configured 20-minute runs.
-5. Set consumer-specific latency budgets and complete end-to-end copy accounting
+4. Set consumer-specific latency budgets and complete end-to-end copy accounting
    where tooling permits. Current allocation and retained-memory gates remain
    enforceable; measured timing alone does not define a consumer budget.
-6. Obtain the plan's Go-maintainer protocol review and real-consumer interface
+5. Obtain the plan's Go-maintainer protocol review and real-consumer interface
    sign-off. Neither is established by agent reviews or a locally built example.
    Decide release ownership/security contact and the intended generated-interface
    freeze before publishing. No publication is requested or performed here.
