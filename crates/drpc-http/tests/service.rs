@@ -139,10 +139,19 @@ async fn named_errors_and_response_limits_produce_protocol_errors() {
         Err(RpcError::new(0, vec![0; 512]))
     })
     .unwrap();
+    mux.register("/large-named", |_, _, _| async {
+        Err(RpcError {
+            code: 5,
+            twirp_code: Some(Bytes::from_static(b"not_found")),
+            message: vec![0; 512].into(),
+        })
+    })
+    .unwrap();
     for (path, status, needle) in [
         ("/error", 403, "denied"),
         ("/large", 500, "response message too large"),
         ("/large-error", 500, "HTTP error response too large"),
+        ("/large-named", 404, "\"not_found\""),
     ] {
         let response = mux
             .handle(
@@ -159,6 +168,21 @@ async fn named_errors_and_response_limits_produce_protocol_errors() {
         assert!(std::str::from_utf8(&body).unwrap().contains(needle));
         assert!(body.len() <= 256);
     }
+    let response = mux
+        .handle(
+            Request::builder()
+                .uri("/large-named")
+                .header(CONTENT_TYPE, "application/grpc-web+proto")
+                .body(Input::bytes(Bytes::from_static(&[0; 5])))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let trailer = collect(response.into_body()).await;
+    assert_eq!(
+        &trailer[5..],
+        b"grpc-status: 5\r\ngrpc-code: not_found\r\ngrpc-message: HTTP error response too large\r\n"
+    );
     assert!(
         Mux::with_options(Options {
             error_bytes: 255,

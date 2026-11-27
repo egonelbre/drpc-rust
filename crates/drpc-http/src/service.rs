@@ -335,11 +335,23 @@ impl Mux {
                             self.options.error_bytes,
                         ) {
                             Ok(code) => code,
+                            // Keep the named code; a custom name too long to
+                            // fit falls back to the generic error.
                             Err(e) if e.kind() == io::ErrorKind::InvalidInput => status::twirp(
-                                fallback.failure(),
+                                Failure {
+                                    message: &fallback.message,
+                                    ..error.failure()
+                                },
                                 &mut output,
                                 self.options.error_bytes,
-                            )?,
+                            )
+                            .or_else(|_| {
+                                status::twirp(
+                                    fallback.failure(),
+                                    &mut output,
+                                    self.options.error_bytes,
+                                )
+                            })?,
                             Err(e) => return Err(e),
                         };
                         (
@@ -383,7 +395,13 @@ pub(crate) fn grpc_trailer_data(
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
             let fallback = RpcError::new(0, "HTTP error response too large");
-            status::grpc_trailer(Some(fallback.failure()), &mut output, maximum)?;
+            let named = Failure {
+                message: &fallback.message,
+                ..error.failure()
+            };
+            status::grpc_trailer(Some(named), &mut output, maximum).or_else(|_| {
+                status::grpc_trailer(Some(fallback.failure()), &mut output, maximum)
+            })?;
         }
         Err(e) => return Err(e),
     }
