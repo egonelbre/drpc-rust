@@ -107,7 +107,14 @@ fn requests() {
         let stats = region.change();
         assert_eq!(stats.allocations, 20_000);
         assert_eq!(stats.reallocations, 0);
-        println!("HTTP requests: empty frames allocate nothing; nonempty binary/text frames allocate one payload buffer");
+        let (mut sender, input) = tokio::io::duplex(64);
+        tokio::io::AsyncWriteExt::write_all(&mut sender, &[0, 0, 0x3f, 0xff, 0xff]).await.unwrap();
+        let mut reader = RequestReader::new(input, Protocol::GrpcWeb { encoding: Encoding::Protobuf, text: false }, Limits::default());
+        let region = Region::new(GLOBAL);
+        let mut read = std::pin::pin!(reader.read());
+        assert!(std::future::poll_fn(|cx| std::task::Poll::Ready(read.as_mut().poll(cx).is_pending())).await);
+        assert!(region.change().bytes_allocated <= 8192);
+        println!("HTTP requests: empty frames allocate nothing; nonempty binary/text frames allocate one payload buffer; a 4 MiB header alone allocates at most 8 KiB");
     });
 }
 

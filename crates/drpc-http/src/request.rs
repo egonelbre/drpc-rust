@@ -4,7 +4,7 @@ use base64::{
     Engine as _, alphabet,
     engine::{GeneralPurpose, GeneralPurposeConfig},
 };
-use bytes::Bytes;
+use bytes::{BufMut as _, Bytes};
 use std::{
     io,
     pin::Pin,
@@ -45,9 +45,7 @@ pub struct RequestReader<R> {
     maximum: usize,
     header: [u8; 5],
     header_used: usize,
-    expected: Option<usize>,
     payload: Vec<u8>,
-    received: usize,
     done: bool,
     failure: Option<io::ErrorKind>,
 }
@@ -65,9 +63,7 @@ impl<R: AsyncRead + Unpin> RequestReader<R> {
             maximum: limits.message.min(MAX_MESSAGE_SIZE),
             header: [0; 5],
             header_used: 0,
-            expected: None,
             payload: Vec::new(),
-            received: 0,
             done: false,
             failure: None,
         }
@@ -139,26 +135,26 @@ impl<R: AsyncRead + Unpin> RequestReader<R> {
                 self.header_used += n;
                 continue;
             }
-            if self.expected.is_none() {
-                let h = self.header;
-                let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
-                if len > self.maximum {
-                    return Err(io::ErrorKind::InvalidData.into());
-                }
-                self.payload
-                    .try_reserve_exact(len)
-                    .map_err(|_| io::ErrorKind::OutOfMemory)?;
-                self.payload.resize(len, 0);
-                self.expected = Some(len);
+            let h = self.header;
+            let len = u32::from_be_bytes([h[1], h[2], h[3], h[4]]) as usize;
+            if len > self.maximum {
+                return Err(io::ErrorKind::InvalidData.into());
             }
-            if self.received == self.payload.len() {
+            let wanted = len - self.payload.len();
+            if wanted == 0 {
                 return Ok(std::mem::take(&mut self.payload).into());
             }
-            let n = self.input.read(&mut self.payload[self.received..]).await?;
+            // Grow with received bytes so a bare header cannot pin the cap.
+            self.payload
+                .try_reserve_exact(wanted.min(self.payload.len().max(scratch.len())))
+                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            let n = self
+                .input
+                .read_buf(&mut (&mut self.payload).limit(wanted))
+                .await?;
             if n == 0 {
                 return Err(io::ErrorKind::UnexpectedEof.into());
             }
-            self.received += n;
         }
     }
 }
