@@ -298,3 +298,113 @@ async fn dropping_generated_upload_finish_cancels_before_connection_reuse() {
     .await
     .expect("dropped generated finish leaked the call or transport");
 }
+
+#[tokio::test(start_paused = true)]
+async fn dropping_generated_download_setup_finishes_frame_then_cancels() {
+    use drpc::wire::{Id, Kind, Limits, Reader, parse_frame};
+    use prost::Message;
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    tokio::time::timeout(Duration::from_secs(2), async {
+        // A one-byte transport stops the initial request inside its first frame
+        // once the peer stops reading. No timing assumption chooses the byte.
+        let (io, mut peer) = tokio::io::duplex(1);
+        let connection = Client::attach(
+            io,
+            ConnectionOptions {
+                split_size: 8,
+                soft_cancel: true,
+                soft_cancel_grace: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let client = EchoClient::new(connection.clone());
+        let input = Payload {
+            body: vec![42; 128],
+        };
+        let encoded = input.encode_to_vec();
+        let mut setup = Box::pin(client.server_stream(&input));
+        let first = tokio::select! {
+            _ = &mut setup => panic!("setup completed while the request was blocked"),
+            first = async {
+                let mut reader = Reader::new(Limits::default()).unwrap();
+                loop {
+                    if let Some(invoke) = reader.next_packet().unwrap() {
+                        assert_eq!(invoke.kind, Kind::Invoke);
+                        assert_eq!(invoke.data, SERVER_STREAM_RPC);
+                        break;
+                    }
+                    reader.feed(&[peer.read_u8().await.unwrap()]).unwrap();
+                }
+                peer.read_u8().await.unwrap()
+            } => first,
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), setup)
+                .await
+                .is_err()
+        );
+        // The accepted frame completes, but the rest of the request must not.
+        let mut bytes = vec![first];
+        loop {
+            if let Some((frame, consumed)) = parse_frame(&bytes, 8).unwrap() {
+                assert_eq!(consumed, bytes.len());
+                assert_eq!(
+                    frame.id,
+                    Id {
+                        stream: 1,
+                        message: 2
+                    }
+                );
+                assert_eq!(frame.kind, Kind::Message);
+                assert!(!frame.done);
+                assert!(!frame.control);
+                assert_eq!(frame.data, &encoded[..8]);
+                break;
+            }
+            bytes.push(peer.read_u8().await.unwrap());
+        }
+        bytes.clear();
+        loop {
+            if let Some((frame, consumed)) = parse_frame(&bytes, 8).unwrap() {
+                assert_eq!(consumed, bytes.len());
+                assert_eq!(
+                    frame.id,
+                    Id {
+                        stream: 1,
+                        message: 3
+                    }
+                );
+                assert_eq!(frame.kind, Kind::Cancel);
+                assert!(frame.done && frame.control);
+                assert!(frame.data.is_empty());
+                break;
+            }
+            bytes.push(peer.read_u8().await.unwrap());
+        }
+        // Observe Cancel before admitting the next call, so a newer Invoke
+        // cannot conceal missing cancellation of the abandoned constructor.
+        assert!(!connection.is_closed());
+        let server = tokio::spawn(serve_connection(
+            peer,
+            drpc_conformance::fixture::raw_router(),
+            ServerOptions::default(),
+        ));
+        assert_eq!(
+            connection
+                .unary(
+                    "/echo",
+                    CallOptions::default(),
+                    Bytes::from_static(b"reused")
+                )
+                .await
+                .unwrap(),
+            "reused"
+        );
+        connection.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("dropped generated download setup corrupted or leaked the call");
+}

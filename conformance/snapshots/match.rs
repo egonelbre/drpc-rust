@@ -209,7 +209,7 @@ pub mod edge_cases_drpc {
             self.options = options;
             self
         }
-        ///Open a bidirectional call. Dropping the result cancels it.
+        ///Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
         pub async fn foo1(
             &self,
         ) -> ::core::result::Result<Foo1ClientStream<C::Stream>, ::drpc::Error> {
@@ -223,7 +223,7 @@ pub mod edge_cases_drpc {
                     .await?,
             })
         }
-        ///Open a bidirectional call. Dropping the result cancels it.
+        ///Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
         pub async fn foo_1_rpc(
             &self,
         ) -> ::core::result::Result<Foo1RpcClientStream<C::Stream>, ::drpc::Error> {

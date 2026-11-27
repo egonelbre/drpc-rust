@@ -69,7 +69,7 @@ pub mod echo_drpc {
                     .await?,
             )
         }
-        ///Invoke a server stream. Dropping the result cancels the call.
+        ///Invoke a server stream. Dropping this future abandons a queued open or cancels an activated call, including during initial request output. Dropping the returned receive stream cancels the call.
         pub async fn server_stream(
             &self,
             input: &super::Payload,
@@ -91,7 +91,7 @@ pub mod echo_drpc {
             let (_, inner) = stream.split();
             Ok(ServerStreamClientRecv { inner })
         }
-        ///Open a client-streaming RPC. Dropping the result cancels it.
+        ///Open a client-streaming RPC. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
         pub async fn client_stream(
             &self,
         ) -> ::core::result::Result<ClientStreamClientSend<C::Stream>, ::drpc::Error> {
@@ -105,7 +105,7 @@ pub mod echo_drpc {
                     .await?,
             })
         }
-        ///Open a bidirectional call. Dropping the result cancels it.
+        ///Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
         pub async fn bidi(
             &self,
         ) -> ::core::result::Result<BidiClientStream<C::Stream>, ::drpc::Error> {

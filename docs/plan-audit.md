@@ -30,7 +30,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M2/M3: faults at selected byte offsets | 136 EOF/reset/zero-write cases over single/split packets; mutation rejects truncated EOF treated as clean closure | Covered locally |
 | M2: dropped queued open consumes no ID | `dropping_a_queued_open_does_not_consume_stream_id`, admission/accounting tests | Covered locally |
 | M2: dropped activated open cancels setup | Six metadata/Invoke write/flush stalls verify destruction; an unconsumed post-flush reply verifies Cancel and reuse | Covered locally |
-| M2/M3: send/recv/terminal future drop semantics | Full-command-queue pre-enqueue drops for all four operations; accepted output tests; receive retention; three raw-unary drop traces, generated owning upload-finish cancellation before reuse, and pooled drop tests | Covered for listed operations; not an automatic API-completeness check |
+| M2/M3: send/recv/terminal future drop semantics | Full-command-queue pre-enqueue drops for all four operations; accepted output tests; receive retention; three raw-unary drop traces, generated upload-finish and server-stream setup cancellation before reuse, and pooled drop tests | Covered for listed operations; not an automatic API-completeness check |
 | M3: full soft cancellation and positive grace | Frame-boundary interruption, busy/pre-Invoke hard cancellation, bounded Cancel write/flush and reuse tests; Go-client handshake confirms peer cancellation/cleanup before reuse; Go fixtures | Covered locally |
 | M3: deadlines in queue, during send/receive and across reuse | Paused-time runtime tests and public admission assertions | Covered locally |
 | M3: graceful drain, repeated shutdown, owner drop and server abort | Runtime shutdown matrix, original-grace regression, handler/drop/transport notification tests | Covered locally |
@@ -53,14 +53,14 @@ every interleaving is proven or every supported-platform gate has run.
 
 ## Concrete remaining work
 
-1. Finish the requirement-by-requirement review of the remaining plan details.
-   This table is an index to inspected evidence, not a substitute for checking
-   individual event classes, public async methods and fixture scope. Generated
-   early server results and early client stop now have live cases in both
-   directions, with first-read/readiness barriers and subsequent connection reuse.
-   The architecture's transport-inspection method conflicts with its deferred
-   context-helper scope and sole I/O owner rule; clarification is pending about
-   whether inspection is deferred or exposes address/identity/application data.
+1. Resolve the transport-inspection contract. The architecture mentions a stream
+   inspection method while deferring context helpers and keeping I/O exclusively
+   in the driver. Clarification is pending about deferral versus inspection of
+   address, identity or application data. The M0–M6 source/evidence review and
+   public-async drop audit found no additional public-capability gap after the
+   generated constructor documentation and setup-drop regression were added.
+   This is a scoped review conclusion, not proof of every possible interleaving;
+   the evidence table and its qualifications remain applicable.
 2. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Windows GNU/MSVC library compilation passes at `acd4b46`; this is not execution
    evidence. See `windows-verification.md` for commands and local linker limits.

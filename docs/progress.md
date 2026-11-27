@@ -696,3 +696,15 @@ system import libraries were unavailable; no Windows runtime tests ran.
 `windows-verification.md` records exact scope, commands and log hashes. The
 hosted/native Windows gate remains open. Upstream main was rechecked and still
 matches the pinned Go revision.
+
+
+The finite public-async audit identified a missing distinction in generated
+streaming-constructor docs and a missing server-stream setup drop case. Docs now
+state that dropping a pending constructor abandons a queued open or cancels an
+activated call, including initial request output. A one-byte duplex test drops
+server-stream setup inside its first request frame, verifies the exact completed
+8-byte payload prefix followed by Cancel before any newer Invoke, then reuses
+the same transport. All 100 repetitions, generated snapshots, required-Go
+workspace tests, Clippy and both reviews pass. The review found no further
+public-capability gap beyond the transport-inspection decision already pending;
+platform, measurement and human sign-off gates remain separately open.

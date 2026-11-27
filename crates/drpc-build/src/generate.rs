@@ -157,7 +157,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 };
                 (
                     quote! {
-                        #[doc = "Invoke a server stream. Dropping the result cancels the call."]
+                        #[doc = "Invoke a server stream. Dropping this future abandons a queued open or cancels an activated call, including during initial request output. Dropping the returned receive stream cancels the call."]
                         pub async fn #name(&self,input:&#input)->::core::result::Result<#client_recv<<<C as ::drpc::RpcConnection>::Stream as ::drpc::RpcStream>::RecvHalf>,::drpc::Error>{
                             let mut stream=self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?;
                             stream.send(encode(input)).await?;stream.close_send().await?;
@@ -190,7 +190,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 });
                 (
                     quote! {
-                        #[doc = "Open a client-streaming RPC. Dropping the result cancels it."]
+                        #[doc = "Open a client-streaming RPC. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call."]
                         pub async fn #name(&self)->::core::result::Result<#client_send<C::Stream>,::drpc::Error>{Ok(#client_send{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
                     },
                     quote! {
@@ -223,7 +223,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 ));
                 (
                     quote! {
-                        #[doc = "Open a bidirectional call. Dropping the result cancels it."]
+                        #[doc = "Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call."]
                         pub async fn #name(&self)->::core::result::Result<#client_bidi<C::Stream>,::drpc::Error>{Ok(#client_bidi{inner:self.conn.open(::bytes::Bytes::from_static(#constant.as_bytes()),self.options.clone()).await?})}
                     },
                     quote! {
