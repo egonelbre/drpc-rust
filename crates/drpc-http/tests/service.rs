@@ -72,6 +72,17 @@ async fn unary_dispatch_preserves_encoding_paths_metadata_and_binary_buffers() {
         mux.register("/echo", |_, _, _| async { Ok(Bytes::new()) })
             .is_err()
     );
+    let request = Request::builder()
+        .uri("/%zz")
+        .body(Input::bytes(Bytes::new()))
+        .unwrap();
+    let response = mux.handle(request).await.unwrap();
+    assert_eq!(response.status(), 400);
+    assert_eq!(
+        response.headers()[CONTENT_TYPE],
+        "text/plain; charset=utf-8"
+    );
+    assert_eq!(collect(response.into_body()).await, b"400 Bad Request");
 }
 
 #[tokio::test]

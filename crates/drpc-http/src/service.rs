@@ -188,6 +188,7 @@ impl Mux {
     /// follow Go's permissive dispatch policy. Malformed metadata is discarded
     /// as in Go; exceeding metadata limits is rejected. Malformed body errors use
     /// a stable Rust message rather than platform-specific reader error strings.
+    /// A path with invalid percent escapes gets Go's plain-text 400 response.
     ///
     /// Dropping this future cancels its context. Panics propagate to the caller
     /// while cancelling context; the HTTP server decides how to isolate them.
@@ -201,6 +202,11 @@ impl Mux {
         B::Error: std::error::Error + Send + Sync + 'static,
     {
         let (parts, body) = request.into_parts();
+        // Go's net/http rejects invalid path escapes before any handler runs.
+        let Ok(path) = metadata::decode_component(parts.uri.path().as_bytes()) else {
+            let body = Body::new(Data::plain(Bytes::from_static(b"400 Bad Request")), None);
+            return response_head(400, "text/plain; charset=utf-8", body);
+        };
         let protocol = Protocol::from_content_type(
             parts
                 .headers
@@ -208,8 +214,6 @@ impl Mux {
                 .map_or(b"", HeaderValue::as_bytes),
         );
         let result = async {
-            let path = metadata::decode_component(parts.uri.path().as_bytes())
-                .map_err(|_| RpcError::new(0, "invalid RPC path"))?;
             let handler = self
                 .handlers
                 .get(path.as_ref())
