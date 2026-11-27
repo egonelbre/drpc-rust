@@ -58,10 +58,21 @@ async fn http_status_matches_pinned_go() {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
+        let actual = std::str::from_utf8(&output.stdout).unwrap();
+        let expected = include_str!("../vectors/http-status.jsonl");
+        let actual_rows: Vec<_> = actual.split_inclusive('\n').collect();
+        let expected_rows: Vec<_> = expected.split_inclusive('\n').collect();
         assert_eq!(
-            output.stdout,
-            include_bytes!("../vectors/http-status.jsonl")
+            actual_rows.len(),
+            expected_rows.len(),
+            "Go HTTP status row count changed"
         );
+        for (index, (actual, expected)) in actual_rows.iter().zip(&expected_rows).enumerate() {
+            assert_eq!(
+                actual, expected,
+                "Go HTTP status fixture row {index} changed"
+            );
+        }
     } else {
         assert_ne!(
             std::env::var("DRPC_INTEROP").as_deref(),

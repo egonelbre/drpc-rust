@@ -90,7 +90,13 @@ conversion and HTTP service dispatch are separate work.
 pinned Go handler. Fixture code names and messages use hex to preserve invalid
 UTF-8. Expected Twirp bodies include the installed Go JSON encoder's formatting;
 changing the oracle Go toolchain can expose JSON formatting drift independently
-of the pinned DRPC source.
+of the pinned DRPC source. The fixture module selects Go 1.27.2 when the installed
+compiler is older, while retaining its existing Go language version. Go's default automatic toolchain
+selection handles this; with `GOTOOLCHAIN=local`, install a compatible compiler
+first. Go 1.26 escapes replacement characters for invalid UTF-8 differently from
+the recorded Go 1.27 output. This requirement belongs to the dev-only oracle,
+not to Rust consumers or the DRPC wire protocol. Mismatches report the first
+changed JSONL row while preserving the exact byte comparison, including newlines.
 
 `http-request` records 260 calls to Go HTTP stream `MsgRecv`, with passthrough
 message encoding to isolate body decoding. Five read chunk sizes cover binary

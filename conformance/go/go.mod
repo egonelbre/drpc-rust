@@ -2,6 +2,8 @@ module drpc-rust-conformance
 
 go 1.19
 
+toolchain go1.27.2
+
 require (
 	google.golang.org/protobuf v1.33.0
 	storj.io/drpc v0.0.0

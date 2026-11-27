@@ -717,3 +717,14 @@ owned-path runtime changes as well as live status/metadata additions. The owned
 path allocation comparison passes on Linux too. `linux-verification.md` records
 the exact scope and log hash; broader stress/adapters retain their earlier run
 scope, and the subsequent constructor docs/test commit is outside this archive.
+
+
+Native Windows execution exposed an oracle-toolchain mismatch before any Rust
+HTTP status comparison: Go 1.26.2 escapes replacement characters for invalid
+UTF-8 differently from the Go 1.27 fixture encoder. The same Windows host with
+Go 1.27.2 reproduces the fixture exactly. The oracle now selects Go 1.27.2 via
+its module toolchain directive while retaining the existing language version.
+The HTTP fixture check still compares exact rows including newlines, but reports
+one mismatching row instead of dumping both complete corpora. The old compiler
+reproduces row 99 failure; automatic toolchain selection passes on Windows and
+macOS, and targeted Clippy passes. Full Windows verification continues separately.
