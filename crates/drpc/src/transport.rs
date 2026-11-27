@@ -7,7 +7,7 @@ use std::{
     pin::Pin,
     task::{Context, Poll},
 };
-use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+use tokio::io::{AsyncRead, AsyncWrite};
 
 pub(crate) enum ReadProgress {
     Progress(usize),
@@ -139,26 +139,23 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             }
             Ok(false) => {}
         }
-        let mut bytes = [0; 4096];
-        let len = self.reader.available().min(bytes.len());
-        if len == 0 {
+        if self.reader.available() == 0 {
             return Poll::Ready(Err(self.fail(Error::Protocol("read buffer full"))));
         }
-        let mut read = ReadBuf::new(&mut bytes[..len]);
-        match Pin::new(&mut self.io).poll_read(cx, &mut read) {
+        // Read straight into the reader's buffer instead of copying from a
+        // stack chunk, so large frames arrive in large reads.
+        let mut spare = self.reader.spare();
+        match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
-            Poll::Ready(Ok(())) if read.filled().is_empty() => {
+            Poll::Ready(Ok(0)) => {
                 if self.reader.is_partial() {
                     Poll::Ready(Err(self.fail(Error::Protocol("truncated packet"))))
                 } else {
                     Poll::Ready(Ok(ReadProgress::Eof))
                 }
             }
-            Poll::Ready(Ok(())) => match self.reader.feed(read.filled()) {
-                Ok(()) => Poll::Ready(Ok(ReadProgress::Progress(read.filled().len()))),
-                Err(e) => Poll::Ready(Err(self.fail(e))),
-            },
+            Poll::Ready(Ok(n)) => Poll::Ready(Ok(ReadProgress::Progress(n))),
         }
     }
 }

@@ -233,6 +233,18 @@ impl Reader {
         self.input.extend_from_slice(input);
         Ok(())
     }
+    /// Compact retained input and return a buffer that a transport can read
+    /// into directly, limited to the bytes the buffer cap still admits.
+    pub fn spare(&mut self) -> bytes::buf::Limit<&mut Vec<u8>> {
+        use bytes::BufMut;
+        let available = self.available();
+        if self.consumed > 0 {
+            self.input.drain(..self.consumed);
+            self.consumed = 0;
+        }
+        grow_bounded(&mut self.input, available.min(4096), self.limits.max_buffer);
+        (&mut self.input).limit(available)
+    }
     pub fn next_packet(&mut self) -> Result<Option<Packet>, Error> {
         if let Some(e) = &self.failed {
             return Err(e.clone());
