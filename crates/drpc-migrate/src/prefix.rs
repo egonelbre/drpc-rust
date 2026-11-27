@@ -89,6 +89,15 @@ impl<T, const N: usize> PrefixReader<T, N> {
             filled: 0,
         }
     }
+    /// Borrow the underlying transport, for example to read its peer address.
+    pub fn get_ref(&self) -> &T {
+        &self.io
+    }
+    /// Mutably borrow the underlying transport. Reading through it directly
+    /// skips any inspected bytes this wrapper has not replayed yet.
+    pub fn get_mut(&mut self) -> &mut T {
+        &mut self.io
+    }
 }
 impl<T: AsyncRead + Unpin, const N: usize> AsyncRead for PrefixReader<T, N> {
     fn poll_read(

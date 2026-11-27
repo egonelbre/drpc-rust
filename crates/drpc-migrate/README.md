@@ -25,7 +25,10 @@ Custom header storage and underlying transports are supplied by the caller.
 `register(*DRPC_HEADER)` returns the named DRPC route; repeated registration
 shares the same receive queue. Matched routes strip the prefix. Unmatched inputs
 replay it through the default route. Short prefixes are rejected. Each route
-offers `accept()` and can be cloned for concurrent acceptors. Dropping an accept
+offers `accept()` and can be cloned for concurrent acceptors. Accepted
+`PrefixReader`s expose the transport through `get_ref()` and `get_mut()`, so a
+TCP route reads the peer address with `get_ref().peer_addr()`. There is no
+`into_inner()`, because unwrapping would drop bytes not yet replayed. Dropping an accept
 future consumes nothing. Closing a route drains its queue and removes a named
 registration; future unmatched connections use the default. Old handles cannot
 remove a later registration for the same prefix.

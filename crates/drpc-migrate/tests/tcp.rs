@@ -40,6 +40,13 @@ async fn bounded_inspection_recovers_after_slow_prefix_and_shutdown_joins_tasks(
         let mut bytes = [0; 2];
         accepted.read_exact(&mut bytes).await.unwrap();
         assert_eq!(&bytes, b"ok");
+        // Routed transports expose the socket, including the peer address.
+        assert_eq!(
+            accepted.get_ref().peer_addr().unwrap(),
+            ready.local_addr().unwrap()
+        );
+        accepted.get_mut().set_nodelay(true).unwrap();
+        assert!(accepted.get_ref().nodelay().unwrap());
         assert_eq!(slow.read(&mut [0]).await.unwrap(), 0);
         router.close();
         running.await.unwrap().unwrap();
