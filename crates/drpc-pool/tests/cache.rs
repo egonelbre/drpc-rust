@@ -168,3 +168,35 @@ fn expiration_without_time_driver_panics_at_construction() {
         ..Options::default()
     });
 }
+
+#[derive(Debug)]
+struct Touchy(u8);
+impl PartialEq for Touchy {
+    fn eq(&self, other: &Self) -> bool {
+        assert!(self.0 != 0 && other.0 != 0, "touchy key");
+        self.0 == other.0
+    }
+}
+impl Eq for Touchy {}
+
+#[tokio::test]
+async fn panicking_key_equality_leaves_the_cache_usable() {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    let pool = Pool::new(Options {
+        key_capacity: Some(1),
+        ..Options::default()
+    })
+    .unwrap();
+    let (a, _a) = client();
+    pool.put(Touchy(1), a.clone());
+    assert!(catch_unwind(AssertUnwindSafe(|| pool.take(&Touchy(0)))).is_err());
+    let (b, _b) = client();
+    assert!(catch_unwind(AssertUnwindSafe(|| pool.put(Touchy(0), b))).is_err());
+    assert!(!a.is_closed());
+    assert!(pool.take(&Touchy(1)).is_some());
+    let (c, _c) = client();
+    pool.put(Touchy(2), c.clone());
+    // The final drop runs after poisoning and must not panic again.
+    drop(pool);
+    assert!(c.is_closed());
+}

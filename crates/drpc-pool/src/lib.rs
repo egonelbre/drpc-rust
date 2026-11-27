@@ -30,7 +30,7 @@
 use drpc::{Client, Error};
 use std::{
     collections::VecDeque,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, MutexGuard, PoisonError},
     time::Duration,
 };
 use tokio::{sync::Notify, task::AbortHandle, time::Instant};
@@ -67,12 +67,22 @@ struct Inner<K> {
     timer: Mutex<Option<AbortHandle>>,
 }
 
+impl<K> Inner<K> {
+    // A panicking `K::eq` or `K::drop` unwinds before or after a whole
+    // VecDeque operation, never inside one, so a poisoned queue is still valid.
+    fn entries(&self) -> MutexGuard<'_, VecDeque<Entry<K>>> {
+        self.entries.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 impl<K> Drop for Inner<K> {
     fn drop(&mut self) {
-        if let Some(timer) = self.timer.get_mut().unwrap().take() {
+        let timer = self.timer.get_mut().unwrap_or_else(PoisonError::into_inner);
+        if let Some(timer) = timer.take() {
             timer.abort();
         }
-        for entry in self.entries.get_mut().unwrap().drain(..) {
+        let entries = self.entries.get_mut();
+        for entry in entries.unwrap_or_else(PoisonError::into_inner).drain(..) {
             entry.client.abort();
         }
     }
@@ -83,7 +93,8 @@ impl<K> Drop for Inner<K> {
 /// A contiguous queue reuses storage across take/put cycles, with no allocation
 /// per returned connection after reaching its high-water capacity. Lookup and
 /// per-key eviction are linear in cached connections. Prefer bounded caches.
-/// Keys must have non-panicking equality implementations.
+/// A key whose equality panics propagates the panic to the caller, but leaves
+/// the cache usable.
 pub struct Pool<K> {
     inner: Arc<Inner<K>>,
 }
@@ -135,7 +146,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
                     notified.as_mut().enable();
                     let next = {
                         let Some(inner) = weak.upgrade() else { return };
-                        let mut entries = inner.entries.lock().unwrap();
+                        let mut entries = inner.entries();
                         let now = Instant::now();
                         while entries
                             .front()
@@ -157,7 +168,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
                     }
                 }
             });
-            *inner.timer.lock().unwrap() = Some(task.abort_handle());
+            *inner.timer.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.abort_handle());
         }
         Ok(Self { inner })
     }
@@ -166,7 +177,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// cleaning up a canceled call are skipped. This does not reserve against
     /// other `Client` clones; callers must not use clones after returning a client.
     pub fn take(&self, key: &K) -> Option<Client> {
-        let mut entries = self.inner.entries.lock().unwrap();
+        let mut entries = self.inner.entries();
         let now = Instant::now();
         let mut index = 0;
         while index < entries.len() {
@@ -197,7 +208,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
         if client.is_closed() {
             return;
         }
-        let mut entries = self.inner.entries.lock().unwrap();
+        let mut entries = self.inner.entries();
         if let Some(limit) = options.key_capacity {
             while entries.iter().filter(|entry| entry.key == key).count() >= limit {
                 let index = entries.iter().position(|entry| entry.key == key).unwrap();
@@ -236,7 +247,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// leaves the cache usable. Checked-out connections are unaffected.
     /// No transport shutdown errors are returned: eviction uses hard abort.
     pub fn close(&self) {
-        for entry in self.inner.entries.lock().unwrap().drain(..) {
+        for entry in self.inner.entries().drain(..) {
             entry.client.abort();
         }
         self.inner.changed.notify_one();
