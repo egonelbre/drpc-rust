@@ -2,7 +2,7 @@ use crate::{PrefixReader, Probe};
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, OnceLock, Weak},
     time::Duration,
 };
 use tokio::{
@@ -97,6 +97,7 @@ struct Inner<T, const N: usize> {
     options: Options,
     routes: Mutex<HashMap<Option<[u8; N]>, Entry<T, N>>>,
     closed: CancellationToken,
+    error: Arc<OnceLock<(io::ErrorKind, String)>>,
 }
 impl<T, const N: usize> Drop for Inner<T, N> {
     fn drop(&mut self) {
@@ -115,19 +116,27 @@ impl<T, const N: usize> Drop for Inner<T, N> {
 pub struct Route<T, const N: usize> {
     owner: Arc<Owner<T, N>>,
     closed: CancellationToken,
+    error: Arc<OnceLock<(io::ErrorKind, String)>>,
 }
 impl<T, const N: usize> Clone for Route<T, N> {
     fn clone(&self) -> Self {
         Self {
             owner: self.owner.clone(),
             closed: self.closed.clone(),
+            error: self.error.clone(),
         }
     }
 }
 impl<T, const N: usize> Route<T, N> {
     /// Receive a routed transport. Dropping this future consumes no connection.
     /// Concurrent acceptors can share clones; each connection is delivered once.
+    /// After `run` stops on a listener accept error, this returns that error's
+    /// kind and message; other closures return BrokenPipe.
     pub async fn accept(&self) -> io::Result<PrefixReader<T, N>> {
+        let stopped = || match self.error.get() {
+            Some((kind, message)) => io::Error::new(*kind, message.clone()),
+            None => closed(),
+        };
         loop {
             let notified = self.owner.state.arrived.notified();
             tokio::pin!(notified);
@@ -135,18 +144,18 @@ impl<T, const N: usize> Route<T, N> {
             {
                 let mut receiver = self.owner.receiver.lock().unwrap();
                 if self.closed.is_cancelled() || self.owner.state.closed.is_cancelled() {
-                    return Err(closed());
+                    return Err(stopped());
                 }
                 match receiver.try_recv() {
                     Ok(io) => return Ok(io),
-                    Err(mpsc::error::TryRecvError::Disconnected) => return Err(closed()),
+                    Err(mpsc::error::TryRecvError::Disconnected) => return Err(stopped()),
                     Err(mpsc::error::TryRecvError::Empty) => {}
                 }
             }
             tokio::select! {
                 _=&mut notified=>{},
-                _=self.closed.cancelled()=>return Err(closed()),
-                _=self.owner.state.closed.cancelled()=>return Err(closed()),
+                _=self.closed.cancelled()=>return Err(stopped()),
+                _=self.owner.state.closed.cancelled()=>return Err(stopped()),
             }
         }
     }
@@ -192,6 +201,7 @@ impl<T, const N: usize> Router<T, N> {
                 options,
                 routes: Mutex::new(HashMap::new()),
                 closed: CancellationToken::new(),
+                error: Arc::default(),
             }),
         };
         let default = router.register_key(None)?;
@@ -206,6 +216,7 @@ impl<T, const N: usize> Router<T, N> {
             return Ok(Route {
                 owner,
                 closed: self.inner.closed.clone(),
+                error: self.inner.error.clone(),
             });
         }
         let (sender, receiver) = mpsc::channel(self.inner.options.queue_capacity);
@@ -232,6 +243,7 @@ impl<T, const N: usize> Router<T, N> {
         Ok(Route {
             owner,
             closed: self.inner.closed.clone(),
+            error: self.inner.error.clone(),
         })
     }
     /// Register an exact prefix, or return another handle to its existing route.
@@ -310,7 +322,8 @@ impl<T, const N: usize> Drop for CloseOnDrop<T, N> {
     }
 }
 impl<const N: usize> Router<tokio::net::TcpStream, N> {
-    /// Own a TCP listener until closed or an accept fails. At most max_pending
+    /// Own a TCP listener until closed or an accept fails. An accept failure is
+    /// returned here and from every blocked or later `Route::accept`. At most max_pending
     /// connections read their prefix at once; each route then has its own
     /// max_pending waiting bound plus its bounded queue.
     /// Bad/slow prefixes and full-queue timeouts close only their connection.
@@ -328,7 +341,10 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
                     if let Some(Err(error))=result { break Err(io::Error::other(error)); }
                 }
                 (permit,accepted)=async { (reading.clone().acquire_owned().await, listener.accept().await) }=>{
-                    let (io,_)=match accepted { Ok(value)=>value, Err(error)=>break Err(error) };
+                    let (io,_)=match accepted { Ok(value)=>value, Err(error)=>{
+                        let _=self.inner.error.set((error.kind(),error.to_string()));
+                        break Err(error)
+                    } };
                     let router=self.clone();
                     let permit=permit.ok();
                     tasks.spawn(async move { let _=router.dispatch_with(io,permit).await; });

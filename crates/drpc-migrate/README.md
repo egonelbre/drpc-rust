@@ -42,6 +42,9 @@ budget. A route over that budget drops the new connection. Each connection has a
 whole inspection/delivery timeout, so a slow prefix or full route cannot retain
 a connection indefinitely. Normal shutdown joins the routing tasks;
 dropping `run` closes the router and listener and aborts outstanding tasks.
+If the listener's `accept` fails, `run` returns that error and every blocked or
+later `Route::accept` returns an error with the same kind and message, as Go
+hands every route the listener error; other closures report `BrokenPipe`.
 Router closure drains queued transports and wakes acceptors. Connections already
 accepted by the application remain application-owned.
 
