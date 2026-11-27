@@ -71,7 +71,7 @@ func (echoHandler) HandleRPC(stream drpc.Stream, path string) error {
 			}
 		}
 	default:
-		return drpcerr.WithCode(errors.New("unknown RPC"), 12)
+		return drpc.ProtocolError.New("unknown rpc: %q", path)
 	}
 }
 func serveRPC() {
@@ -199,8 +199,8 @@ func clientRPC(address string) {
 		}
 	}
 	err = conn.Invoke(ctx, "/missing-method", rawEncoding{}, &in, &out)
-	if err == nil || drpcerr.Code(err) != 12 {
-		panic("unknown method did not return code 12")
+	if err == nil || drpcerr.Code(err) != 0 || err.Error() != `protocol error: unknown rpc: "/missing-method"` {
+		panic("unknown method did not match drpcmux")
 	}
 	if err = conn.Invoke(ctx, "/echo", rawEncoding{}, &in, &out); err != nil || !bytes.Equal(out, in) {
 		panic("reuse after unknown method failed")

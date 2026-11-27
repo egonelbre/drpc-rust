@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use drpc::{CallOptions, Client, ConnectionOptions, Error};
+use drpc::{CallOptions, Client, ConnectionOptions, Error, Status};
 use std::{path::PathBuf, process::Stdio, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
@@ -113,7 +113,7 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
             assert!(matches!(result, Err(Error::Remote(s)) if s.code == code && s.message == "remote π — 你好 🌍"));
             assert_eq!(client.unary("/echo", CallOptions::default(), Bytes::from_static(b"after status")).await.unwrap(), "after status");
         }
-        assert!(matches!(client.unary("/missing-method", CallOptions::default(), Bytes::new()).await, Err(Error::Remote(s)) if s.code == 12));
+        assert!(matches!(client.unary("/missing-method", CallOptions::default(), Bytes::new()).await, Err(Error::Remote(s)) if s == Status::unknown_rpc(b"/missing-method")));
         assert_eq!(client.unary("/echo", CallOptions::default(), Bytes::from_static(b"after unknown method")).await.unwrap(), "after unknown method");
         let populated = drpc::metadata::Metadata::from([
             (Bytes::new(), Bytes::new()),
