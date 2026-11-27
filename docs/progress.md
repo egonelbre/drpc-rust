@@ -659,3 +659,13 @@ on the same connection, as is an unknown-method code-12 response. All 30 repeate
 bidirectional runs, required-Go workspace tests, Clippy and both reviews pass.
 This extends live manager/driver evidence beyond the existing codec fixtures;
 malformed error bodies remain tested with codec and raw-peer fixtures.
+
+
+Live metadata propagation now runs in both Go/Rust TCP directions. Each handler
+encodes its actual context metadata, and the client compares decoded maps for
+empty, populated, empty, replacement and empty calls on one connection. The
+populated case includes empty keys/values, Unicode and non-UTF-8 bytes. Handlers
+consume the unary request before replying, keeping this check focused on metadata
+rather than early-response lifecycle behavior. All 30 repeated bidirectional
+runs, required-Go workspace tests, Clippy and both reviews pass. Wire duplicates
+and malformed metadata remain covered by the existing codec/raw-peer fixtures.

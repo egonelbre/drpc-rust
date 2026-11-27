@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"maps"
 	"net"
 	"os"
 	"storj.io/drpc"
 	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/drpcerr"
 	"storj.io/drpc/drpcmanager"
+	"storj.io/drpc/drpcmetadata"
 	"storj.io/drpc/drpcserver"
 	"strconv"
 	"strings"
@@ -38,6 +40,17 @@ func (echoHandler) HandleRPC(stream drpc.Stream, path string) error {
 		return drpcerr.WithCode(errors.New("remote π — 你好 🌍"), code)
 	}
 	switch path {
+	case "/metadata":
+		var request []byte
+		if err := stream.MsgRecv(&request, rawEncoding{}); err != nil {
+			return err
+		}
+		metadata, _ := drpcmetadata.Get(stream.Context())
+		data, err := drpcmetadata.Encode(nil, metadata)
+		if err != nil {
+			return err
+		}
+		return stream.MsgSend(&data, rawEncoding{})
 	case "/wait":
 		<-stream.Context().Done()
 		return stream.Context().Err()
@@ -191,6 +204,24 @@ func clientRPC(address string) {
 	}
 	if err = conn.Invoke(ctx, "/echo", rawEncoding{}, &in, &out); err != nil || !bytes.Equal(out, in) {
 		panic("reuse after unknown method failed")
+	}
+	for _, metadata := range []map[string]string{
+		{},
+		{"": "", "alpha": "π你好", "binary\xff": "\x00\xff\x80", "empty": ""},
+		{},
+		{"alpha": "replacement"},
+		{},
+	} {
+		if err := conn.Invoke(drpcmetadata.AddPairs(ctx, metadata), "/metadata", rawEncoding{}, &in, &out); err != nil {
+			panic(err)
+		}
+		received, err := drpcmetadata.Decode(out)
+		if err != nil {
+			panic(err)
+		}
+		if !maps.Equal(received, metadata) {
+			panic("metadata propagation or call isolation mismatch")
+		}
 	}
 	typedClient(ctx, conn)
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true})

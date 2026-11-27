@@ -34,6 +34,7 @@ every interleaving is proven or every supported-platform gate has run.
 | M3: full soft cancellation and positive grace | Frame-boundary interruption, busy/pre-Invoke hard cancellation, bounded Cancel write/flush and reuse tests; Go-client handshake confirms peer cancellation/cleanup before reuse; Go fixtures | Covered locally |
 | M3: deadlines in queue, during send/receive and across reuse | Paused-time runtime tests and public admission assertions | Covered locally |
 | M3: graceful drain, repeated shutdown, owner drop and server abort | Runtime shutdown matrix, original-grace regression, handler/drop/transport notification tests | Covered locally |
+| M4: live metadata propagation and call isolation | Both TCP directions echo actual handler-context maps with empty, Unicode and arbitrary-byte entries; empty calls between populated calls verify isolation | Covered locally; malformed/duplicate wire encodings are separate fixture checks |
 | M4: descriptor-only generation and standard Prost configuration | `drpc-build`, build-script configuration, extern-path and package fixtures | Covered locally |
 | M4: four typed RPC shapes, defaults and canonical paths | Generated DRPC/HTTP compile cases; live 0/1/17-message streaming in both directions, alternating/burst bidi; named `UNIMPLEMENTED` constant | Covered locally |
 | M4: deterministic output, rustfmt snapshots, collisions and deny-warnings | Generator determinism test, four snapshots, collision proto and conformance modules | Covered locally |

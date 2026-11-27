@@ -115,6 +115,18 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         }
         assert!(matches!(client.unary("/missing-method", CallOptions::default(), Bytes::new()).await, Err(Error::Remote(s)) if s.code == 12));
         assert_eq!(client.unary("/echo", CallOptions::default(), Bytes::from_static(b"after unknown method")).await.unwrap(), "after unknown method");
+        let populated = drpc::metadata::Metadata::from([
+            (Bytes::new(), Bytes::new()),
+            (Bytes::from_static(b"alpha"), Bytes::from_static("π你好".as_bytes())),
+            (Bytes::from_static(b"binary\xff"), Bytes::from_static(b"\x00\xff\x80")),
+            (Bytes::from_static(b"empty"), Bytes::new()),
+        ]);
+        let replacement = drpc::metadata::Metadata::from([(Bytes::from_static(b"alpha"), Bytes::from_static(b"replacement"))]);
+        for metadata in [Default::default(), populated, Default::default(), replacement, Default::default()] {
+            let options = CallOptions { metadata: metadata.clone(), ..Default::default() };
+            let response = client.unary("/metadata", options, Bytes::new()).await.unwrap();
+            assert_eq!(drpc::metadata::decode(&response, response.len()).unwrap(), metadata);
+        }
         let typed=EchoClient::new(client.clone());let input=Payload{body:b"generated".to_vec()};
         assert_eq!(typed.unary(&input).await.unwrap(),input);
         let mut download=typed.server_stream(&input).await.unwrap();let mut count=0;
@@ -187,6 +199,17 @@ async fn go_client_calls_rust_server() {
         )
         .unwrap();
     }
+    mux.register("/metadata", |ctx, mut stream| async move {
+        stream
+            .recv()
+            .await
+            .map_err(|error| drpc::Status::new(0, error.to_string()))?;
+        stream
+            .send(drpc::metadata::encode(&ctx.metadata))
+            .await
+            .map_err(|error| drpc::Status::new(0, error.to_string()))
+    })
+    .unwrap();
     struct HandlerDrop {
         count: std::sync::Arc<std::sync::atomic::AtomicUsize>,
         done: std::sync::Arc<tokio::sync::Notify>,

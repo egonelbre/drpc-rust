@@ -182,3 +182,10 @@ Live TCP tests check remote errors in both directions with codes 0, 1, 12, 77,
 2^63 and u64::MAX, preserving a Unicode message exactly. Code zero must still
 produce an error. Each error is followed by a successful unary call on the same
 connection; an unknown method similarly returns code 12 and permits reuse.
+
+The live `/metadata` unary fixture returns encoded metadata from its handler
+context. Both directions compare decoded maps over empty, populated, empty,
+replacement and empty calls on one connection. Cases include empty keys/values,
+Unicode and non-UTF-8 key/value bytes. This checks propagation and per-call
+isolation without depending on Go's randomized map encoding order. Duplicate
+wire entries and malformed encodings remain separate codec/raw-peer cases.
