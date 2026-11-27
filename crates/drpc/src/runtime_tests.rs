@@ -3720,3 +3720,25 @@ async fn dropped_operations_waiting_for_command_capacity_do_not_reach_the_peer()
         .expect("abandoned queue reservation disturbed delivery or reuse");
     }
 }
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn unary_reports_remote_status_when_handler_fails_before_reading() {
+    let mut mux = server::Mux::new();
+    mux.register("/error", |_, _| async { Err(Status::new(7, "nope")) })
+        .unwrap();
+    let (a, b) = tokio::io::duplex(128);
+    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+    let client = Client::attach(a, ConnectionOptions::default()).unwrap();
+    for _ in 0..3 {
+        let result = client
+            .unary("/error", CallOptions::default(), Bytes::from_static(b"x"))
+            .await;
+        assert!(
+            matches!(&result, Err(Error::Remote(s)) if s.code == 7),
+            "{result:?}"
+        );
+    }
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}

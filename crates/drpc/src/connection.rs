@@ -454,8 +454,18 @@ impl Client {
         input: Bytes,
     ) -> Result<Bytes, Error> {
         let mut stream = self.open(path, options).await?;
-        stream.send(input).await?;
-        stream.close_send().await?;
+        let sent = match stream.send(input).await {
+            Ok(()) => stream.close_send().await,
+            Err(e) => Err(e),
+        };
+        if let Err(e) = sent {
+            // A handler can fail before reading the request; its status
+            // explains the closed send side better than SendClosed does.
+            return Err(match stream.recv.lease.state.terminal.get() {
+                Some(Err(remote @ Error::Remote(_))) => remote.clone(),
+                _ => e,
+            });
+        }
         let message = stream
             .recv()
             .await?
