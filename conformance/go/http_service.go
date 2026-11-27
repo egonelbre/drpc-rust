@@ -21,7 +21,7 @@ type httpServiceHandler struct{}
 
 func (httpServiceHandler) HandleRPC(stream drpc.Stream, path string) error {
 	if path != "/echo" && path != "/meta" && path != "/error" {
-		return drpcerr.WithCode(errors.New("unknown RPC"), 12)
+		return drpc.ProtocolError.New("unknown rpc: %q", path)
 	}
 	var input []byte
 	if err := stream.MsgRecv(&input, httpFrameEncoding{}); err != nil {
