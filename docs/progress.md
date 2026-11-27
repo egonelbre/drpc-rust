@@ -677,3 +677,13 @@ observes EOF, then parks. Timing out the owning finish future must cancel that
 handler before any new Invoke is sent; a subsequent generated unary succeeds on
 the same connection. All 100 repetitions, required-Go workspace tests, Clippy
 and both reviews pass. The generated API and runtime implementation are unchanged.
+
+
+Clean emulated Linux x86-64 verification completed at archived source `8ee2341`.
+Formatting, Clippy, required-Go workspace/minimal tests, strict docs, feature and
+package isolation, Loom, all four allocation suites and TLS tests passed. The
+million-call stress test passed in 147.74 seconds; 10,100 TCP connections left
+stable descriptor counts and bounded allocation/RSS, with all 101 deadline
+handlers entered. `linux-verification.md` records image/source identities,
+resource ranges and the log hash. This is Rosetta-backed container execution,
+not native x86-64 or hosted CI; newer commits and Windows remain outside it.

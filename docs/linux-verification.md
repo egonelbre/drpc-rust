@@ -85,3 +85,51 @@ This closes the local Linux arm64/MSRV execution gap for the listed checks. It
 does not execute the hosted workflow, Windows checks, advisory refresh or the
 scheduled fuzz jobs. The stress elapsed time describes this container run, not
 a throughput comparison with the earlier native macOS run.
+
+
+## Emulated Linux x86-64 verification
+
+A second clean-container run on 2026-11-27 used source commit
+`8ee23419a986f7042e65ed6ff6ac19dfe757b86b` and the same exact Go baseline
+`8bb742481cf5b1b30e73287e61a75173b81f4a39`. It ran the command list above with
+`--platform linux/amd64`, four CPUs, a 4 GiB memory limit and
+`CARGO_BUILD_JOBS=2`. Docker ran the x86-64 processes through Rosetta on the
+arm64 host. This is emulated execution, not native x86-64 or hosted CI.
+
+The image index digest matches the arm64 run above; the selected amd64 image ID
+is `sha256:2d658507a011f1eadc0114d7a421b312b2e77d9042a24036a26e267cc9231677`.
+The guest reports Linux `7.0.14-linuxkit x86_64`, Rust/Cargo 1.100.0 with the
+same compiler revisions listed above, and Go `1.27.2 linux/amd64`.
+Input archives were read-only; the only writable host mount was the run's log
+directory. Fresh build caches stayed inside the disposable container.
+
+All listed checks passed: formatting, all-feature Clippy and required-Go
+workspace tests, minimal core tests, strict docs, nine isolated feature checks,
+five packaged-crate consumers, both Loom models, four allocation executables,
+TLS verification and rejection tests, million-call stress and TCP resource soak.
+The fail-fast runner reached `LINUX_AMD64_CHECKS_PASSED`, exited zero, and its
+container was removed.
+
+Allocation observations matched the Linux arm64 run: raw unary used 35
+allocations / 12,319 bytes per call, with 2,122 retained bytes after 1,000 calls.
+Framing, prepared rejected opens, warmed pool cycles and migration cycles
+allocated nothing. Raw HTTP unary used four allocations per call; emitting
+1,024 static streaming messages and a trailer used one allocation.
+
+The million-call stress test passed in 147.74 seconds. The TCP soak passed
+10,000 measured connections plus 100 warm-up connections. Its 100 samples kept
+23 descriptors throughout; retained allocation ranged from 0 to 1,056 bytes and
+resident memory from 7,487,488 to 7,626,752 bytes. All 101 deadline handlers were
+entered, with no pre-entry expirations. Thresholds were unchanged. Emulator
+resources and timing make these observations unsuitable for native performance
+comparisons.
+
+The raw log is `target/linux-amd64-verification/results/run.log`, SHA-256
+`acf712d3f323985cabf4f5f72f87d22ddb68ac7b5ceece4566e54bd4dc0f9d55`.
+The runner and exact input archives are under
+`target/linux-amd64-verification/input/`. These local artifacts are not committed.
+
+Later observability, owned-path allocation and conformance changes are not
+covered by this archived baseline. Windows, hosted workflows and scheduled fuzz
+remain separate outstanding gates; this run does not create a supported release
+platform declaration.

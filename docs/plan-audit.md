@@ -63,9 +63,10 @@ every interleaving is proven or every supported-platform gate has run.
    whether inspection is deferred or exposes address/identity/application data.
 2. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Local Linux arm64 results are recorded at source revision `5477746`; subsequent
-   changes are not automatically covered by that run. Linux x86-64 remains
-   unverified. The checkout's `origin` URL is blank; no hosted repository was
-   supplied in response to the pending clarification.
+   changes are not automatically covered by that run. Emulated Linux x86-64
+   passed at `8ee2341`; its scope is recorded in `linux-verification.md`. The
+   checkout's `origin` URL is blank; no hosted repository was supplied in response
+   to the pending clarification.
 3. Set consumer-specific latency budgets and complete end-to-end copy accounting
    where tooling permits. Current allocation and retained-memory gates remain
    enforceable; measured timing alone does not define a consumer budget.
