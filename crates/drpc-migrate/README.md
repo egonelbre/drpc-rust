@@ -30,16 +30,21 @@ future consumes nothing. Closing a route drains its queue and removes a named
 registration; future unmatched connections use the default. Old handles cannot
 remove a later registration for the same prefix.
 
-For TCP, `router.run(listener)` owns the listener and bounds concurrent inspection
-and delivery tasks by `max_pending`. Every route has a bounded queue, and each
-connection has a whole inspection/delivery timeout. A slow prefix or full route
-cannot retain a connection indefinitely. Normal shutdown joins the routing tasks;
+For TCP, `router.run(listener)` owns the listener. `max_pending` bounds two
+things separately: connections still reading their prefix, and, for each route,
+inspected connections waiting for space in that route's bounded queue. A
+connection releases its prefix slot once the prefix is read, so stalled prefix
+readers delay only new accepts and a full route consumes only its own waiting
+budget. A route over that budget drops the new connection. Each connection has a
+whole inspection/delivery timeout, so a slow prefix or full route cannot retain
+a connection indefinitely. Normal shutdown joins the routing tasks;
 dropping `run` closes the router and listener and aborts outstanding tasks.
 Router closure drains queued transports and wakes acceptors. Connections already
 accepted by the application remain application-owned.
 
 Custom accept loops can call `dispatch(io).await`, including for wrapped/TLS
-transports. They own concurrency limits; only TCP `run` bounds the task set.
+transports. They own prefix-read concurrency; the per-route waiting bound still
+applies and fails extra dispatches with `QuotaExceeded`.
 Dispatch requires Tokio time support. Dropping it drops the transport unless it
 has already entered a route queue. The final delivery is serialized with closure,
 so a capacity reservation cannot enqueue after the closed queue has been drained.

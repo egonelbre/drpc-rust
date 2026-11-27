@@ -7,7 +7,7 @@ use std::{
 };
 use tokio::{
     io::AsyncRead,
-    sync::{Notify, mpsc},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
 };
 use tokio_util::sync::CancellationToken;
@@ -17,7 +17,11 @@ use tokio_util::sync::CancellationToken;
 pub struct Options {
     /// Maximum queued connections per route, including the default route.
     pub queue_capacity: usize,
-    /// Maximum concurrent accepted connections being inspected/delivered by run.
+    /// Maximum connections `run` holds while reading their prefix, and,
+    /// separately, maximum inspected connections waiting for space in each
+    /// route queue. A stalled prefix reader or a full route therefore cannot
+    /// block delivery to other routes; a route over its waiting bound drops the
+    /// new connection.
     pub max_pending: usize,
     /// Whole inspection-and-delivery timeout for each connection.
     pub timeout: Duration,
@@ -37,6 +41,7 @@ struct State<T, const N: usize> {
     closed: CancellationToken,
     arrived: Notify,
     delivery: Mutex<()>,
+    waiting: Semaphore,
 }
 impl<T, const N: usize> State<T, N> {
     fn deliver(
@@ -171,6 +176,7 @@ impl<T, const N: usize> Router<T, N> {
         if options.queue_capacity == 0
             || options.queue_capacity > tokio::sync::Semaphore::MAX_PERMITS
             || options.max_pending == 0
+            || options.max_pending > Semaphore::MAX_PERMITS
             || options.timeout.is_zero()
             || tokio::time::Instant::now()
                 .checked_add(options.timeout)
@@ -208,6 +214,7 @@ impl<T, const N: usize> Router<T, N> {
             closed: CancellationToken::new(),
             arrived: Notify::new(),
             delivery: Mutex::new(()),
+            waiting: Semaphore::new(self.inner.options.max_pending),
         });
         let owner = Arc::new(Owner {
             receiver: Mutex::new(receiver),
@@ -252,12 +259,17 @@ impl<T, const N: usize> Router<T, N> {
 impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
     /// Inspect and deliver one owned transport, bounded by the configured timeout.
     /// Dropping the future drops that transport unless it was already enqueued.
-    /// Direct callers control dispatch concurrency; `run` bounds it for TCP.
-    /// Requires a Tokio runtime with time enabled when polled.
+    /// Direct callers control prefix-read concurrency; `run` bounds it for TCP.
+    /// At most max_pending dispatches wait on each full route; further ones
+    /// fail with QuotaExceeded. Requires a Tokio runtime with time enabled.
     pub async fn dispatch(&self, io: T) -> io::Result<()> {
+        self.dispatch_with(io, None).await
+    }
+    async fn dispatch_with(&self, io: T, reading: Option<OwnedSemaphorePermit>) -> io::Result<()> {
         let route = async {
             let mut probe = Probe::<_, N>::new(io);
             let prefix = *probe.read_prefix().await?;
+            drop(reading);
             let (state, matched) = {
                 let routes = self.inner.routes.lock().unwrap();
                 if let Some(entry) = routes.get(&Some(prefix)) {
@@ -271,6 +283,10 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
             } else {
                 probe.into_replay()
             };
+            let _waiting = state
+                .waiting
+                .try_acquire()
+                .map_err(|_| io::Error::from(io::ErrorKind::QuotaExceeded))?;
             tokio::select! {
                 biased;
                 _=state.closed.cancelled()=>Err(closed()),
@@ -295,13 +311,15 @@ impl<T, const N: usize> Drop for CloseOnDrop<T, N> {
 }
 impl<const N: usize> Router<tokio::net::TcpStream, N> {
     /// Own a TCP listener until closed or an accept fails. At most max_pending
-    /// connections await inspection/delivery, plus the bounded route queues.
+    /// connections read their prefix at once; each route then has its own
+    /// max_pending waiting bound plus its bounded queue.
     /// Bad/slow prefixes and full-queue timeouts close only their connection.
     /// Dropping this future closes the router and listener and aborts routing tasks.
     /// Normal completion also joins those tasks before returning.
     pub async fn run(&self, listener: tokio::net::TcpListener) -> io::Result<()> {
         let _guard = CloseOnDrop(self.clone());
         let mut tasks = JoinSet::new();
+        let reading = Arc::new(Semaphore::new(self.inner.options.max_pending));
         let result = loop {
             tokio::select! {
                 biased;
@@ -309,10 +327,11 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
                 result=tasks.join_next(), if !tasks.is_empty()=>{
                     if let Some(Err(error))=result { break Err(io::Error::other(error)); }
                 }
-                accepted=listener.accept(), if tasks.len()<self.inner.options.max_pending=>{
+                (permit,accepted)=async { (reading.clone().acquire_owned().await, listener.accept().await) }=>{
                     let (io,_)=match accepted { Ok(value)=>value, Err(error)=>break Err(error) };
                     let router=self.clone();
-                    tasks.spawn(async move { let _=router.dispatch(io).await; });
+                    let permit=permit.ok();
+                    tasks.spawn(async move { let _=router.dispatch_with(io,permit).await; });
                 }
             }
         };

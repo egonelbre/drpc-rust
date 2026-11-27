@@ -78,3 +78,45 @@ async fn aborting_run_closes_routes_and_inflight_connections() {
     .await
     .expect("aborted TCP run retained a connection");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn full_route_and_stalled_prefix_do_not_block_other_routes() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (router, default) = Router::<TcpStream, 8>::new(Options {
+            max_pending: 2,
+            queue_capacity: 1,
+            timeout: Duration::from_secs(60),
+        })
+        .unwrap();
+        let route = router.register(*DRPC_HEADER).unwrap();
+        let running = tokio::spawn({
+            let router = router.clone();
+            async move { router.run(listener).await }
+        });
+        // One DRPC connection fills the queue, the other waits for space, and
+        // the third connection never completes its prefix.
+        let mut drpc = Vec::new();
+        for _ in 0..2 {
+            let mut peer = TcpStream::connect(address).await.unwrap();
+            peer.write_all(DRPC_HEADER).await.unwrap();
+            drpc.push(peer);
+        }
+        let mut stalled = TcpStream::connect(address).await.unwrap();
+        stalled.write_all(b"D").await.unwrap();
+        let mut http = TcpStream::connect(address).await.unwrap();
+        http.write_all(b"GET / HTTP/1.1").await.unwrap();
+        let mut accepted = default.accept().await.unwrap();
+        let mut bytes = [0; 14];
+        accepted.read_exact(&mut bytes).await.unwrap();
+        assert_eq!(&bytes, b"GET / HTTP/1.1");
+        for _ in 0..2 {
+            route.accept().await.unwrap();
+        }
+        router.close();
+        running.await.unwrap().unwrap();
+    })
+    .await
+    .expect("a full route or stalled prefix blocked another route");
+}
