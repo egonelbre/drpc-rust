@@ -57,9 +57,12 @@ impl PooledStream {
     /// Wait for the terminal call result and automatic cache return. Receive EOF
     /// alone does not imply either. Dropping this wait does not cancel the call
     /// or stop its automatic return. Closed connections are discarded by the pool.
+    /// If the runtime that opened the stream shuts down first, the connection is
+    /// dropped instead of returned and this reports only the call result.
     pub async fn finish(&self) -> Result<(), Error> {
         let result = self.stream.finish().await;
-        result.and(wait_returned(&self.returned).await)
+        wait_returned(&self.returned).await;
+        result
     }
 
     /// Request cancellation without blocking on queued operations.
@@ -84,16 +87,16 @@ impl PooledRecvHalf {
     /// neither call lifetime nor automatic return; the send half may still run.
     pub async fn finish(&self) -> Result<(), Error> {
         let result = self.recv.finish().await;
-        result.and(wait_returned(&self.returned).await)
+        wait_returned(&self.returned).await;
+        result
     }
 }
 
-async fn wait_returned(receiver: &watch::Receiver<bool>) -> Result<(), Error> {
+async fn wait_returned(receiver: &watch::Receiver<bool>) {
     let mut receiver = receiver.clone();
-    while !*receiver.borrow_and_update() {
-        receiver.changed().await.map_err(|_| Error::Closed)?;
-    }
-    Ok(())
+    // The monitor task only drops the sender unsent when its runtime shut
+    // down. The connection is then dropped, but the call result still stands.
+    while !*receiver.borrow_and_update() && receiver.changed().await.is_ok() {}
 }
 
 impl drpc::RpcStream for PooledStream {

@@ -22,6 +22,8 @@ impl<K: Eq + Clone + Send + 'static> Pool<K> {
     /// by this operation: dropping it drops the dial future. If it has returned
     /// a client, that client is immediately wrapped in a lease. Dial failures do
     /// not enter the cache. Requires a current Tokio runtime for deferred return.
+    /// If that runtime has shut down when a busy lease drops, the connection is
+    /// dropped instead of returned.
     pub async fn acquire<F, Fut>(&self, key: K, dial: F) -> Result<Lease<K>, Error>
     where
         F: FnOnce(K) -> Fut,

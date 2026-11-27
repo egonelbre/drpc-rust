@@ -110,6 +110,8 @@ impl<K> Clone for Pool<K> {
 impl<K: Eq + Send + 'static> Pool<K> {
     /// Create a cache. Nonzero expiration requires a current Tokio runtime with
     /// time enabled. An expiration too large for the platform is rejected.
+    /// Background expiration runs on that runtime and stops when it shuts
+    /// down; `take` still discards expired entries for its key.
     ///
     /// # Panics
     /// Panics if expiration is enabled but the Tokio runtime has no time driver.

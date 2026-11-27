@@ -1,8 +1,11 @@
 use bytes::Bytes;
-use drpc::{CallOptions, Cancellation, Client, Error};
+use drpc::{CallOptions, Cancellation, Client, ConnectionOptions, Error, Mux, ServerOptions};
 use drpc_pool::{Options, Pool};
 use std::{
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -94,5 +97,49 @@ async fn check_dial_cleanup() {
         .is_err()
     );
     assert_eq!(drops.load(Ordering::SeqCst), 5);
+    assert!(pool.take(&1).is_none());
+}
+
+#[test]
+fn finish_reports_the_call_result_after_the_opening_runtime_shuts_down() {
+    let main = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .enable_all()
+        .build()
+        .unwrap();
+    let connection = main.block_on(async {
+        let mut mux = Mux::new();
+        mux.register("/drain", |_, mut stream| async move {
+            while let Ok(Some(_)) = stream.recv().await {}
+            Ok(())
+        })
+        .unwrap();
+        let (io, peer) = tokio::io::duplex(256);
+        tokio::spawn(drpc::serve_connection(
+            peer,
+            Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        Client::attach(io, ConnectionOptions::default()).unwrap()
+    });
+    let pool = Pool::new(Options::default()).unwrap();
+    let opener = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut stream = opener.block_on(async {
+        let client = pool.get(1, |_| async { Ok(connection.clone()) });
+        client.open("/drain", CallOptions::default()).await.unwrap()
+    });
+    // Dropping the runtime drops the monitor task that would return the connection.
+    drop(opener);
+    main.block_on(async {
+        stream.close_send().await.unwrap();
+        assert_eq!(stream.recv().await.unwrap(), None);
+        tokio::time::timeout(Duration::from_secs(5), stream.finish())
+            .await
+            .unwrap()
+            .unwrap();
+    });
     assert!(pool.take(&1).is_none());
 }

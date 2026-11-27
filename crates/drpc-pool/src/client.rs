@@ -114,7 +114,9 @@ where
     /// The returned stream owns call lifetime independently of this logical
     /// handle. Its `finish()` waits until the connection has been returned to the
     /// cache. Dropping its last half cancels the call and still returns the
-    /// connection after cleanup. A monitor task performs that automatic return.
+    /// connection after cleanup. A monitor task on the current runtime performs
+    /// that automatic return; if the runtime shuts down first, the connection is
+    /// dropped instead.
     pub async fn open(
         &self,
         path: impl Into<Bytes>,
