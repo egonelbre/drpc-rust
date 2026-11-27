@@ -227,14 +227,14 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
             &alphabet::STANDARD,
             GeneralPurposeConfig::new().with_decode_allow_trailing_bits(true),
         );
+        let filled = out.filled().len();
         for _ in 0..64 {
             if this.decoded_start < this.decoded_end {
                 let n = out.remaining().min(this.decoded_end - this.decoded_start);
                 out.put_slice(&this.decoded[this.decoded_start..this.decoded_start + n]);
                 this.decoded_start += n;
-                return Poll::Ready(Ok(()));
             }
-            if this.ended {
+            if this.ended || out.remaining() == 0 {
                 return Poll::Ready(Ok(()));
             }
             if this.start == this.end {
@@ -244,6 +244,7 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                 let n = this.raw.len().min(this.remaining);
                 let mut buffer = ReadBuf::new(&mut this.raw[..n]);
                 match Pin::new(&mut this.inner).poll_read(cx, &mut buffer) {
+                    Poll::Pending if out.filled().len() > filled => return Poll::Ready(Ok(())),
                     Poll::Pending => return Poll::Pending,
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                     Poll::Ready(Ok(())) => {}
@@ -252,14 +253,36 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                 this.start = 0;
                 this.remaining -= this.end;
                 if this.end == 0 {
-                    return Poll::Ready(if this.used == 0 {
-                        Ok(())
-                    } else {
-                        Err(io::ErrorKind::UnexpectedEof.into())
-                    });
+                    if this.used != 0 {
+                        return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
+                    }
+                    this.ended = true;
+                    return Poll::Ready(Ok(()));
                 }
             }
-            let byte = this.raw[this.start];
+            // Decode whole quartets straight into the caller's buffer. Padding
+            // ends the stream, so stop after the first padded quartet.
+            let raw = &this.raw[this.start..this.end];
+            let run = raw
+                .iter()
+                .position(|b| matches!(b, b'\r' | b'\n'))
+                .unwrap_or(raw.len());
+            let mut run = 4 * (run / 4).min(out.remaining() / 3);
+            if let Some(pad) = raw[..run].iter().position(|&b| b == b'=') {
+                run = pad / 4 * 4 + 4;
+            }
+            if this.used == 0 && run > 0 {
+                let decoded = out.initialize_unfilled_to(run / 4 * 3);
+                let n = match ENGINE.decode_slice(&raw[..run], decoded) {
+                    Ok(n) => n,
+                    Err(_) => return Poll::Ready(Err(io::ErrorKind::InvalidData.into())),
+                };
+                out.advance(n);
+                this.start += run;
+                this.ended = raw[run - 1] == b'=';
+                continue;
+            }
+            let byte = raw[0];
             this.start += 1;
             if matches!(byte, b'\r' | b'\n') {
                 continue;
@@ -275,6 +298,9 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                 this.used = 0;
                 this.ended = this.quartet[3] == b'=';
             }
+        }
+        if out.filled().len() > filled {
+            return Poll::Ready(Ok(()));
         }
         cx.waker().wake_by_ref();
         Poll::Pending

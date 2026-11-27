@@ -181,3 +181,37 @@ async fn always_ready_whitespace_yields_and_preserves_partial_input() {
     assert!(counter.0.load(Ordering::Relaxed) > 0);
     assert_eq!(reader.read().await.unwrap().unwrap(), b"x".as_slice());
 }
+
+#[test]
+fn text_decodes_many_quartets_per_read() {
+    use std::{future::Future as _, task::Poll};
+    let payload = vec![7; 1 << 20];
+    let mut wire = Vec::new();
+    Frame::message(&payload)
+        .unwrap()
+        .write_to(&mut wire, true)
+        .unwrap();
+    let mut reader = RequestReader::new(wire.as_slice(), grpc(true), Limits::default());
+    let mut future = std::pin::pin!(reader.read());
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    // Decoding one quartet per read yields thousands of times for 1 MiB.
+    let mut yields = 0;
+    let message = loop {
+        match future.as_mut().poll(&mut cx) {
+            Poll::Ready(message) => break message.unwrap().unwrap(),
+            Poll::Pending => yields += 1,
+        }
+    };
+    assert_eq!(message, payload);
+    assert!(yields < 100, "{yields} yields");
+
+    let wrapped = wire.chunks(75).collect::<Vec<_>>().join(b"\r\n".as_slice());
+    let mut reader = RequestReader::new(wrapped.as_slice(), grpc(true), Limits::default());
+    let mut future = std::pin::pin!(reader.read());
+    let message = loop {
+        if let Poll::Ready(message) = future.as_mut().poll(&mut cx) {
+            break message.unwrap().unwrap();
+        }
+    };
+    assert_eq!(message, payload);
+}
