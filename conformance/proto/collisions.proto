@@ -67,3 +67,7 @@ service Prelude {
   rpc Drop(stream Payload) returns (Payload);
   rpc ToOwned(stream Payload) returns (stream Payload);
 }
+service Constants {
+  rpc ABC(Payload) returns (Payload);
+  rpc A_B_C(Payload) returns (Payload);
+}

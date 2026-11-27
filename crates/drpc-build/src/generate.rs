@@ -58,6 +58,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
     };
     let mut names = HashSet::from(["new".to_string(), "with_options".to_string()]);
     let mut prefixes = HashSet::new();
+    let mut constant_names = HashSet::new();
     let mut type_names = HashSet::from([trait_name.to_string(), client.to_string()]);
     let mut client_methods = Vec::new();
     let mut trait_methods = Vec::new();
@@ -69,7 +70,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
     let mut constants = Vec::new();
     for method in &service.methods {
         let mut candidate = method.name.trim_start_matches("r#").to_string();
-        let (name, prefix) = loop {
+        let (name, prefix, constant) = loop {
             let name = ident(&candidate)?;
             let mut prefix = name
                 .to_string()
@@ -93,8 +94,10 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
             if http {
                 generated_types.push(format!("{prefix}ServerSendInner"));
             }
+            let constant = format!("{}_RPC", prefix.to_shouty_snake_case());
             if !names.contains(&name.to_string())
                 && !prefixes.contains(&prefix)
+                && !constant_names.contains(&constant)
                 && generated_types
                     .iter()
                     .all(|name| !type_names.contains(name))
@@ -102,14 +105,14 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                 names.insert(name.to_string());
                 prefixes.insert(prefix.clone());
                 type_names.extend(generated_types);
-                break (name, prefix);
+                constant_names.insert(constant.clone());
+                break (name, prefix, format_ident!("{constant}"));
             }
             candidate.push_str("_rpc");
         };
         let input = resolve_message_type(&method.input_type)?;
         let output = resolve_message_type(&method.output_type)?;
         let path = format!("/{full_service}/{}", method.proto_name);
-        let constant = format_ident!("{}_RPC", prefix.to_shouty_snake_case());
         constants.push(quote!(#[doc = "Canonical RPC wire path."] pub const #constant:&str=#path;));
         let client_recv = format_ident!("{prefix}ClientRecv");
         let client_send = format_ident!("{prefix}ClientSend");
