@@ -11,6 +11,7 @@ fn main() {
     framing();
     statuses();
     requests();
+    fragmented_requests();
     response_bodies();
     streaming_bodies();
     let mut output = Vec::with_capacity(128);
@@ -116,6 +117,76 @@ fn requests() {
         assert!(region.change().bytes_allocated <= 8192);
         println!("HTTP requests: empty frames allocate nothing; nonempty binary/text frames allocate one payload buffer; a 4 MiB header alone allocates at most 8 KiB");
     });
+}
+
+fn fragmented_requests() {
+    use drpc_http::{
+        grpc_web::Frame,
+        protocol::{Encoding, Protocol},
+        request::{Limits, RequestReader},
+    };
+    use std::{
+        pin::Pin,
+        task::{Context, Poll},
+    };
+    use tokio::io::{AsyncRead, ReadBuf};
+
+    struct Chunks<'a> {
+        input: &'a [u8],
+        size: usize,
+    }
+    impl AsyncRead for Chunks<'_> {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            out: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let this = self.get_mut();
+            let n = this.size.min(this.input.len()).min(out.remaining());
+            out.put_slice(&this.input[..n]);
+            this.input = &this.input[n..];
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            for len in [16 * 1024, 64 * 1024] {
+                let payload = vec![42; len];
+                for text in [false, true] {
+                    let mut wire = Vec::new();
+                    Frame::message(&payload)
+                        .unwrap()
+                        .write_to(&mut wire, text)
+                        .unwrap();
+                    for size in [1, 1024] {
+                        let mut reader = RequestReader::new(
+                            Chunks { input: &wire, size },
+                            Protocol::GrpcWeb {
+                                encoding: Encoding::Protobuf,
+                                text,
+                            },
+                            Limits::default(),
+                        );
+                        let region = Region::new(GLOBAL);
+                        let message = reader.read().await.unwrap().unwrap();
+                        let stats = region.change();
+                        assert_eq!(message, payload);
+                        // An 8 KiB initial buffer needs at most three doublings
+                        // to reach 64 KiB, independently of input fragmentation.
+                        assert!(
+                            stats.reallocations <= 3,
+                            "len={len} text={text} chunk={size}: {stats:?}"
+                        );
+                    }
+                }
+            }
+        });
+    println!(
+        "HTTP fragmented requests: at most three reallocations through 64 KiB, including one-byte binary/text input"
+    );
 }
 
 fn response_bodies() {

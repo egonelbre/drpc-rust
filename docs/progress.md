@@ -738,3 +738,11 @@ regression checks every name/protocol pair exactly once and failed against the
 old corpus. Rust already matches the corrected Go responses without production
 changes. The targeted tests pass on Windows and macOS; required-Go workspace
 tests and targeted Clippy pass locally.
+
+
+HTTP request payload buffers now reuse spare capacity before growing. The
+fragmented-input allocation regression failed with 8,192 reallocations for a
+16 KiB binary request before the fix. Binary and text requests through 64 KiB
+now need at most three reallocations even with one-byte reads; a header alone
+still allocates at most 8 KiB. HTTP tests, allocation gates, workspace Clippy
+and required-Go workspace tests pass.

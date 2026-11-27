@@ -145,9 +145,13 @@ impl<R: AsyncRead + Unpin> RequestReader<R> {
                 return Ok(std::mem::take(&mut self.payload).into());
             }
             // Grow with received bytes so a bare header cannot pin the cap.
-            self.payload
-                .try_reserve_exact(wanted.min(self.payload.len().max(scratch.len())))
-                .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            // Reuse spare capacity on short reads; reserving this additional
+            // amount on every read would reallocate for each incoming byte.
+            if self.payload.len() == self.payload.capacity() {
+                self.payload
+                    .try_reserve_exact(wanted.min(self.payload.len().max(scratch.len())))
+                    .map_err(|_| io::ErrorKind::OutOfMemory)?;
+            }
             let n = self
                 .input
                 .read_buf(&mut (&mut self.payload).limit(wanted))
