@@ -157,3 +157,34 @@ async fn failed_and_dropped_dials_leave_no_cached_connection() {
     assert!(lease.release().await.is_err());
     assert!(pool.take(&1).is_none());
 }
+
+#[tokio::test(start_paused = true)]
+async fn deferred_return_after_close_still_caches() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let pool = Pool::new(Options::default()).unwrap();
+        let (client, _peer) = connection();
+        let lease = pool
+            .acquire(1, |_| async { Ok(client.clone()) })
+            .await
+            .unwrap();
+        let stream = lease
+            .client()
+            .open("/busy", CallOptions::default())
+            .await
+            .unwrap();
+        drop(lease);
+        // Like Go's Pool.Close, close only clears what is cached now.
+        pool.close();
+        stream.cancel();
+        let _ = stream.finish().await;
+        loop {
+            if let Some(returned) = pool.take(&1) {
+                assert!(!returned.is_closed());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    })
+    .await
+    .expect("deferred return after close was dropped");
+}

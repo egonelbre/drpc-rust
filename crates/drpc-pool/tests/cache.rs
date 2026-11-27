@@ -200,3 +200,82 @@ async fn panicking_key_equality_leaves_the_cache_usable() {
     drop(pool);
     assert!(c.is_closed());
 }
+
+#[tokio::test(start_paused = true)]
+async fn capacity_eviction_of_the_oldest_entry_keeps_expiration_running() {
+    let pool = Pool::new(Options {
+        capacity: Some(2),
+        expiration: Some(Duration::from_secs(10)),
+        ..Options::default()
+    })
+    .unwrap();
+    let (a, _a) = client();
+    let (b, _b) = client();
+    let (c, _c) = client();
+    pool.put(1, a.clone());
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_secs(5)).await;
+    pool.put(2, b.clone());
+    pool.put(3, c.clone());
+    assert!(a.is_closed());
+    tokio::time::advance(Duration::from_secs(9)).await;
+    tokio::task::yield_now().await;
+    assert!(!b.is_closed() && !c.is_closed());
+    tokio::time::advance(Duration::from_secs(2)).await;
+    tokio::task::yield_now().await;
+    assert!(b.is_closed() && c.is_closed());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_take_put_and_close_hand_each_connection_to_one_owner() {
+    const TASKS: usize = 8;
+    let pool = Pool::new(Options {
+        capacity: Some(4),
+        key_capacity: Some(2),
+        expiration: Some(Duration::from_micros(200)),
+    })
+    .unwrap();
+    let mut tasks = Vec::new();
+    for task in 0..TASKS {
+        let pool = pool.clone();
+        tasks.push(tokio::spawn(async move {
+            // Keep every peer alive so only the pool can close a connection.
+            let mut made = vec![client()];
+            let mut held = made[0].0.clone();
+            for round in 0..2000 {
+                let key = (task + round) % 3;
+                pool.put(key, held);
+                if round % 97 == 0 {
+                    pool.close();
+                }
+                held = match pool.take(&key) {
+                    Some(taken) => {
+                        assert!(!taken.is_closed() && taken.is_idle());
+                        taken
+                    }
+                    None => {
+                        made.push(client());
+                        made.last().unwrap().0.clone()
+                    }
+                };
+                if round % 13 == 0 {
+                    tokio::task::yield_now().await;
+                }
+            }
+            (held, made)
+        }));
+    }
+    let mut results = Vec::new();
+    for task in tasks {
+        results.push(task.await.unwrap());
+    }
+    pool.close();
+    assert!(results.iter().all(|(held, _)| !held.is_closed()));
+    // A connection handed to two owners would leave fewer open than holders.
+    let open = results
+        .iter()
+        .flat_map(|(_, made)| made)
+        .filter(|(client, _)| !client.is_closed())
+        .count();
+    assert_eq!(open, TASKS);
+}
