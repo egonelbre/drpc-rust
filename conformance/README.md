@@ -96,7 +96,11 @@ selection handles this; with `GOTOOLCHAIN=local`, install a compatible compiler
 first. Go 1.26 escapes replacement characters for invalid UTF-8 differently from
 the recorded Go 1.27 output. This requirement belongs to the dev-only oracle,
 not to Rust consumers or the DRPC wire protocol. Mismatches report the first
-changed JSONL row while preserving the exact byte comparison, including newlines.
+changed JSONL row while preserving the exact byte comparison, including newlines. An
+independent coverage test requires all 23 named-code inputs in all three response
+formats. The Go generator gives each saved name its own storage; retaining the
+range variable's address under Go 1.19 semantics would alias every named case to
+the last name and silently lose coverage.
 
 `http-request` records 260 calls to Go HTTP stream `MsgRecv`, with passthrough
 message encoding to isolate body decoding. Five read chunk sizes cover binary

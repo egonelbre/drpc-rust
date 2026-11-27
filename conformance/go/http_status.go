@@ -31,6 +31,7 @@ func httpStatusVectors() {
 		cases = append(cases, failure{code: code, message: "failure"})
 	}
 	for _, name := range []string{"canceled", "unknown", "invalid_argument", "malformed", "deadline_exceeded", "not_found", "bad_route", "already_exists", "permission_denied", "unauthenticated", "resource_exhausted", "failed_precondition", "aborted", "out_of_range", "unimplemented", "internal", "unavailable", "dataloss", "custom", "", " \r\n\tcustom\ncode\t ", "\xff\xe2\x82", "custom\u2028<&"} {
+		name := name // Retain a distinct value under the module's Go 1.19 loop semantics.
 		cases = append(cases, failure{code: 12, name: &name, message: "failure"})
 	}
 	messages := []string{"", " \r\n\tx\r\ny\t ", "\v\ffailure\v\f", "\x00\x01\b\t\n\f\r\x1f", "<>&\"\\", "é😀\u2028\u2029�", "\xff", "\xf0\x80\x80", "\xe2\x82", "\xed\xa0\x80", "valid\xfftail"}

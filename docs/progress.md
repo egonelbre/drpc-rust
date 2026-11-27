@@ -728,3 +728,13 @@ The HTTP fixture check still compares exact rows including newlines, but reports
 one mismatching row instead of dumping both complete corpora. The old compiler
 reproduces row 99 failure; automatic toolchain selection passes on Windows and
 macOS, and targeted Clippy passes. Full Windows verification continues separately.
+
+
+The Windows investigation also exposed a gap in the HTTP status oracle: saved
+pointers to the Go 1.19 range variable made all 69 named-code rows use the final
+name. Each iteration now retains its own name. Regenerated vectors exercise all
+23 distinct names in Twirp and binary/text grpc-web; an independent coverage
+regression checks every name/protocol pair exactly once and failed against the
+old corpus. Rust already matches the corrected Go responses without production
+changes. The targeted tests pass on Windows and macOS; required-Go workspace
+tests and targeted Clippy pass locally.
