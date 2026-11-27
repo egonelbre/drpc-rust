@@ -176,9 +176,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
             } else if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
                 entries.remove(index).unwrap().client.abort();
             } else if entry.client.is_idle() {
-                let client = entries.remove(index).unwrap().client;
-                self.inner.changed.notify_one();
-                return Some(client);
+                return Some(entries.remove(index).unwrap().client);
             } else {
                 index += 1;
             }
@@ -221,12 +219,17 @@ impl<K: Eq + Send + 'static> Pool<K> {
             }
             None => None,
         };
+        // Expirations are pushed in order, so only an empty queue moves the
+        // earliest one. Removals at most wake the timer early, which rechecks.
+        let wake = entries.is_empty();
         entries.push_back(Entry {
             key,
             client,
             expires,
         });
-        self.inner.changed.notify_one();
+        if wake {
+            self.inner.changed.notify_one();
+        }
     }
 
     /// Abort and remove every cached connection. Like Go's `Pool.Close`, this
