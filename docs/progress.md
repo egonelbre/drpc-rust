@@ -764,3 +764,14 @@ bounded write/flush path and now defaults to 100 ms instead of one second.
 The paused-time regression failed before this change and passes with both the
 new default and a 10 ms override. Core tests, required-Go workspace tests,
 formatting and workspace Clippy pass. The pinned oracle revision is unchanged.
+
+
+The remaining local Go fixes through 8aeec05 were mapped to Rust's existing
+lifecycle guarantees in compatibility.md. Early remote-error coverage now includes
+128 KiB requests spanning multiple frames, both registered and unknown paths,
+and a successful echo after each error. The pooled finish test cancels the old
+call token after cache return and verifies reuse. Both pass without further
+runtime changes. Server registration/context docs now explain why a handler
+that stops receiving must not wait only for peer cancellation. Required-Go
+workspace tests, workspace Clippy, formatting and strict core rustdoc pass.
+No changes from this work remain in the Go repository.

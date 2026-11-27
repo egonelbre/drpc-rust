@@ -33,6 +33,20 @@ checks both the default and an explicit override, including transport destructio
 before completion. This review does not change the reproducible oracle pin or
 claim those local Go commits are available from the upstream CI checkout.
 
+The other reviewed runtime fixes map to these Rust guarantees:
+
+| Go fix | Rust behavior and evidence |
+|---|---|
+| `449a8e1`, `8aeec05`: retain early remote errors through send/flush failure | `Client::unary` preserves the remote status. The early-error regression now covers registered and unknown methods with requests spanning multiple frames, followed by successful reuse. Receive does not perform a caller-side flush; the pending-flush matrix checks send outcomes and retained terminal errors separately. |
+| `8d9dbaa`: no Close before Invoke | Typed unary encoding happens before opening the call. Raw streams are exposed only after Invoke flush; rejected metadata and dropped queued opens consume no stream ID or wire output. Activated setup cancellation destroys the transport. |
+| `598f067`, `d209410`: finished calls must not cancel a pooled transport | The driver publishes `finish()` and releases pool accounting only after I/O cleanup. Terminal/pending-flush and hard-teardown tests enforce that barrier. The pooled finish/reuse test also cancels the old call's token after cache return. |
+| `f8ef7ee`: preserve the cancellation reason during transport teardown | The sole driver owns transport I/O and teardown. Busy cancellation returns its reason through pending commands after destroying the transport; deadline, interrupted-send and hard-teardown tests cover those paths. |
+| `6f66d8c`: document non-reading handlers | `Mux::register` and `Ctx::cancellation` explain that unread messages can delay peer Close/Cancel. The slow-receiver regression checks backpressure and delayed terminal packets. |
+
+The Go context-hold API and its TLA model are implementation-specific. Rust uses
+its existing terminal-result/finish-barrier separation rather than exposing a
+matching context-hold API.
+
 ## Versioned manifest
 
 [`conformance/compatibility.json`](../conformance/compatibility.json) is the

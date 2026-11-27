@@ -16,6 +16,8 @@ pub struct Ctx {
     /// Metadata associated with this invocation, preserving byte strings.
     pub metadata: Metadata,
     /// Signals when the call is terminated or its connection is torn down.
+    /// Peer cancellation can be delayed by unread request messages; see
+    /// [`Mux::register`] for the handler's receive obligations.
     pub cancellation: Cancellation,
 }
 /// A byte-oriented RPC path router. Register before sharing it across connections.
@@ -31,6 +33,11 @@ impl Mux {
     /// Register one handler. Duplicate paths are rejected, never overwritten.
     /// Success automatically half-closes the server's sending side; errors emit
     /// a peer-visible status. Handler panic terminates the connection.
+    ///
+    /// Unread request messages eventually backpressure the connection reader,
+    /// including later Close and Cancel packets. A handler that stops receiving
+    /// should return rather than wait only for [`Ctx::cancellation`], since the
+    /// peer's cancellation may be behind those unread messages.
     pub fn register<F, Fut>(&mut self, path: impl Into<Bytes>, handler: F) -> Result<(), Error>
     where
         F: Fn(Ctx, RawStream) -> Fut + Send + Sync + 'static,

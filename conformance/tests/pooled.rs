@@ -122,7 +122,17 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
                 },
             )
         });
-        let first = client.open("/echo", CallOptions::default()).await.unwrap();
+        let cancellation = drpc::Cancellation::new();
+        let first = client
+            .open(
+                "/echo",
+                CallOptions {
+                    cancellation: cancellation.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
         let second = client.open("/echo", CallOptions::default()).await.unwrap();
         assert_eq!(
             dials.load(Ordering::SeqCst),
@@ -138,6 +148,9 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
         assert!(recv.recv().await.unwrap().is_none());
         recv.finish().await.unwrap();
         sender.await.unwrap();
+        // The stream has returned its transport to the pool. A cancellation
+        // arriving afterward must not tear down that reusable connection.
+        cancellation.cancel();
         assert_eq!(
             client
                 .unary(
