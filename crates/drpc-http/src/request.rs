@@ -203,7 +203,8 @@ impl<R> Text<R> {
             raw: [0; 1024],
             start: 0,
             end: 0,
-            remaining,
+            // One byte past the cap tells EOF at the cap apart from overrun.
+            remaining: remaining.saturating_add(1),
             quartet: [0; 4],
             used: 0,
             decoded: [0; 3],
@@ -258,6 +259,10 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                     }
                     this.ended = true;
                     return Poll::Ready(Ok(()));
+                }
+                if this.remaining == 0 {
+                    this.end -= 1;
+                    continue;
                 }
             }
             // Decode whole quartets straight into the caller's buffer. Padding

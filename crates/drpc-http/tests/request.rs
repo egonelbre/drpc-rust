@@ -182,6 +182,25 @@ async fn always_ready_whitespace_yields_and_preserves_partial_input() {
     assert_eq!(reader.read().await.unwrap().unwrap(), b"x".as_slice());
 }
 
+#[tokio::test]
+async fn text_limit_counts_only_bytes_before_eof() {
+    let wire = b"\r\nAAAAAAF4";
+    let read = |input: &'static [u8], text| async move {
+        let limits = Limits { message: 1, text };
+        RequestReader::new(input, grpc(true), limits).read().await
+    };
+    assert_eq!(read(wire, 10).await.unwrap().unwrap(), b"x".as_slice());
+    assert_eq!(
+        read(wire, 9).await.unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    // Truncation at exactly the limit is an EOF, as in Go, not an overrun.
+    assert_eq!(
+        read(&wire[..6], 6).await.unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
+}
+
 #[test]
 fn text_decodes_many_quartets_per_read() {
     use std::{future::Future as _, task::Poll};
