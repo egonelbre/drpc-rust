@@ -129,7 +129,7 @@ pub mod match_drpc {
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::super::shared::outer::Inner =
                         decode(input).map_err(status)?;
-                    let output = service.r#type(ctx, input).await?;
+                    let output = <T as self::Match>::r#type(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -146,7 +146,7 @@ pub mod match_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Type = decode(input).map_err(status)?;
-                    let output = service.self_(ctx, input).await?;
+                    let output = <T as self::Match>::self_(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -206,7 +206,7 @@ pub mod match_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.r#type(ctx, input).await?;
+                    let output = <T as self::Match>::r#type(&*service, ctx, input).await?;
                     http_encode::<::prost_types::Timestamp, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -222,7 +222,7 @@ pub mod match_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.self_(ctx, input).await?;
+                    let output = <T as self::Match>::self_(&*service, ctx, input).await?;
                     http_encode::<super::Type, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -492,7 +492,10 @@ pub mod edge_cases_drpc {
             let service = service.clone();
             mux.register(FOO1_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
                 let service = service.clone();
-                async move { service.foo1(ctx, Foo1ServerStream { inner: stream }).await }
+                async move {
+                    <T as self::EdgeCases>::foo1(&*service, ctx, Foo1ServerStream { inner: stream })
+                        .await
+                }
             })?;
         }
         {
@@ -500,9 +503,12 @@ pub mod edge_cases_drpc {
             mux.register(FOO1_RPC_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
                 let service = service.clone();
                 async move {
-                    service
-                        .foo_1_rpc(ctx, Foo1RpcServerStream { inner: stream })
-                        .await
+                    <T as self::EdgeCases>::foo_1_rpc(
+                        &*service,
+                        ctx,
+                        Foo1RpcServerStream { inner: stream },
+                    )
+                    .await
                 }
             })?;
         }
@@ -517,7 +523,7 @@ pub mod edge_cases_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Type = decode(input).map_err(status)?;
-                    let output = service._123(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::_123(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -534,7 +540,7 @@ pub mod edge_cases_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: bool = decode(input).map_err(status)?;
-                    let output = service.bool(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::bool(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -551,7 +557,7 @@ pub mod edge_cases_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: i32 = decode(input).map_err(status)?;
-                    let output = service.int(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::int(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -568,7 +574,7 @@ pub mod edge_cases_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: f32 = decode(input).map_err(status)?;
-                    let output = service.float(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::float(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -585,7 +591,7 @@ pub mod edge_cases_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: ::prost::alloc::vec::Vec<u8> = decode(input).map_err(status)?;
-                    let output = service.bytes(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -661,7 +667,7 @@ pub mod edge_cases_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service._123(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::_123(&*service, ctx, input).await?;
                     http_encode::<super::Type, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -677,7 +683,7 @@ pub mod edge_cases_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.bool(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::bool(&*service, ctx, input).await?;
                     http_encode::<bool, C>(&output, encoding).map_err(::core::convert::Into::into)
                 }
             })?;
@@ -692,7 +698,7 @@ pub mod edge_cases_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.int(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::int(&*service, ctx, input).await?;
                     http_encode::<u64, C>(&output, encoding).map_err(::core::convert::Into::into)
                 }
             })?;
@@ -707,7 +713,7 @@ pub mod edge_cases_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.float(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::float(&*service, ctx, input).await?;
                     http_encode::<f64, C>(&output, encoding).map_err(::core::convert::Into::into)
                 }
             })?;
@@ -723,7 +729,7 @@ pub mod edge_cases_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.bytes(ctx, input).await?;
+                    let output = <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;
                     http_encode::<::prost::alloc::string::String, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -1117,7 +1123,7 @@ pub mod rpc_123_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Type = decode(input).map_err(status)?;
-                    let output = service._123(ctx, input).await?;
+                    let output = <T as self::_123>::_123(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -1174,7 +1180,7 @@ pub mod rpc_123_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service._123(ctx, input).await?;
+                    let output = <T as self::_123>::_123(&*service, ctx, input).await?;
                     http_encode::<super::Type, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -1275,7 +1281,7 @@ pub mod c_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Type = decode(input).map_err(status)?;
-                    let output = service.echo(ctx, input).await?;
+                    let output = <T as self::C>::echo(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -1332,7 +1338,7 @@ pub mod c_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.echo(ctx, input).await?;
+                    let output = <T as self::C>::echo(&*service, ctx, input).await?;
                     http_encode::<super::Type, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -1433,7 +1439,7 @@ pub mod t_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Type = decode(input).map_err(status)?;
-                    let output = service.echo(ctx, input).await?;
+                    let output = <T as self::T>::echo(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -1490,7 +1496,7 @@ pub mod t_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.echo(ctx, input).await?;
+                    let output = <T as self::T>::echo(&*service, ctx, input).await?;
                     http_encode::<super::Type, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }

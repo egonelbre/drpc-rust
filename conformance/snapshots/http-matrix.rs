@@ -228,7 +228,7 @@ pub mod echo_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Payload = decode(input).map_err(status)?;
-                    let output = service.unary(ctx, input).await?;
+                    let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -248,15 +248,15 @@ pub mod echo_drpc {
                             .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                         let input: super::Payload = decode(input).map_err(status)?;
                         let (inner, _) = stream.split();
-                        service
-                            .server_stream(
-                                ctx,
-                                input,
-                                ServerStreamServerSend {
-                                    inner: ServerStreamServerSendInner::Drpc(inner),
-                                },
-                            )
-                            .await
+                        <T as self::Echo>::server_stream(
+                            &*service,
+                            ctx,
+                            input,
+                            ServerStreamServerSend {
+                                inner: ServerStreamServerSendInner::Drpc(inner),
+                            },
+                        )
+                        .await
                     }
                 },
             )?;
@@ -269,9 +269,12 @@ pub mod echo_drpc {
                     let service = service.clone();
                     async move {
                         let (mut send, inner) = stream.split();
-                        let output = service
-                            .client_stream(ctx, ClientStreamServerRecv { inner })
-                            .await?;
+                        let output = <T as self::Echo>::client_stream(
+                            &*service,
+                            ctx,
+                            ClientStreamServerRecv { inner },
+                        )
+                        .await?;
                         send.send(encode(&output)).await.map_err(status)?;
                         Ok(())
                     }
@@ -282,7 +285,10 @@ pub mod echo_drpc {
             let service = service.clone();
             mux.register(BIDI_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
                 let service = service.clone();
-                async move { service.bidi(ctx, BidiServerStream { inner: stream }).await }
+                async move {
+                    <T as self::Echo>::bidi(&*service, ctx, BidiServerStream { inner: stream })
+                        .await
+                }
             })?;
         }
         {
@@ -296,7 +302,7 @@ pub mod echo_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Payload = decode(input).map_err(status)?;
-                    let output = service.r#type(ctx, input).await?;
+                    let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -353,7 +359,7 @@ pub mod echo_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.unary(ctx, input).await?;
+                    let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
                     http_encode::<super::Payload, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -376,8 +382,7 @@ pub mod echo_drpc {
                             encode: http_encode::<super::Payload, C>,
                         },
                     };
-                    service
-                        .server_stream(ctx, input, output)
+                    <T as self::Echo>::server_stream(&*service, ctx, input, output)
                         .await
                         .map_err(::core::convert::Into::into)
                 }
@@ -405,7 +410,7 @@ pub mod echo_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.r#type(ctx, input).await?;
+                    let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
                     http_encode::<super::Payload, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -823,7 +828,7 @@ pub mod other_drpc {
                         .map_err(status)?
                         .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                     let input: super::Payload = decode(input).map_err(status)?;
-                    let output = service.new_rpc(ctx, input).await?;
+                    let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
                     stream.send(encode(&output)).await.map_err(status)?;
                     Ok(())
                 }
@@ -842,7 +847,7 @@ pub mod other_drpc {
                             .map_err(status)?
                             .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                         let input: super::Payload = decode(input).map_err(status)?;
-                        let output = service.new_rpc_rpc(ctx, input).await?;
+                        let output = <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
                         stream.send(encode(&output)).await.map_err(status)?;
                         Ok(())
                     }
@@ -862,7 +867,8 @@ pub mod other_drpc {
                             .map_err(status)?
                             .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                         let input: super::Payload = decode(input).map_err(status)?;
-                        let output = service.with_options_rpc(ctx, input).await?;
+                        let output =
+                            <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
                         stream.send(encode(&output)).await.map_err(status)?;
                         Ok(())
                     }
@@ -920,7 +926,7 @@ pub mod other_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.new_rpc(ctx, input).await?;
+                    let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
                     http_encode::<super::Payload, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -936,7 +942,7 @@ pub mod other_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.new_rpc_rpc(ctx, input).await?;
+                    let output = <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
                     http_encode::<super::Payload, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }
@@ -952,7 +958,8 @@ pub mod other_drpc {
                         metadata: ctx.metadata,
                         cancellation: ctx.cancellation,
                     };
-                    let output = service.with_options_rpc(ctx, input).await?;
+                    let output =
+                        <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
                     http_encode::<super::Payload, C>(&output, encoding)
                         .map_err(::core::convert::Into::into)
                 }

@@ -61,3 +61,9 @@ service Self {
   rpc ClientStream(stream Payload) returns (Payload);
   rpc Bidi(stream Payload) returns (stream Payload);
 }
+service Prelude {
+  rpc Clone(Payload) returns (Payload);
+  rpc Into(Payload) returns (stream Payload);
+  rpc Drop(stream Payload) returns (Payload);
+  rpc ToOwned(stream Payload) returns (stream Payload);
+}

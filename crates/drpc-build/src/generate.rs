@@ -144,7 +144,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                     #[doc = "Handle a unary RPC."]
                     fn #name(&self,_ctx: ::drpc::Ctx,_input:#input)->impl ::core::future::Future<Output=::core::result::Result<#output,::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                 },
-                quote! {#decode_input let output=service.#name(ctx,input).await?;stream.send(encode(&output)).await.map_err(status)?;Ok(())},
+                quote! {#decode_input let output=<T as self::#trait_name>::#name(&*service,ctx,input).await?;stream.send(encode(&output)).await.map_err(status)?;Ok(())},
             ),
             (false, true) => {
                 wrappers.push(recv_wrapper(&client_recv, &output, false));
@@ -168,7 +168,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                         #[doc = "Handle a request with streamed responses."]
                         fn #name(&self,_ctx: ::drpc::Ctx,_input:#input,_output:#server_send)->impl ::core::future::Future<Output=::core::result::Result<(),::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                     },
-                    quote! {#decode_input let (inner,_)=stream.split();service.#name(ctx,input,#server_send{#server_inner}).await},
+                    quote! {#decode_input let (inner,_)=stream.split();<T as self::#trait_name>::#name(&*service,ctx,input,#server_send{#server_inner}).await},
                 )
             }
             (true, false) => {
@@ -197,7 +197,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                         #[doc = "Handle streamed requests and return one response."]
                         fn #name(&self,_ctx: ::drpc::Ctx,_input:#server_recv)->impl ::core::future::Future<Output=::core::result::Result<#output,::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                     },
-                    quote! {let (mut send,inner)=stream.split();let output=service.#name(ctx,#server_recv{inner}).await?;send.send(encode(&output)).await.map_err(status)?;Ok(())},
+                    quote! {let (mut send,inner)=stream.split();let output=<T as self::#trait_name>::#name(&*service,ctx,#server_recv{inner}).await?;send.send(encode(&output)).await.map_err(status)?;Ok(())},
                 )
             }
             (true, true) => {
@@ -230,7 +230,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                         #[doc = "Handle a bidirectional stream."]
                         fn #name(&self,_ctx: ::drpc::Ctx,_stream:#server_bidi)->impl ::core::future::Future<Output=::core::result::Result<(),::drpc::Status>>+ ::core::marker::Send {#unimplemented}
                     },
-                    quote! {service.#name(ctx,#server_bidi{inner:stream}).await},
+                    quote! {<T as self::#trait_name>::#name(&*service,ctx,#server_bidi{inner:stream}).await},
                 )
             }
         };
@@ -253,7 +253,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                                 let input: #input = http_decode::<#input,C>(input, encoding)?;
                                 let ctx = ::drpc::Ctx { metadata:ctx.metadata, cancellation:ctx.cancellation };
                                 let output = #server_send { inner: #http_inner::Http { sender, encoding, encode:http_encode::<#output,C> } };
-                                service.#name(ctx,input,output).await.map_err(::core::convert::Into::into)
+                                <T as self::#trait_name>::#name(&*service,ctx,input,output).await.map_err(::core::convert::Into::into)
                             }
                         })?;
                     }
@@ -264,7 +264,7 @@ fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
                             async move {
                                 let input: #input = http_decode::<#input,C>(input, encoding)?;
                                 let ctx = ::drpc::Ctx { metadata:ctx.metadata, cancellation:ctx.cancellation };
-                                let output = service.#name(ctx,input).await?;
+                                let output = <T as self::#trait_name>::#name(&*service,ctx,input).await?;
                                 http_encode::<#output,C>(&output,encoding).map_err(::core::convert::Into::into)
                             }
                         })?;
