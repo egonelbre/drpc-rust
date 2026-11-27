@@ -2311,44 +2311,51 @@ async fn interrupted_message_flushes_its_prefix_before_reuse() {
 
 #[tokio::test(start_paused = true)]
 async fn soft_cancel_flush_timeout_drops_the_transport() {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let gate = Gate::new();
-        let (io, peer) = tokio::io::duplex(256);
-        let client = Client::attach(
-            Gated {
-                io,
-                gate: gate.clone(),
-            },
-            ConnectionOptions {
+    for (configured, bound) in [(None, 100), (Some(Duration::from_millis(10)), 10)] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let gate = Gate::new();
+            let (io, peer) = tokio::io::duplex(256);
+            let mut options = ConnectionOptions {
                 soft_cancel: true,
-                cancel_write_timeout: Duration::from_millis(10),
                 ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut peer = Peer::new(peer);
-        let stream = client
-            .open("/cancel", CallOptions::default())
-            .await
+            };
+            if let Some(timeout) = configured {
+                options.cancel_write_timeout = timeout;
+            }
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                options,
+            )
             .unwrap();
-        peer.recv().await;
-        gate.flush.store(1, Ordering::SeqCst);
-        stream.cancel();
-        gate.blocked.notified().await;
-        assert_eq!(peer.recv().await.kind, Kind::Cancel);
-        assert!(
-            tokio::time::timeout(Duration::from_millis(1), stream.finish())
+            let mut peer = Peer::new(peer);
+            let stream = client
+                .open("/cancel", CallOptions::default())
                 .await
-                .is_err()
-        );
-        tokio::time::advance(Duration::from_millis(10)).await;
-        assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
-        assert!(client.is_closed());
-        assert!(gate.dropped.load(Ordering::SeqCst));
-        let _ = client.shutdown().await;
-    })
-    .await
-    .expect("cancel flush timeout hung");
+                .unwrap();
+            peer.recv().await;
+            gate.flush.store(1, Ordering::SeqCst);
+            stream.cancel();
+            gate.blocked.notified().await;
+            assert_eq!(peer.recv().await.kind, Kind::Cancel);
+            assert!(
+                tokio::time::timeout(Duration::from_millis(bound - 1), stream.finish())
+                    .await
+                    .is_err()
+            );
+            let result = tokio::time::timeout(Duration::from_millis(2), stream.finish())
+                .await
+                .expect("Cancel exceeded its write timeout");
+            assert!(matches!(result, Err(Error::Cancelled)));
+            assert!(client.is_closed());
+            assert!(gate.dropped.load(Ordering::SeqCst));
+            let _ = client.shutdown().await;
+        })
+        .await
+        .expect("cancel flush timeout hung");
+    }
 }
 
 #[tokio::test(start_paused = true)]

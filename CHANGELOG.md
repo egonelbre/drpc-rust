@@ -81,3 +81,10 @@ field patterns to bind the new fields or include `..`. The tracing observer now
 records UTF-8 RPC paths, roles, remote status codes and elapsed time. Applications
 that need to redact paths can supply their own observer. Payloads, metadata and
 peer error text remain omitted from the provided tracing sink.
+
+## Pre-release correction: idle soft-cancel timeout
+
+The default `ConnectionOptions::cancel_write_timeout` is now 100 ms instead of
+1 second, matching the later Go cancellation fix reviewed at `4e43996`.
+It bounds the Cancel write and flush when soft cancellation is enabled without
+a positive grace period. Applications can still set a different timeout.

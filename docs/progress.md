@@ -756,3 +756,11 @@ the live differential test failed before the fix; the latter now checks all
 1,112,064 Unicode scalars and all raw byte values against the pinned Go mux.
 Table regeneration is byte-for-byte reproducible. Required-Go workspace tests,
 minimal core tests, workspace Clippy, formatting and strict core rustdoc pass.
+
+
+Reviewing local Go fixes through 8aeec05 identified a default-policy difference:
+Go's idle soft-cancel write is now bounded to 100 ms. Rust already had the
+bounded write/flush path and now defaults to 100 ms instead of one second.
+The paused-time regression failed before this change and passes with both the
+new default and a 10 ms override. Core tests, required-Go workspace tests,
+formatting and workspace Clippy pass. The pinned oracle revision is unchanged.

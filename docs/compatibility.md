@@ -23,6 +23,16 @@ grace is unavailable or has no Go counterpart. With soft cancel enabled:
 - A transport write error is sticky and destroys the connection. Resetting a
   writer must never make the failed transport reusable.
 
+## Later Go fixes reviewed locally
+
+The local Go `tla` branch through `8aeec05` adds fixes after the pinned revision.
+Its `4e43996` change bounds an idle soft-cancel write to 100 ms even without a
+grace period. Rust already bounded that write and now uses the same 100 ms
+default; `cancel_write_timeout` remains configurable. The paused-time regression
+checks both the default and an explicit override, including transport destruction
+before completion. This review does not change the reproducible oracle pin or
+claim those local Go commits are available from the upstream CI checkout.
+
 ## Versioned manifest
 
 [`conformance/compatibility.json`](../conformance/compatibility.json) is the

@@ -57,6 +57,7 @@ pub struct ConnectionOptions {
     /// Time allowed for a busy frame and the following Cancel to finish.
     pub soft_cancel_grace: Duration,
     /// Bound an idle Cancel write when soft-cancel grace is zero.
+    /// Defaults to 100 ms, matching Go's soft-cancel write timeout.
     pub cancel_write_timeout: Duration,
     /// Allow the active RPC to finish during graceful shutdown.
     pub shutdown_grace: Duration,
@@ -78,7 +79,7 @@ impl Default for ConnectionOptions {
             open_capacity: 16,
             soft_cancel: false,
             soft_cancel_grace: Duration::ZERO,
-            cancel_write_timeout: Duration::from_secs(1),
+            cancel_write_timeout: Duration::from_millis(100),
             shutdown_grace: Duration::from_secs(1),
             inactivity_timeout: None,
             observer: None,
