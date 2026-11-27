@@ -1919,7 +1919,7 @@ async fn oversized_status_is_rejected_live_but_is_a_terminal_noop() {
 
 #[cfg(feature = "server")]
 #[tokio::test]
-async fn oversized_handler_status_tears_down_without_emitting_a_status() {
+async fn oversized_handler_status_is_truncated_to_the_message_limit() {
     tokio::time::timeout(Duration::from_secs(1), async {
         let mut mux = Mux::new();
         mux.register("/error", |_, _| async {
@@ -1942,13 +1942,16 @@ async fn oversized_handler_status_tears_down_without_emitting_a_status() {
         let mut peer = Peer::new(peer);
         peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/error"))
             .await;
-        assert!(matches!(
-            server.await.unwrap(),
-            Err(Error::Configuration(_))
-        ));
-        let mut wire = Vec::new();
-        peer.io.read_to_end(&mut wire).await.unwrap();
-        assert!(wire.is_empty(), "oversized status reached the wire");
+        let error = peer.recv().await;
+        assert_eq!(error.kind, Kind::Error);
+        assert_eq!(error.data.len(), 64);
+        assert_eq!(Status::decode(&error.data), Status::new(12, vec![42; 56]));
+        // The connection stays usable for the next call.
+        peer.send(2, 1, Kind::Invoke, Bytes::from_static(b"/error"))
+            .await;
+        assert_eq!(peer.recv().await.kind, Kind::Error);
+        drop(peer);
+        server.await.unwrap().unwrap();
     })
     .await
     .expect("status regression timed out");

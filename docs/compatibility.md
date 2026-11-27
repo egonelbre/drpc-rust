@@ -61,6 +61,12 @@ It is independent of the Go revision and Rust crate/API versions.
 - Error status messages also preserve arbitrary bytes, with lossy conversion
   only for display. Short payloads produce Go's synthetic invalid-data status.
 
+## Deliberate runtime differences
+
+- A handler status longer than `max_message_size` is truncated to fit. Go
+  sends the full status, and a peer with the same limit then closes the
+  connection.
+
 ## Optional statistics
 
 Successful-call payload totals, metadata and remote-error accounting match the

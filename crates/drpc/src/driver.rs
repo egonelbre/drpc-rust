@@ -397,15 +397,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 if let Some(kind) = send {
                     let data = match result {
                         Ok(Ok(())) => Bytes::new(),
-                        Ok(Err(status)) => {
-                            if status
-                                .message
-                                .len()
-                                .checked_add(8)
-                                .is_none_or(|len| len > self.options.max_message_size)
-                            {
-                                return Err(Error::Configuration("handler status limit exceeded"));
-                            }
+                        Ok(Err(mut status)) => {
+                            // Truncate rather than tear down the connection:
+                            // the peer could not accept a larger status anyway.
+                            let room = self.options.max_message_size.saturating_sub(8);
+                            status.message.truncate(room);
                             status.encode()
                         }
                         Err(_) => Status::new(0, "handler panicked").encode(),
