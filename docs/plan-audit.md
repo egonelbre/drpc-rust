@@ -62,6 +62,8 @@ every interleaving is proven or every supported-platform gate has run.
    context-helper scope and sole I/O owner rule; clarification is pending about
    whether inspection is deferred or exposes address/identity/application data.
 2. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
+   Windows GNU/MSVC library compilation passes at `acd4b46`; this is not execution
+   evidence. See `windows-verification.md` for commands and local linker limits.
    Local Linux arm64 results are recorded at source revision `5477746`; subsequent
    changes are not automatically covered by that run. Emulated Linux x86-64
    passed at `8ee2341`; its scope is recorded in `linux-verification.md`. The

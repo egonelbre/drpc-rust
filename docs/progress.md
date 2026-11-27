@@ -687,3 +687,12 @@ stable descriptor counts and bounded allocation/RSS, with all 101 deadline
 handlers entered. `linux-verification.md` records image/source identities,
 resource ranges and the log hash. This is Rosetta-backed container execution,
 not native x86-64 or hosted CI; newer commits and Windows remain outside it.
+
+
+Windows GNU and MSVC library checks pass at source `acd4b46` for all four runtime
+and adapter crates with all features, plus client-only core builds. A trivial
+Windows executable probe failed to link with the installed Zig toolchain because
+system import libraries were unavailable; no Windows runtime tests ran.
+`windows-verification.md` records exact scope, commands and log hashes. The
+hosted/native Windows gate remains open. Upstream main was rechecked and still
+matches the pinned Go revision.
