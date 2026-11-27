@@ -133,3 +133,32 @@ Later observability, owned-path allocation and conformance changes are not
 covered by this archived baseline. Windows, hosted workflows and scheduled fuzz
 remain separate outstanding gates; this run does not create a supported release
 platform declaration.
+
+
+## Updated runtime verification on Linux arm64
+
+A clean native arm64 container run on 2026-11-27 checked source
+`f3d5c33a13f8cf76060ec46afce2731f82678cca`, including the later observability,
+owned-path allocation and live status/metadata changes. It used the same image
+index and compiler/Go versions as the original arm64 run, with four CPUs,
+4 GiB memory and `CARGO_BUILD_JOBS=2`.
+
+This follow-up ran formatting, all-target/all-feature Clippy, required-Go
+all-feature workspace tests, client-only core tests, strict public-crate docs,
+and the all-feature core allocation executable. Every command passed; the
+fail-fast runner reached `LINUX_CURRENT_CHECKS_PASSED` and exited zero.
+The allocation results remained 35 allocations / 12,319 bytes per warmed unary
+and 2,122 retained bytes after 1,000 calls. The new owned-path comparison passed:
+only the path byte buffer adds an allocation relative to a static path. Framing
+and prepared rejected opens still allocate nothing.
+
+This focused rerun did not repeat the earlier package/feature-isolation, Loom,
+adapter allocation, TLS, stress or resource executables. Their separately dated
+results above retain their original source scope. The subsequent generated
+constructor documentation/setup-drop regression (`6f1dac2`) is not in this archive;
+it does not change runtime or generated executable behavior.
+
+The runner and archives are under `target/linux-current-verification/input/`.
+The log is `target/linux-current-verification/results/run.log`, SHA-256
+`3df37116cf73268c20822d60c7065a093c58193df9c865b0bed8b1c43a1b042e`.
+These artifacts remain local. This does not establish Windows or hosted CI gates.

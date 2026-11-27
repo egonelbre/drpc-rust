@@ -708,3 +708,12 @@ the same transport. All 100 repetitions, generated snapshots, required-Go
 workspace tests, Clippy and both reviews pass. The review found no further
 public-capability gap beyond the transport-inspection decision already pending;
 platform, measurement and human sign-off gates remain separately open.
+
+
+Native Linux arm64 follow-up verification passed at archived source `f3d5c33`:
+formatting, all-feature Clippy and required-Go workspace tests, client-only core,
+strict docs and core allocation gates. This covers the recent observability and
+owned-path runtime changes as well as live status/metadata additions. The owned
+path allocation comparison passes on Linux too. `linux-verification.md` records
+the exact scope and log hash; broader stress/adapters retain their earlier run
+scope, and the subsequent constructor docs/test commit is outside this archive.

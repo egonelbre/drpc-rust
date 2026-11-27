@@ -64,8 +64,8 @@ every interleaving is proven or every supported-platform gate has run.
 2. Execute Windows and the actual hosted platform/MSRV/drift/repetition/fuzz jobs.
    Windows GNU/MSVC library compilation passes at `acd4b46`; this is not execution
    evidence. See `windows-verification.md` for commands and local linker limits.
-   Local Linux arm64 results are recorded at source revision `5477746`; subsequent
-   changes are not automatically covered by that run. Emulated Linux x86-64
+   The full local Linux arm64 run is at `5477746`; a focused runtime rerun at
+   `f3d5c33` covers later changes. Each run retains its documented command scope. Emulated Linux x86-64
    passed at `8ee2341`; its scope is recorded in `linux-verification.md`. The
    checkout's `origin` URL is blank; no hosted repository was supplied in response
    to the pending clarification.
