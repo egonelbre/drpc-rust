@@ -669,3 +669,11 @@ consume the unary request before replying, keeping this check focused on metadat
 rather than early-response lifecycle behavior. All 30 repeated bidirectional
 runs, required-Go workspace tests, Clippy and both reviews pass. Wire duplicates
 and malformed metadata remain covered by the existing codec/raw-peer fixtures.
+
+
+The generated client-stream finish(self) operation now has a drop regression
+separate from borrowed finish waits. A handler consumes one exact request and
+observes EOF, then parks. Timing out the owning finish future must cancel that
+handler before any new Invoke is sent; a subsequent generated unary succeeds on
+the same connection. All 100 repetitions, required-Go workspace tests, Clippy
+and both reviews pass. The generated API and runtime implementation are unchanged.

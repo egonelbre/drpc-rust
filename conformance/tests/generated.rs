@@ -228,3 +228,73 @@ async fn keyword_service_preserves_its_escaped_public_names() {
     server.await.unwrap().unwrap();
     }).await.expect("keyword service call or shutdown hung");
 }
+
+#[tokio::test]
+async fn dropping_generated_upload_finish_cancels_before_connection_reuse() {
+    use std::time::Duration;
+    struct WaitForCancel(tokio::sync::mpsc::Sender<drpc::Cancellation>);
+    impl Echo for WaitForCancel {
+        async fn unary(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
+            Ok(input)
+        }
+        async fn client_stream(
+            &self,
+            ctx: drpc::Ctx,
+            mut input: ClientStreamServerRecv,
+        ) -> Result<Payload, drpc::Status> {
+            let mut count = 0;
+            while let Some(message) = input.recv().await? {
+                assert_eq!(message.body, b"accepted request");
+                count += 1;
+            }
+            assert_eq!(count, 1);
+            // EOF proves finish accepted CloseSend. Do not complete normally;
+            // cancellation must reach the handler before any newer Invoke.
+            self.0.send(ctx.cancellation.clone()).await.unwrap();
+            ctx.cancellation.cancelled().await;
+            Err(drpc::Status::new(0, "cancelled upload"))
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let (ready, mut reached_eof) = tokio::sync::mpsc::channel(1);
+        let mut mux = Mux::new();
+        register(&mut mux, Arc::new(WaitForCancel(ready))).unwrap();
+        let (io, peer) = tokio::io::duplex(128);
+        let server = tokio::spawn(serve_connection(
+            peer,
+            Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        let connection = Client::attach(
+            io,
+            ConnectionOptions {
+                soft_cancel: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let client = EchoClient::new(connection.clone());
+        let input = Payload {
+            body: b"accepted request".to_vec(),
+        };
+        let mut upload = client.client_stream().await.unwrap();
+        upload.send(&input).await.unwrap();
+        let mut finish = Box::pin(upload.finish());
+        let cancellation = tokio::select! {
+            result = &mut finish => panic!("upload completed before cancellation: {result:?}"),
+            token = reached_eof.recv() => token.expect("handler failed before EOF"),
+        };
+        assert!(
+            tokio::time::timeout(Duration::from_millis(1), finish)
+                .await
+                .is_err()
+        );
+        cancellation.cancelled().await;
+        assert!(!connection.is_closed());
+        assert_eq!(client.unary(&input).await.unwrap(), input);
+        connection.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("dropped generated finish leaked the call or transport");
+}
