@@ -43,6 +43,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: '1.100.0'
+          components: rustfmt
       - run: cargo +1.100.0 test --workspace --locked
       - run: cargo +1.100.0 test -p drpc --no-default-features --locked
   model:
