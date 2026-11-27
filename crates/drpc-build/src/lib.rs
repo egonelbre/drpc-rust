@@ -25,25 +25,48 @@ pub use generate::{generate_service, generate_service_with_http};
 
 /// A Prost service generator. Message generation remains owned by Prost.
 #[derive(Default)]
-pub struct ServiceGenerator;
+pub struct ServiceGenerator(Vec<prost_build::Service>);
 impl prost_build::ServiceGenerator for ServiceGenerator {
-    fn generate(&mut self, service: prost_build::Service, buffer: &mut String) {
-        match generate_service(&service) {
-            Ok(source) => buffer.push_str(&source),
-            Err(error) => {
-                let message = error.to_string();
-                buffer.push_str(&quote::quote!(compile_error!(#message);).to_string());
-            }
-        }
+    fn generate(&mut self, service: prost_build::Service, _buffer: &mut String) {
+        self.0.push(service);
+    }
+    fn finalize_package(&mut self, package: &str, buffer: &mut String) {
+        finalize_package(&mut self.0, package, buffer, false);
     }
 }
 /// Opt-in generator that also emits direct HTTP registration. Generated code
 /// additionally depends on `drpc-http`; the default generator is unchanged.
 #[derive(Default)]
-pub struct HttpServiceGenerator;
+pub struct HttpServiceGenerator(Vec<prost_build::Service>);
 impl prost_build::ServiceGenerator for HttpServiceGenerator {
-    fn generate(&mut self, service: prost_build::Service, buffer: &mut String) {
-        match generate_service_with_http(&service) {
+    fn generate(&mut self, service: prost_build::Service, _buffer: &mut String) {
+        self.0.push(service);
+    }
+    fn finalize_package(&mut self, package: &str, buffer: &mut String) {
+        finalize_package(&mut self.0, package, buffer, true);
+    }
+}
+// Services are generated once the whole package is known, so their module
+// names can avoid each other and the modules Prost emits for nested messages
+// in any file of the package.
+fn finalize_package(
+    pending: &mut Vec<prost_build::Service>,
+    package: &str,
+    buffer: &mut String,
+    http: bool,
+) {
+    let mut modules: std::collections::HashSet<String> = buffer
+        .lines()
+        .filter_map(|line| line.strip_prefix("pub mod "))
+        .filter_map(|rest| rest.split([' ', '{']).next())
+        .map(str::to_string)
+        .collect();
+    let (services, rest) = std::mem::take(pending)
+        .into_iter()
+        .partition(|service| service.package == package);
+    *pending = rest;
+    for service in services {
+        match generate::generate(&service, http, &mut modules) {
             Ok(source) => buffer.push_str(&source),
             Err(error) => {
                 let message = error.to_string();
@@ -56,14 +79,14 @@ impl prost_build::ServiceGenerator for HttpServiceGenerator {
 /// a message-specific JSON codec when calling the generated `register_http`.
 pub fn configure_http() -> prost_build::Config {
     let mut config = prost_build::Config::new();
-    config.service_generator(Box::new(HttpServiceGenerator));
+    config.service_generator(Box::<HttpServiceGenerator>::default());
     config
 }
 /// Return a normal Prost Config with DRPC service generation installed.
 /// Extern paths, type attributes, protoc location, and other Prost options remain available.
 pub fn configure() -> prost_build::Config {
     let mut config = prost_build::Config::new();
-    config.service_generator(Box::new(ServiceGenerator));
+    config.service_generator(Box::<ServiceGenerator>::default());
     config
 }
 /// Compile proto files with Prost messages and DRPC service bindings.

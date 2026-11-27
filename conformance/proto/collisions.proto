@@ -71,3 +71,7 @@ service Constants {
   rpc ABC(Payload) returns (Payload);
   rpc A_B_C(Payload) returns (Payload);
 }
+service FooBar { rpc Echo(Payload) returns (Payload); }
+service Foo_Bar { rpc Echo(Payload) returns (Payload); }
+message SDrpc { message Inner {} }
+service S { rpc Echo(Payload) returns (Payload); }

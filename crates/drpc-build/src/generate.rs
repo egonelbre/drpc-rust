@@ -30,21 +30,34 @@ fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
 /// Services occupy separate modules; method names colliding with client helpers
 /// receive deterministic suffixes. RPC wire paths always retain their proto names.
 pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
-    generate(service, false)
+    generate(service, false, &mut HashSet::new())
 }
 
 /// Generate opt-in HTTP registration alongside the normal DRPC bindings.
 /// Unary and server-streaming methods reuse the service trait; client-streaming
 /// HTTP paths explicitly return code 12. JSON conversion is supplied by a codec.
 pub fn generate_service_with_http(service: &prost_build::Service) -> syn::Result<String> {
-    generate(service, true)
+    generate(service, true, &mut HashSet::new())
 }
 
-fn generate(service: &prost_build::Service, http: bool) -> syn::Result<String> {
-    let mut module_name = format!("{}_drpc", service.name.to_snake_case());
-    if module_name.starts_with(|c: char| c.is_ascii_digit()) {
-        module_name.insert_str(0, "rpc_");
-    }
+/// Generate one service whose module name avoids `modules`, the top-level
+/// module names already used in the same package, and record the chosen name.
+pub(crate) fn generate(
+    service: &prost_build::Service,
+    http: bool,
+    modules: &mut HashSet<String>,
+) -> syn::Result<String> {
+    let mut candidate = service.name.to_snake_case();
+    let module_name = loop {
+        let mut module_name = format!("{candidate}_drpc");
+        if module_name.starts_with(|c: char| c.is_ascii_digit()) {
+            module_name.insert_str(0, "rpc_");
+        }
+        if modules.insert(module_name.clone()) {
+            break module_name;
+        }
+        candidate.push_str("_rpc");
+    };
     let module = ident(&module_name)?;
     let trait_name = ident(&service.name)?;
     let client = format_ident!("{}Client", trait_name);
