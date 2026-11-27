@@ -339,3 +339,39 @@ fn extreme_ids_at_limit_and_overlong_headers_have_explicit_policy() {
     assert!(!go["error"].as_bool().unwrap_or(false));
     assert!(parse_frame(&bytes, 4096).is_err());
 }
+
+#[test]
+fn unknown_rpc_quoting_matches_go_for_every_unicode_scalar_and_raw_bytes() {
+    let Some(mut oracle) = Oracle::open() else {
+        return;
+    };
+    let mut check = |path: &[u8]| {
+        let expected = oracle.query(json!({"op":"unknown-rpc", "wire":hex(path)}));
+        let actual = Status::unknown_rpc(path);
+        assert_eq!(expected.get("error"), None);
+        assert_eq!(
+            expected.get("code").and_then(Value::as_u64).unwrap_or(0),
+            actual.code
+        );
+        let expected = unhex(expected["message"].as_str().unwrap());
+        let mismatch = expected
+            .iter()
+            .zip(actual.message.iter())
+            .position(|(a, b)| a != b);
+        assert!(
+            mismatch.is_none() && expected.len() == actual.message.len(),
+            "unknown-RPC quote mismatch at byte {mismatch:?}; Go length {}, Rust length {}",
+            expected.len(),
+            actual.message.len()
+        );
+    };
+    check(&(0..=255).collect::<Vec<u8>>());
+    // Batch scalars to keep oracle traffic bounded while checking every table
+    // boundary, unassigned scalar, noncharacter and printable character.
+    for start in (0..=0x10ffff).step_by(4096) {
+        let path: String = (start..(start + 4096).min(0x110000))
+            .filter_map(char::from_u32)
+            .collect();
+        check(path.as_bytes());
+    }
+}

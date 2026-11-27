@@ -746,3 +746,13 @@ fragmented-input allocation regression failed with 8,192 reallocations for a
 now need at most three reallocations even with one-byte reads; a header alone
 still allocates at most 8 KiB. HTTP tests, allocation gates, workspace Clippy
 and required-Go workspace tests pass.
+
+
+Unknown-RPC statuses now use a generated static table of the Go oracle's
+strconv.IsPrint ranges instead of a partial Unicode exclusion list. Unassigned
+scalars and noncharacters escape exactly as Go does, without allocating for
+classification or adding a runtime dependency. A deterministic regression and
+the live differential test failed before the fix; the latter now checks all
+1,112,064 Unicode scalars and all raw byte values against the pinned Go mux.
+Table regeneration is byte-for-byte reproducible. Required-Go workspace tests,
+minimal core tests, workspace Clippy, formatting and strict core rustdoc pass.

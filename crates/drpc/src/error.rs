@@ -1,6 +1,9 @@
 use bytes::Bytes;
 use std::{fmt, sync::Arc};
 
+#[path = "go_printable.rs"]
+mod printable;
+
 /// Code returned by generated methods without an implementation.
 /// Matches Go's `drpcerr.Unimplemented`; other peer codes remain opaque `u64` values.
 pub const UNIMPLEMENTED: u64 = 12;
@@ -58,8 +61,7 @@ impl Status {
     }
 }
 
-/// Go's `%q` for a string. Unassigned code points are printed as is, where
-/// Go's `unicode.IsPrint` would escape them.
+/// Go's `%q` for a string, using the oracle's printable classification.
 fn go_quote(out: &mut Vec<u8>, input: &[u8]) {
     use std::io::Write;
     out.push(b'"');
@@ -89,17 +91,15 @@ fn go_quote(out: &mut Vec<u8>, input: &[u8]) {
     out.push(b'"');
 }
 
-/// Go's `unicode.IsPrint` for non-ASCII: false for controls, format and
-/// separator characters, surrogates and private use.
 fn go_printable(c: char) -> bool {
-    !(c.is_control()
-        || matches!(c as u32,
-            0xa0 | 0xad | 0x600..=0x605 | 0x61c | 0x6dd | 0x70f | 0x890..=0x891
-            | 0x8e2 | 0x1680 | 0x180e | 0x2000..=0x200f | 0x2028..=0x202f
-            | 0x205f..=0x2064 | 0x2066..=0x206f | 0x3000 | 0xe000..=0xf8ff
-            | 0xfeff | 0xfff9..=0xfffb | 0x110bd | 0x110cd | 0x13430..=0x1343f
-            | 0x1bca0..=0x1bca3 | 0x1d173..=0x1d17a | 0xe0001 | 0xe0020..=0xe007f
-            | 0xf0000..))
+    if c.is_ascii() {
+        return c == ' ' || c.is_ascii_graphic();
+    }
+    let value = c as u32;
+    let index = printable::RANGES.partition_point(|&(_, end)| end < value);
+    printable::RANGES
+        .get(index)
+        .is_some_and(|&(start, _)| start <= value)
 }
 
 impl fmt::Display for Status {
@@ -197,6 +197,10 @@ mod tests {
             (b"a\"b\\c", r#""a\"b\\c""#),
             (b"\x00\x7f\xff\xfe", r#""\x00\x7f\xff\xfe""#),
             ("π你好🌍".as_bytes(), "\"π你好🌍\""),
+            (
+                "\u{378}\u{fdd0}\u{fffe}\u{1fffe}\u{10ffff}".as_bytes(),
+                r#""\u0378\ufdd0\ufffe\U0001fffe\U0010ffff""#,
+            ),
             (
                 "\u{85}\u{200b}\u{feff}\u{ad}".as_bytes(),
                 r#""\u0085\u200b\ufeff\u00ad""#,

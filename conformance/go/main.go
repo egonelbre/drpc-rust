@@ -12,6 +12,7 @@ import (
 	"os"
 	"storj.io/drpc/drpcerr"
 	"storj.io/drpc/drpcmetadata"
+	"storj.io/drpc/drpcmux"
 	"storj.io/drpc/drpcwire"
 )
 
@@ -99,6 +100,10 @@ func execute(q Request) (r Response) {
 		for k, v := range m {
 			r.Metadata[hex.EncodeToString([]byte(k))] = hex.EncodeToString([]byte(v))
 		}
+	case "unknown-rpc":
+		e := drpcmux.New().HandleRPC(nil, string(data))
+		r.Code = drpcerr.Code(e)
+		r.Message = hex.EncodeToString([]byte(e.Error()))
 	case "status":
 		e := drpcwire.UnmarshalError(data)
 		r.Code = drpcerr.Code(e)
@@ -109,6 +114,10 @@ func execute(q Request) (r Response) {
 	return
 }
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "printable-ranges" {
+		printableRanges()
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "states-flush" {
 		flushStateVectors()
 		return

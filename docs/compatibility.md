@@ -60,6 +60,10 @@ It is independent of the Go revision and Rust crate/API versions.
   reproducibility; Go's randomized map iteration is semantically equivalent.
 - Error status messages also preserve arbitrary bytes, with lossy conversion
   only for display. Short payloads produce Go's synthetic invalid-data status.
+- Unknown-RPC paths use Go's `%q` escaping, including unassigned Unicode scalars,
+  noncharacters and invalid UTF-8 bytes. The printable classification is generated
+  from the conformance Go toolchain and checked against the pinned mux across
+  every Unicode scalar.
 
 ## Deliberate runtime differences
 

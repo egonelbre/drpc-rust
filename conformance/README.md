@@ -20,6 +20,7 @@ Regenerate and verify the vectors:
 ./target/conformance/go-oracle pool-clients > conformance/vectors/pool-clients.jsonl
 ./target/conformance/go-oracle stats > conformance/vectors/stats.json
 ./target/conformance/go-oracle migrate > conformance/vectors/migrate.jsonl
+./target/conformance/go-oracle printable-ranges > crates/drpc/src/go_printable.rs
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
@@ -27,7 +28,10 @@ The 512 seeded vectors cover all 64 kinds, control flags, fragmented messages,
 and IDs 1, 127, 128, 2^63-1, 2^63, and u64::MAX. Rust consumes each using
 several chunk sizes. Rust emission is compared byte-for-byte and sent back
 through Go's Reader. Metadata is compared as a decoded map; status messages
-remain bytes. Malformed regressions are checked with both readers.
+remain bytes. Malformed regressions are checked with both readers. Unknown-RPC status messages
+are compared with the pinned Go mux for every Unicode scalar and all raw byte
+values. The checked-in printable ranges come from the oracle toolchain's
+`strconv.IsPrint`; normal Rust builds need neither Go nor a Unicode dependency.
 
 The 72 state vectors come directly from the pinned Go `drpcstream.Stream`:
 four send/receive half-close combinations, nine packet kinds and both control-bit
