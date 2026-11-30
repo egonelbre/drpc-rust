@@ -1,10 +1,10 @@
 # drpc-build
 
-Generate typed DRPC clients and service traits using Prost's descriptor pipeline.
-Generated applications depend on `drpc`, `prost` and `bytes`. All four RPC shapes
-use owned streams and support direct or pooled connections.
+Generates protobuf clients and service traits for DRPC using Prost.
+Supports all four RPC shapes and direct or pooled connections.
 
-Add `drpc-build` as a build dependency and configure it in `build.rs`:
+Add `drpc-build` to build dependencies and `drpc`, `prost` and `bytes` to
+application dependencies. In `build.rs`:
 
 ```rust
 fn main() -> std::io::Result<()> {
@@ -14,21 +14,19 @@ fn main() -> std::io::Result<()> {
 }
 ```
 
-Include the result from your application:
+Include the generated file:
 
 ```rust
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 ```
 
-`configure()` returns a normal `prost_build::Config`, preserving extern paths,
-type attributes and protoc configuration. A compatible `protoc` must be available
-when compiling proto files. The generated package modules contain clients,
-service traits and a `register` function for a DRPC router.
+`configure()` returns a `prost_build::Config`. Use it to set extern paths,
+type attributes and the `protoc` executable. Compiling proto files requires
+`protoc`. Each service gets a client, a service trait and a `register` function.
+Implement the trait with `async fn`; omitted methods return status code 12.
+Generated bindings use the runtime's default `server` feature.
 
-`configure_http()` additionally generates unary and server-streaming HTTP
-registration. This opt-in output requires `drpc-http` and a message-specific JSON
-codec; ordinary DRPC generation introduces no HTTP dependency.
+`configure_http()` also generates `register_http` for unary and server-streaming
+methods. This requires `drpc-http` and a JSON codec for the message types.
 
-Requires Rust 1.100 or newer. This is an unreleased implementation under
-compatibility and release verification, not a declared release candidate.
-Distributed under the MIT license included in this package.
+Requires Rust 1.100 or newer. Not yet released. Licensed under MIT.

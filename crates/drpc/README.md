@@ -1,31 +1,25 @@
 # drpc
 
-A Tokio implementation of the DRPC wire protocol. One connection carries one
-active RPC; concurrent callers queue. The byte-oriented runtime supports unary,
-client-streaming, server-streaming and bidirectional calls, owned send/receive
-halves, metadata, deadlines and soft cancellation.
+DRPC connections and streams over Tokio `AsyncRead + AsyncWrite` transports.
+Supports unary and streaming RPCs, metadata, deadlines and soft cancellation.
+One RPC runs at a time on each connection; concurrent callers queue.
 
-The connection driver owns partial reads and writes. Dropping an accepted send
-future leaves the operation running; it does not cancel the RPC. Use the stream's
-`cancel()` method for cancellation. `finish()` waits for terminal status and
-outstanding transport operations, or transport drop during hard teardown.
+Use `Client::attach` for a client, or `Mux` and `serve_connection` for byte
+handlers. The crate documentation includes an in-memory echo example.
+`drpc-build` generates protobuf clients and service traits.
 
-Receive delivery is bounded. If the application stops calling `recv()`, the
-driver stops reading once delivery capacity fills. Peer Cancel, Close and Error
-packets behind unread messages therefore wait too; `finish()` does not drain
-messages. Continue receiving while awaiting peer completion, or explicitly
-cancel the call. Outbound sends and local cancellation/deadlines still progress
-while receive delivery is blocked.
+The driver owns partial reads and writes. Dropping an accepted send future
+leaves the send running. Use `cancel()` to cancel the call. `finish()` waits
+for the call's result and pending I/O, or for the transport to be dropped if
+it cannot be reused.
 
-`Client::attach` accepts an owned Tokio `AsyncRead + AsyncWrite` transport. Use
-`Mux` and `serve_connection` for raw byte handlers. The crate-level API docs
-include a complete, tested in-memory echo example.
+If the caller stops receiving, the driver stops reading when the receive queue
+fills. Later peer Cancel, Close and Error packets wait behind those messages.
+Continue receiving or cancel the call; `finish()` does not drain messages.
+Sends, local cancellation and deadlines still run while receiving is blocked.
 
-The default `server` feature includes routing and server support. Disable default
-features for a client-only build. `stats` and `tracing` are opt-in. Pooling, HTTP
-adapters and migration routing live in separate crates. `drpc-build` generates
-Prost clients and service traits; protobuf dependencies stay outside this crate.
+The default `server` feature includes routing and server support. Disable it
+for a client-only build. `stats` and `tracing` are optional. Pooling, HTTP and
+migration routing have separate crates; the core has no protobuf dependency.
 
-Requires Rust 1.100 or newer. This is an unreleased implementation under
-compatibility and release verification, not a declared release candidate.
-Distributed under the MIT license included in this package.
+Requires Rust 1.100 or newer. Not yet released. Licensed under MIT.

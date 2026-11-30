@@ -1,72 +1,70 @@
-# DRPC connection cache
+# drpc-pool
 
-`drpc-pool` supplies a keyed cache for `drpc::Client`. It bounds cached
-connections, not concurrent calls or dials. `take` removes the oldest idle,
-open connection for a key. `put` returns it, evicting the oldest same-key entries
-before applying the global FIFO limit. Connections still cleaning up canceled
-calls remain cached but cannot be taken until idle.
+A connection pool for DRPC clients. Connections are cached by key, with optional
+limits on the total count, count per key and time spent idle. These limits apply
+to cached connections, not concurrent calls or dials.
+
+## Pooled clients
+
+`get(key, dial)` returns a `PooledClient` without dialing. Each call takes a
+cached connection or dials a new one. Handles with the same key share the cache.
+Call deadlines and cancellation also apply while dialing.
+
+Generated clients accept pooled handles:
+
+```rust,ignore
+let client = EchoClient::new(pool.get(key, dial));
+```
+
+`unary` returns the connection after the call finishes. Dropping the future
+cancels the call and returns its connection after cleanup. `open` keeps a
+connection for the stream's lifetime. A task returns it after cleanup, even if
+no caller waits for `finish()`.
+
+`PooledStream::finish()` waits for the call result and cache return. Receive EOF
+alone does not mean the call has finished. Dropping the finish wait does not
+cancel the call or prevent return. Split streams cancel only when the last half
+is dropped. Each stream adds a task and a watch channel; payloads stay in their
+original `Bytes` buffers.
+
+`PooledClient::close()` rejects new calls through that handle and its clones.
+Other handles and active calls continue normally.
+
+## Leases
+
+`acquire(key, dial)` takes a connection, dialing on a cache miss, and returns a
+lease. Use `lease.client().clone()` with a generated client, then drop that
+client before releasing the lease.
+
+Dropping an idle lease returns it immediately. Dropping a busy lease starts a
+task that waits for its calls to finish, without canceling them.
+`lease.release().await` waits for that return. Dropping the wait still returns
+the connection in the background. A failed or dropped dial adds nothing to the
+cache. Do not use client clones after releasing their lease.
+
+Background expiration and return tasks depend on the runtime where they started.
+If it shuts down before a stream's return task runs, the connection is dropped
+and `finish()` reports the call's result.
+
+## Cache operations
+
+`take(key)` removes the oldest open, idle connection for that key. Connections
+still cleaning up cancellation stay cached until ready. `put` evicts the oldest
+same-key entries first, then applies the global FIFO limit.
 
 `Options::capacity` and `key_capacity` use `None` for unlimited and `Some(0)`
-for no caching. This represents Go's zero and negative limits respectively.
-Nonzero expiration starts on each return and needs a Tokio runtime with time
-enabled. One task and one resettable timer serve the entire cache. Taking a
-connection cancels its cache expiration.
+for no caching. Expiration starts each time a connection is returned. It uses
+one task and timer for the cache and requires Tokio time support.
 
-`close` clears the cache and leaves it usable, matching Go's `Pool.Close`.
-Checked-out connections are unaffected. Eviction and final-owner drop abort
-cached transports; unlike Go's close method, they do not report transport close
-errors. Do not keep using client clones after returning a connection. The cache
-does not reserve against those clones, and eviction aborts them too.
+`close()` clears the cache and leaves it usable, like Go's `Pool.Close`.
+Checked-out connections are unaffected. Eviction and dropping the last pool
+handle abort cached connections, including any clones still held by callers.
+Transport close errors are not reported.
 
-The queue retains its high-water storage capacity until the pool is dropped.
-Lookup and per-key eviction are linear in the cached count. A bounded cache is
-recommended. No heap allocation is needed for warmed take/put cycles with
-nonallocating keys: `cargo bench -p drpc-pool --bench allocations` checks 10,000
-cycles both with and without expiration. This excludes startup, dialing, RPC
-work and caller-owned key construction.
+Lookup and per-key eviction scan the queue. The queue keeps its allocated
+capacity until the pool is dropped. With nonallocating keys, warmed take/put
+and acquire/drop cycles allocate nothing. Check with:
 
-The conformance crate replays 1,600 cache operations from the pinned Go pool,
-checking selected connection IDs and closure after each operation. Expiration
-and final-owner cleanup have separate paused-runtime tests.
-
-`acquire(key, dial)` returns an owned lease, dialing only on a cache miss. Use
-`lease.client().clone()` to construct a generated client, and drop that generated
-client before releasing the lease. Dropping an idle lease returns synchronously;
-dropping a busy lease starts a task that waits for its calls to finish before
-returning the connection. It does not cancel those calls. `lease.release().await`
-waits for cleanup and places the connection in the cache before returning, so
-the next acquisition can reuse it deterministically. Dropping that wait still
-defers return. Failed or dropped dial futures do not populate the cache.
-
-Warmed acquire/drop cycles also allocate nothing with nonallocating keys. A
-deferred return allocates a Tokio task; it holds the pool alive until the active
-calls finish or the runtime shuts down. Calls that never finish can retain that
-task, just as they retain their connection. Do not use escaped client clones
-after the lease is released.
-
-`get(key, dial)` constructs a logical `PooledClient` without dialing. Its `unary`
-method checks out a connection for each call, applying the call's deadline and
-cancellation during dialing too. Handles with the same key share cached
-connections. `close()` rejects subsequent calls through the handle and its
-clones, without affecting other handles, the cache, or calls already started.
-Dropping a unary future cancels its RPC and returns the connection after cleanup.
-Successful calls return idle connections before completing.
-
-`open(path, options)` returns a `PooledStream` and checks out one connection for
-its lifetime. A monitor returns the connection after cleanup even if no caller
-waits for completion. `finish()` waits for both the terminal result and cache
-return, so the next call can reuse the connection immediately. Receive EOF alone
-does not establish call completion. Split streams have an owned raw sending half
-and pooled receiving half; only dropping the last half cancels the call. Dropping
-a `finish()` future does not cancel or prevent return.
-
-Each pooled stream allocates a monitor task and a watch channel for the return
-barrier. Message payloads remain owned `Bytes`; the wrapper adds no encoding or
-payload copies.
-
-Generated clients accept either a direct connection or a logical pooled handle:
-`EchoClient::new(pool.get(key, dial))`. All four RPC shapes retain pool return
-semantics through typed wrappers, including their owned split halves. Default
-type parameters preserve `EchoClient` as a direct client when no type argument
-is supplied. Generic connection/stream traits use static dispatch and add no
-per-operation boxed futures; Prost stays at the generated boundary.
+```sh
+cargo bench -p drpc-pool --bench allocations
+```

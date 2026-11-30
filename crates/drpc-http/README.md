@@ -1,173 +1,131 @@
 # drpc-http
 
-HTTP support lives outside the core DRPC transport. This crate exposes
-metadata headers, content-type selection and grpc-web frame primitives. Unary Twirp and grpc-web dispatch use `service::Mux`. Opt-in generated service
-registration uses `drpc_build::configure_http()`.
+Twirp and grpc-web support for DRPC services. Use `service::Mux` with an HTTP
+server, or `drpc_build::configure_http()` to generate typed registration.
+The crate does not own a listener or spawn handler tasks.
 
-`metadata::encode_entry` appends into a reusable byte vector. It escapes binary
-bytes and whitespace so the result survives HTTP header validation and trimming.
-`decode_entry` borrows unescaped fields and allocates once per escaped field.
-`decode` builds DRPC metadata from `Bytes` entries with explicit aggregate-byte
-and entry-count limits. It validates the entire collection before allocating,
-shares unescaped input buffers, and applies last-value-wins duplicate handling.
-Retaining shared fields can keep their original buffers alive.
+## Handlers
 
-As in Go, `+` remains a literal plus, a missing `=` means an empty value, the first
-`=` separates key and value, and percent decoding permits non-UTF-8 bytes. Invalid
-escapes return an error. Go's HTTP wrapper discards metadata on a parsing error;
-callers can reproduce that policy explicitly. Some malformed inputs (such as a
-percent-only field) panic in pinned Go's size calculation; Rust rejects them.
+`Mux::handle` takes an `http::Request<B>` where
+`B: http_body::Body<Data = Bytes>` and returns `http::Response<body::Body>`.
+Byte handlers receive a context and an `Encoding`. The application provides the
+HTTP server, request concurrency limits and timeouts. Hyper is used in tests.
 
-The pinned Go oracle supplies 269 cases including all escaped byte values,
-duplicates, binary strings and malformed escapes. The allocation benchmark checks
-reused writes, borrowed reads and rejection without allocation. `http_metadata`
-fuzzing checks arbitrary input, HTTP-safe round trips and collection parsing.
+Paths match percent-decoded URL bytes; malformed path escapes return HTTP 400.
+Methods are unrestricted. `Protocol::from_content_type` matches Go's content
+types exactly. Unknown types, including parameterized JSON and
+`application/protobuf`, fall back to Twirp with an `application/proto` response.
+Message conversion belongs to the handler's encoding.
 
-`Protocol::from_content_type` matches Go's content types exactly. Unknown types,
-including parameterized JSON and `application/protobuf`, fall back to Twirp with
-an `application/proto` response. JSON/protobuf message conversion belongs to the
-service encoding, not to these framing primitives.
+Malformed metadata is discarded; metadata count and byte limits reject the
+request. Read errors use the message `invalid HTTP request body`.
+Dropping dispatch or a response body cancels its context. Handler completion
+and panic do too; panics propagate to the HTTP server.
 
-`grpc_web::decode` borrows a complete binary frame or reports incomplete input.
-It rejects oversized lengths as soon as five header bytes are available. Go
-accepts incoming payloads up to 4 MiB inclusive and ignores request flags; Rust
-preserves those flags for callers. No compression is performed. Outgoing message
-frames use Go's strictly-less-than-4-MiB cap. Trailer frames take an explicit cap.
+Binary bodies keep frame headers inline and retain the original payload
+`Bytes`. Their data implements `Buf` with vectored chunks. Text bodies allocate
+base64 output. Set timeouts on body consumption as well as `Mux::handle`, since
+streaming handlers run when the body is polled.
 
-`Frame` stores its header inline and borrows its payload. Binary writes send the
-header and payload separately; text writes use fixed stack scratch and emit base64
-padding per frame. The synchronous writer handles short writes; any I/O error
-requires discarding that response. Async HTTP bodies will consume encoded buffers
-or the separate header and payload through Tokio-aware APIs. There is no temporary
-heap allocation in framing or text encoding. The output writer owns any storage
-allocation. Fifty Go handler fixtures and boundary/short-write tests cover these
-behaviors; the warmed allocation benchmark checks both binary and text output.
+## Streaming
 
-`status::Failure` borrows numeric status, optional raw Twirp code bytes and raw
-message bytes. Named codes take precedence in the textual error code; numeric
-codes remain opaque and are not automatically mapped to Twirp names. Twirp errors
-return the corresponding HTTP status with an `application/json` body. grpc-web
-failures retain their numeric status (zero becomes 2) inside a trailer frame and
-leave the HTTP status at 200.
+`Mux::register_stream` gives the handler a `stream::Sender`. For grpc-web, the
+response body polls the handler through a one-message channel. A blocked sender
+can hold one more message. Dropping the body drops the handler and closes the
+channel; tasks spawned by the application remain its responsibility.
 
-Both status encoders preflight the complete encoded length before reserving or
-modifying the caller's vector. An insufficient cap leaves prior output intact.
-They allocate nothing when the output has sufficient capacity. Twirp JSON matches
-the oracle's Go formatting, HTML escaping and per-invalid-byte replacement;
-grpc-web trailer values preserve binary bytes while replacing CR/LF and trimming
-ASCII spaces/tabs at the ends. Those trailer values are body data, not HTTP header
-values. The Go oracle covers 117 responses, including every standard Twirp name,
-opaque numeric codes, malformed UTF-8 and binary named codes.
+Queued messages drain before the final status trailer, including when the
+handler returns an error. Senders retained after handler completion are closed.
+Streaming bodies have an unknown size until exhausted. Discard a body that
+returns an I/O error during text encoding or trailer construction.
 
-`RequestReader<R>` owns a Tokio `AsyncRead` transport and decodes a single HTTP
-request. It preserves partial reads across cancellation and returns `None` after
-successful delivery. Errors are terminal; retries return the same error kind.
-Twirp requires body EOF. grpc-web reads its first frame, ignores flags and does
-not process subsequent frames; this is the unary/server-stream request contract,
-not a client-streaming API. Message encoding remains the service's responsibility.
+Twirp buffers the first message and rejects a second send with `EOF`. If the
+handler returns an error, Twirp discards the buffered message and sends the
+error instead, as Go does.
 
-Message input is capped at 4 MiB or a smaller configured limit. Unlike Go's Twirp
-reader, oversized bodies are rejected instead of silently truncated. Text input
-has a separate default 8 MiB cap including CR/LF, preventing unlimited whitespace
-from consuming work. Base64 accepts Go's nonzero unused padding bits. Fixed scratch
-buffers stay inline; empty frames allocate nothing and nonempty framed requests
-allocate one payload buffer. Twirp buffer growth depends on chunk sizes. Reading
-ahead can consume trailing text bytes; `into_inner` does not replay them.
+## Generated services
 
-The caller owns deadlines and cancellation. No task is spawned, and bounded poll
-work yields even for an always-ready whitespace source. Tests check every split
-of a sample header/payload/text request, terminal errors and size bounds; 260 Go
-fixtures compare valid and malformed requests across five transport chunk sizes.
+Use `drpc_build::configure_http()` in `build.rs` and add `drpc-http` to runtime
+dependencies. Generated `register` and `register_http` use the same service
+trait. HTTP supports unary and server-streaming methods; client-streaming and
+bidirectional HTTP methods return code 12.
 
-`service::Mux` accepts `http::Request<B>` where `B` implements
-`http_body::Body<Data = Bytes>`. It invokes a registered async byte handler with
-explicit context and `Encoding`, then returns `http::Response<body::Body>`.
-It creates no loopback DRPC transport and spawns no task. The application owns its
-HTTP server, request concurrency and timeouts. A dropped dispatch future or streaming body cancels
-its context; handler completion and panic unwinding do too. Handler panics propagate
-to the caller so the HTTP server can isolate them.
+`register_http::<_, Codec>(&mut mux, service)` takes a stateless
+`encoding::JsonCodec<Message>` for each input and output type. Protobuf encoding
+is generated automatically. JSON send wrappers use function pointers rather
+than allocating an encoder for each message.
 
-Registration paths match percent-decoded URL bytes. Methods are unrestricted and
-content types match Go exactly. Malformed metadata is discarded, while metadata
-count/byte limits reject the request. Request read failures use the stable message
-`invalid HTTP request body`; Go's platform-specific I/O error strings are not
-reproduced. Outgoing messages have an explicit cap (also capped at 4 MiB), including
-Twirp responses which Go does not bound. Oversized peer error text is replaced by
-a bounded generic error. Error caps below 256 bytes are invalid configuration.
+The optional `json` feature provides `encoding::SerdeJson`. For protobuf JSON,
+generate Serde implementations with `pbjson-build` from the Prost descriptor
+set. Plain Serde derives do not implement the full protobuf JSON mapping.
+Well-known types also need matching pbjson types and Prost extern paths.
+The conformance build script has an example.
 
-Binary response bodies keep a five-byte grpc-web header inline and retain the
-original payload `Bytes`. Their `Data` implements `Buf`, including vectored chunks;
-there is no concatenation buffer or allocated frame list. Text responses allocate
-their encoded output. This does not imply allocation-free dispatch: handler future
-erasure, context cancellation, headers and decoded requests have their own costs.
+`SerdeJson` limits input and output to 4 MiB. Encoding counts bytes before
+reserving the output buffer and checks the limit again while writing. Custom
+serializers run twice. JSON whitespace, key order and parse errors can differ
+from Go; tests compare JSON values.
 
-The conformance test integrates this body directly with Hyper and Tokio TCP, sends
-72 requests over one connection, and compares the complete responses with Go. Hyper
-is only a test dependency; applications may use another `http-body` implementation.
+## Requests and limits
 
-The local allocation baseline is six allocations per raw binary unary dispatch,
-measured from a preconstructed request through response construction with empty
-input and static output. It excludes networking and typed message conversion.
-Draining the binary response body allocates nothing. The allocation benchmark
-checks both the six-allocation ceiling and zero-allocation body emission.
+`RequestReader<R>` decodes one request from Tokio `AsyncRead`. It keeps partial
+headers, payloads and base64 input across dropped read futures. After delivery
+it returns `None`; after failure, further reads return the same error kind.
+Twirp waits for EOF. grpc-web reads the first frame and ignores request flags
+and later frames, matching Go's unary and server-streaming request handling.
 
-`Mux::register_stream` supplies an owned `stream::Sender`. grpc-web returns a body
-that owns and polls the handler future, with a one-message channel providing
-backpressure. It does not spawn a producer task. The pending sender may own one
-additional message, and the HTTP consumer owns any already-emitted frame. Dropping
-the body drops the handler and its directly owned resources, closes the channel,
-and signals context cancellation. Applications remain responsible for tasks they
-spawn themselves. Handler panic releases this state before propagating, so a
-caller that catches the panic cannot repoll a poisoned handler.
+Payloads are limited to 4 MiB or a smaller configured cap. Oversized Twirp
+bodies fail instead of being truncated as in Go. Text input has a separate
+8 MiB default cap, including CR/LF. Base64 accepts nonzero unused padding bits,
+as Go does. Read-ahead can consume trailing text; `into_inner()` does not replay
+it. The caller sets deadlines. The reader yields periodically, even when an
+input of endless whitespace is always ready.
 
-Messages queued before handler completion drain before the final status trailer.
-An error after messages preserves those messages and produces an error trailer.
-A sender retained outside a finished handler is closed. Twirp buffers the first
-send, rejects a second with `EOF`, and discards buffered output when the handler
-returns an error, matching Go's behavior for streaming methods on Twirp.
+Outgoing messages must fit the configured cap, up to 4 MiB. grpc-web messages
+must be strictly smaller than 4 MiB. Error caps below 256 bytes are invalid.
+If an error message is too large, the mux replaces its text while keeping the
+code; if the code name itself will not fit, it sends a generic error.
 
-Streaming handlers begin running when their response bodies are polled. A timeout
-around `Mux::handle` alone does not bound streaming execution or delivery: the HTTP
-server must bound body consumption and drop the body on expiry. Streaming bodies
-have an unknown size hint until exhausted and may return a local I/O error during
-text encoding or trailer construction; such a body must be discarded.
+## Metadata and framing
 
-Thirty-six Go streaming cases cover empty/one/multiple messages and terminal
-errors across binary/text/JSON content types. A reused Hyper TCP connection runs
-those cases, then proves incremental delivery by gating the handler's second send
-on client receipt of its first. The allocation benchmark emits 1,024 static binary
-messages and a trailer with four allocations after response construction (channel
-and polling overhead); binary framing still needs no payload concatenation buffer.
+`metadata::encode_entry` appends escaped bytes to a reusable vector.
+`decode_entry` borrows plain fields and allocates once per escaped field.
+`decode` checks collection limits before allocating, shares plain input buffers
+and keeps the last value for duplicate keys. Shared fields keep their input
+buffers alive.
 
-For typed registration, replace `drpc_build::configure()` with
-`drpc_build::configure_http()` in the application build script and add `drpc-http`
-to its runtime dependencies. Generated `register` and `register_http` accept the
-same service trait implementation. Unary and server-streaming HTTP methods call
-that implementation directly. Client-streaming and bidirectional HTTP paths return
-code 12; all four shapes remain available through the normal DRPC registration.
+The first `=` separates key and value; a missing `=` means an empty value.
+`+` stays a plus and percent escapes may decode to non-UTF-8 bytes. Invalid
+escapes return an error, including inputs that panic in the pinned Go parser.
 
-`register_http::<_, Codec>(&mut http_mux, service)` takes a stateless JSON codec
-implementing `encoding::JsonCodec<Message>` for each unary/server-stream input and
-output type. Protobuf encoding is generated automatically. Server send wrappers
-use a function pointer for JSON conversion, without boxing an encoder per message.
-Twirp checks its one-message limit before invoking the encoder on a second send.
+`grpc_web::decode` borrows a complete frame or reports incomplete input. It
+checks lengths once the five-byte header is available. Incoming payloads may
+be exactly 4 MiB. Flags are preserved, but no compression is performed.
 
-The optional `json` feature supplies `encoding::SerdeJson`. For protobuf messages,
-generate compatible Serde implementations with `pbjson-build` from the same Prost
-descriptor set; plain `Serialize`/`Deserialize` derives do not provide the complete
-protobuf JSON mapping. The conformance build script demonstrates descriptor
-registration and including generated implementations. Applications using well-known
-types must configure their pbjson-compatible types and Prost extern paths too.
+`Frame` stores its header inline and borrows its payload. Binary writes keep
+them separate; text writes use stack buffers and pad each frame separately.
+The synchronous writer handles short writes. Discard the response after any
+write error.
 
-`SerdeJson` bounds input and encoded output at 4 MiB. Encoding first counts bytes,
-then reserves one output buffer; both passes enforce the cap. It performs no
-intermediate JSON tree conversion. A custom serializer runs twice and may itself
-allocate or change its output. The string allocation benchmark measures one output
-allocation and no reallocations. JSON parse error messages are codec-specific;
-JSON whitespace and object ordering need not match Go byte for byte.
+`status::Failure` borrows a numeric code, optional Twirp name and message bytes.
+Twirp names take precedence over numeric codes and select the HTTP status.
+Numeric codes are not mapped to names. grpc-web keeps HTTP 200 and puts the
+numeric code in its trailer, replacing zero with 2.
 
-Thirty-six typed Go HTTP fixtures cover empty/binary/Unicode payloads, unary and
-server-stream methods, and all six content types. Tests compare response statuses,
-content types, binary payloads, frame order and trailers; JSON payloads are compared
-as values. Compile fixtures include services named `C` and `T`, imported and external
-types, and default/generated HTTP snapshots under denied compiler warnings.
+Status encoders check the full length before changing the output vector.
+Twirp uses Go's JSON escaping, including replacement of each invalid UTF-8
+byte. grpc-web trailer values preserve binary data, replace CR/LF and trim
+surrounding spaces and tabs. Trailers are body data, not HTTP headers.
+
+## Tests
+
+The conformance crate compares metadata, framing, errors, request parsing and
+complete HTTP exchanges with Go, including generated protobuf and JSON calls.
+Run allocation checks with:
+
+```sh
+cargo bench -p drpc-http --bench allocations
+```
+
+Reused metadata, frame and status writes allocate nothing. Binary body emission
+keeps the payload buffer; dispatch, contexts and handler storage still allocate.
