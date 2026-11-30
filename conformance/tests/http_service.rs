@@ -1,14 +1,9 @@
+use support::http::{Input, collect};
 use support::{hex, unhex};
 mod support;
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use drpc_http::service::{Mux, RpcError};
-use http_body::Body as _;
-use std::{
-    collections::BTreeMap,
-    pin::Pin,
-    task::{Context, Poll},
-    time::Duration,
-};
+use std::{collections::BTreeMap, pin::Pin, time::Duration};
 use support::oracle::check_oracle;
 
 #[derive(Debug, serde::Deserialize)]
@@ -20,23 +15,6 @@ struct Vector {
     status: u16,
     output_type: String,
     body: String,
-}
-struct Input(Option<Bytes>);
-impl http_body::Body for Input {
-    type Data = Bytes;
-    type Error = std::convert::Infallible;
-    fn size_hint(&self) -> http_body::SizeHint {
-        http_body::SizeHint::with_exact(self.0.as_ref().map_or(0, Bytes::len) as u64)
-    }
-    fn is_end_stream(&self) -> bool {
-        self.0.is_none()
-    }
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        _: &mut Context<'_>,
-    ) -> Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
-        Poll::Ready(self.0.take().map(|data| Ok(http_body::Frame::data(data))))
-    }
 }
 #[tokio::test]
 async fn unary_http_service_matches_pinned_go() {
@@ -71,17 +49,7 @@ async fn unary_http_service_matches_pinned_go() {
             vector.output_type,
             "{vector:?}"
         );
-        let mut body = response.into_body();
-        let mut output = Vec::new();
-        while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
-        {
-            let mut data = frame.unwrap().into_data().unwrap();
-            while data.has_remaining() {
-                output.extend_from_slice(data.chunk());
-                let n = data.chunk().len();
-                data.advance(n);
-            }
-        }
+        let output = collect(response.into_body()).await;
         assert_eq!(output, unhex(&vector.body), "{vector:?}");
         count += 1;
     }
@@ -161,15 +129,7 @@ async fn unary_http_service_reuses_a_real_hyper_tcp_connection() {
                 vector.output_type,
                 "{vector:?}"
             );
-            let mut body = response.into_body();
-            let mut output = Vec::new();
-            while let Some(frame) =
-                std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
-            {
-                if let Ok(data) = frame.unwrap().into_data() {
-                    output.extend_from_slice(&data);
-                }
-            }
+            let output = collect(response.into_body()).await;
             assert_eq!(output, unhex(&vector.body), "{vector:?}");
             count += 1;
         }
@@ -263,15 +223,7 @@ async fn migration_routes_drpc_and_http_on_one_port() {
             let response = response.unwrap();
             assert_eq!(response.status(), 200);
             assert_eq!(response.headers()["content-type"], "application/proto");
-            let mut body = response.into_body();
-            let mut received = Vec::new();
-            while let Some(frame) =
-                std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await
-            {
-                if let Ok(data) = frame.unwrap().into_data() {
-                    received.extend_from_slice(&data);
-                }
-            }
+            let received = collect(response.into_body()).await;
             assert_eq!(received, payload);
             if round == 0 {
                 // Completed responses prove both transports were accepted.

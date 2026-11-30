@@ -1,6 +1,7 @@
+use support::http::collect;
 use support::unhex;
 mod support;
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use drpc_http::service::{Mux, RpcError};
 use http_body::Body as _;
 use std::{pin::Pin, sync::Arc, time::Duration};
@@ -53,17 +54,7 @@ where
 {
     assert_eq!(response.status(), v.status, "{v:?}");
     assert_eq!(response.headers()["content-type"], v.output_type, "{v:?}");
-    let mut body = response.into_body();
-    let mut output = Vec::new();
-    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
-        if let Ok(mut data) = frame.unwrap().into_data() {
-            while data.has_remaining() {
-                output.extend_from_slice(data.chunk());
-                let n = data.chunk().len();
-                data.advance(n);
-            }
-        }
-    }
+    let output = collect(response.into_body()).await;
     assert_eq!(output, unhex(&v.body), "{v:?}");
 }
 #[tokio::test]

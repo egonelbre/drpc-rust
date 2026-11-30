@@ -1,26 +1,14 @@
+use support::http::{Input, collect};
 use support::unhex;
 mod support;
-struct Input(Option<Bytes>);
-impl http_body::Body for Input {
-    type Data = Bytes;
-    type Error = std::convert::Infallible;
-    fn poll_frame(
-        mut self: Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Result<http_body::Frame<Bytes>, Self::Error>>> {
-        std::task::Poll::Ready(self.0.take().map(|b| Ok(http_body::Frame::data(b))))
-    }
-}
-use bytes::{Buf, Bytes};
 use drpc_conformance::http_generated::matrix::{Payload, echo_drpc::*};
 use drpc_http::{
     encoding::{JsonCodec, SerdeJson},
     protocol::{Encoding, Protocol},
     service::Mux,
 };
-use http_body::Body as _;
 use prost::Message as _;
-use std::{pin::Pin, sync::Arc};
+use std::sync::Arc;
 
 struct Service;
 impl Echo for Service {
@@ -56,19 +44,6 @@ impl Echo for Service {
         Ok(())
     }
 }
-async fn collect(mut body: drpc_http::body::Body) -> Vec<u8> {
-    let mut result = Vec::new();
-    while let Some(frame) = std::future::poll_fn(|cx| Pin::new(&mut body).poll_frame(cx)).await {
-        let mut data = frame.unwrap().into_data().unwrap();
-        while data.has_remaining() {
-            result.extend_from_slice(data.chunk());
-            let n = data.chunk().len();
-            data.advance(n);
-        }
-    }
-    result
-}
-
 #[tokio::test]
 async fn one_generated_service_implementation_serves_drpc_and_http() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {

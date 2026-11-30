@@ -1,5 +1,6 @@
 // Each integration-test binary uses a different subset of these helpers.
 #![allow(dead_code)]
+pub mod http;
 pub mod oracle;
 
 pub fn unhex(value: &str) -> Vec<u8> {
