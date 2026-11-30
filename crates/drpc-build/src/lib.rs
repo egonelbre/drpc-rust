@@ -18,6 +18,7 @@
 //! Use [`configure_http`] to additionally emit `register_http` for unary and
 //! server-streaming HTTP; that generated code also requires `drpc-http` and a
 //! message-specific JSON codec. The default generator adds no HTTP dependency.
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 use std::path::Path;
 mod generate;

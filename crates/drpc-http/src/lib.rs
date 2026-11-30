@@ -42,6 +42,7 @@
 //! # Ok(())
 //! # }
 //! ```
+#![forbid(unsafe_code)]
 #![deny(missing_docs)]
 pub mod body;
 pub mod encoding;
