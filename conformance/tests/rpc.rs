@@ -190,7 +190,10 @@ async fn go_client_calls_rust_server() {
             .await
             .map_err(|error| drpc::Status::new(0, error.to_string()))?;
         stream
-            .send(drpc::metadata::encode(&ctx.metadata))
+            .send(
+                drpc::metadata::encode(&ctx.metadata)
+                    .map_err(|error| drpc::Status::new(0, error.to_string()))?,
+            )
             .await
             .map_err(|error| drpc::Status::new(0, error.to_string()))
     })

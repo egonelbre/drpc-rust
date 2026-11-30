@@ -55,7 +55,7 @@ fn main() {
         Bytes::from_static(&PAYLOAD[..128]),
     );
     let region = Region::new(GLOBAL);
-    let encoded = drpc::metadata::encode(&metadata);
+    let encoded = drpc::metadata::encode(&metadata).unwrap();
     let stats = region.change();
     assert_eq!(stats.allocations, 1);
     assert_eq!(stats.reallocations, 0);

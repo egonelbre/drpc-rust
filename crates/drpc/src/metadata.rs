@@ -10,14 +10,15 @@ use std::collections::BTreeMap;
 pub type Metadata = BTreeMap<Bytes, Bytes>;
 
 /// Encode entries in deterministic key order. Go accepts any entry order.
-/// Allocates at most one output buffer. Panics if the encoded length cannot fit in `usize`.
-pub fn encode(metadata: &Metadata) -> Bytes {
-    encode_bounded(metadata, usize::MAX).expect("metadata encoded length overflow")
+/// Allocates at most one output buffer. Returns an error if the encoded length
+/// cannot fit in `usize`.
+pub fn encode(metadata: &Metadata) -> Result<Bytes, Error> {
+    encode_bounded(metadata, usize::MAX)
 }
 
 pub(crate) fn encode_bounded(metadata: &Metadata, max_size: usize) -> Result<Bytes, Error> {
     let len = encoded_len(metadata, max_size)?;
-    encode_sized(metadata, len)
+    Ok(encode_sized(metadata, len))
 }
 
 fn entry_len(key: &Bytes, value: &Bytes) -> Option<usize> {
@@ -43,14 +44,14 @@ fn encoded_len(metadata: &Metadata, max_size: usize) -> Result<usize, Error> {
     Ok(len)
 }
 
-fn encode_sized(metadata: &Metadata, len: usize) -> Result<Bytes, Error> {
+fn encode_sized(metadata: &Metadata, len: usize) -> Bytes {
     let mut out = Vec::with_capacity(len);
     for (key, value) in metadata {
         let key_len = key.len() as u64;
         let value_len = value.len() as u64;
-        let entry_len = entry_len(key, value)
-            .ok_or(Error::Configuration("metadata encoded length overflow"))?
-            as u64;
+        // encoded_len checked each entry and the total before allocation.
+        let entry_len =
+            (key.len() + value.len() + 2 + varint_len(key_len) + varint_len(value_len)) as u64;
         out.push(10);
         append_varint(&mut out, entry_len);
         out.push(10);
@@ -60,7 +61,7 @@ fn encode_sized(metadata: &Metadata, len: usize) -> Result<Bytes, Error> {
         append_varint(&mut out, value_len);
         out.extend_from_slice(value);
     }
-    Ok(out.into())
+    out.into()
 }
 
 fn varint_len(value: u64) -> usize {
@@ -117,7 +118,7 @@ mod tests {
                 Bytes::from(vec![b'k'; key_len]),
                 Bytes::from(vec![b'v'; value_len]),
             );
-            let encoded = encode(&metadata);
+            let encoded = encode(&metadata).unwrap();
             assert_eq!(encode_bounded(&metadata, encoded.len()).unwrap(), encoded);
             assert!(matches!(
                 encode_bounded(&metadata, encoded.len() - 1),

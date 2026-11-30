@@ -173,7 +173,7 @@ fn status_and_strict_metadata_match_go() {
     let mut map = metadata::Metadata::new();
     map.insert(Bytes::from_static(b"a"), Bytes::from_static(b"b"));
     map.insert(Bytes::from_static(b"\xff"), Bytes::from_static(b"\0\xfe"));
-    let valid = metadata::encode(&map);
+    let valid = metadata::encode(&map).unwrap();
     let mut cases = vec![
         vec![],
         valid.to_vec(),
@@ -190,7 +190,7 @@ fn status_and_strict_metadata_match_go() {
     for size in [122, 123, 127, 128, 16377, 16378, 16383, 16384] {
         let mut map = metadata::Metadata::new();
         map.insert(Bytes::from_static(b"k"), Bytes::from(vec![b'v'; size]));
-        cases.push(metadata::encode(&map).to_vec());
+        cases.push(metadata::encode(&map).unwrap().to_vec());
     }
     for input in cases {
         let result = oracle.query(json!({"op":"metadata","wire":hex(&input)}));
