@@ -11,7 +11,10 @@ fn serde_codec_round_trips_and_checks_input_output_bounds() {
     );
     assert!(<SerdeJson as JsonCodec<Vec<String>>>::decode(b"{bad}").is_err());
     let huge = "x".repeat(drpc_http::grpc_web::MAX_MESSAGE_SIZE);
-    assert!(SerdeJson::encode(&huge).is_err());
+    assert_eq!(
+        SerdeJson::encode(&huge).unwrap_err().message,
+        "message too large"
+    );
     assert!(
         <SerdeJson as JsonCodec<String>>::decode(&vec![
             b' ';
@@ -38,7 +41,12 @@ fn second_serialization_pass_cannot_bypass_the_output_cap() {
             Err(serde::de::Error::custom("unused"))
         }
     }
-    assert!(SerdeJson::encode(&Changing(std::cell::Cell::new(false))).is_err());
+    assert_eq!(
+        SerdeJson::encode(&Changing(std::cell::Cell::new(false)))
+            .unwrap_err()
+            .message,
+        "message too large"
+    );
 }
 
 #[test]

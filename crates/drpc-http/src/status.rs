@@ -112,7 +112,7 @@ pub(crate) fn append_bounded(
                 .size
                 .checked_add(input.len())
                 .filter(|n| *n <= self.limit)
-                .ok_or(io::ErrorKind::InvalidInput)?;
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "message too large"))?;
             Ok(input.len())
         }
         fn flush(&mut self) -> io::Result<()> {
@@ -135,7 +135,10 @@ pub(crate) fn append_bounded(
     impl Write for Bounded<'_> {
         fn write(&mut self, input: &[u8]) -> io::Result<usize> {
             if input.len() > self.maximum - (self.output.len() - self.start) {
-                return Err(io::ErrorKind::InvalidInput.into());
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "message too large",
+                ));
             }
             self.output
                 .try_reserve(input.len())
