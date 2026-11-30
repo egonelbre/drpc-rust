@@ -26,6 +26,7 @@ pub struct Context {
 
 /// Owned peer-visible HTTP RPC error, including an optional raw Twirp code.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct RpcError {
     /// Opaque DRPC status; zero denotes an unspecified error code.
     pub code: u64,
@@ -67,6 +68,7 @@ impl From<drpc::Status> for RpcError {
 /// Bounds for one HTTP invocation. The HTTP server owns connection limits,
 /// header limits, request concurrency, deadlines and network transport policy.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Options {
     /// Input body bounds.
     pub request: Limits,

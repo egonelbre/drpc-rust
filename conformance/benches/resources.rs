@@ -110,19 +110,17 @@ async fn connections(
         let (server_io, _) = accepted.unwrap();
         client_io.set_nodelay(true).unwrap();
         server_io.set_nodelay(true).unwrap();
-        let policy = ConnectionOptions {
-            soft_cancel: true,
-            observer: Some(active.clone()),
-            ..Default::default()
+        let policy = {
+            let mut options = ConnectionOptions::default();
+            options.soft_cancel = true;
+            options.observer = Some(active.clone());
+            options
         };
-        let server = tokio::spawn(serve_connection(
-            server_io,
-            router.clone(),
-            ServerOptions {
-                connection: policy.clone(),
-                ..Default::default()
-            },
-        ));
+        let server = tokio::spawn(serve_connection(server_io, router.clone(), {
+            let mut options = ServerOptions::default();
+            options.connection = policy.clone();
+            options
+        }));
         let client = Client::attach(client_io, policy).unwrap();
         if index % 3 == 0 {
             let stream = client.open("/echo", CallOptions::default()).await.unwrap();
@@ -140,13 +138,12 @@ async fn connections(
         let mut early_deadline = false;
         if index == 99 {
             match client
-                .open(
-                    "/wait",
-                    CallOptions {
-                        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(500)),
-                        ..Default::default()
-                    },
-                )
+                .open("/wait", {
+                    let mut options = CallOptions::default();
+                    options.deadline =
+                        Some(tokio::time::Instant::now() + Duration::from_millis(500));
+                    options
+                })
                 .await
             {
                 Ok(stream) => {

@@ -30,11 +30,11 @@ async fn round_trip() -> Result<String, Box<dyn Error + Send + Sync>> {
     let client = async move {
         let io = TcpStream::connect(address).await?;
         let connection = Client::attach(io, ConnectionOptions::default())?;
-        let client =
-            greeter_drpc::GreeterClient::new(connection.clone()).with_options(drpc::CallOptions {
-                deadline: Some(tokio::time::Instant::now() + Duration::from_secs(5)),
-                ..Default::default()
-            });
+        let client = greeter_drpc::GreeterClient::new(connection.clone()).with_options({
+            let mut options = drpc::CallOptions::default();
+            options.deadline = Some(tokio::time::Instant::now() + Duration::from_secs(5));
+            options
+        });
         let response = client
             .greet(&Greeting {
                 text: "Rust".into(),

@@ -68,13 +68,11 @@ fn benchmarks(c: &mut Criterion) {
         let (a, b) = tokio::io::duplex(8192);
         let server = tokio::spawn(serve_connection(b, raw_router(), ServerOptions::default()));
         (
-            Client::attach(
-                a,
-                ConnectionOptions {
-                    soft_cancel: true,
-                    ..Default::default()
-                },
-            )
+            Client::attach(a, {
+                let mut options = ConnectionOptions::default();
+                options.soft_cancel = true;
+                options
+            })
             .unwrap(),
             server,
         )
@@ -109,13 +107,11 @@ fn benchmarks(c: &mut Criterion) {
         let io = tokio::net::TcpStream::connect(address).await.unwrap();
         io.set_nodelay(true).unwrap();
         (
-            Client::attach(
-                io,
-                ConnectionOptions {
-                    soft_cancel: true,
-                    ..Default::default()
-                },
-            )
+            Client::attach(io, {
+                let mut options = ConnectionOptions::default();
+                options.soft_cancel = true;
+                options
+            })
             .unwrap(),
             server,
         )

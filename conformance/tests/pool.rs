@@ -80,10 +80,11 @@ async fn compare_logical(vector: &LogicalVector) {
         Mutex,
         atomic::{AtomicUsize, Ordering},
     };
-    let pool = Pool::new(Options {
-        capacity: limit(vector.capacity),
-        key_capacity: limit(vector.key_capacity),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = limit(vector.capacity);
+        options.key_capacity = limit(vector.key_capacity);
+        options
     })
     .unwrap();
     let dials = AtomicUsize::new(0);
@@ -179,10 +180,11 @@ async fn cache_traces_match_pinned_go_pool() {
 }
 
 async fn compare(vector: &Vector) {
-    let pool = Pool::new(Options {
-        capacity: limit(vector.capacity),
-        key_capacity: limit(vector.key_capacity),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = limit(vector.capacity);
+        options.key_capacity = limit(vector.key_capacity);
+        options
     })
     .unwrap();
     let mut clients: Vec<(Client, Option<RawStream>)> = Vec::new();
@@ -220,13 +222,11 @@ async fn compare(vector: &Vector) {
                     Arc::new(mux),
                     ServerOptions::default(),
                 )));
-                let client = Client::attach(
-                    io,
-                    ConnectionOptions {
-                        soft_cancel: true,
-                        ..ConnectionOptions::default()
-                    },
-                )
+                let client = Client::attach(io, {
+                    let mut options = ConnectionOptions::default();
+                    options.soft_cancel = true;
+                    options
+                })
                 .unwrap();
                 let stream = if step.busy {
                     Some(client.open("/busy", CallOptions::default()).await.unwrap())

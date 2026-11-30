@@ -13,10 +13,12 @@ use std::{
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn contending_pooled_streams_survive_concurrent_cache_clear() {
     tokio::time::timeout(Duration::from_secs(10), async {
-        let pool = Pool::new(Options {
-            capacity: Some(4),
-            key_capacity: Some(2),
-            expiration: Some(Duration::from_millis(2)),
+        let pool = Pool::new({
+            let mut options = Options::default();
+            options.capacity = Some(4);
+            options.key_capacity = Some(2);
+            options.expiration = Some(Duration::from_millis(2));
+            options
         })
         .unwrap();
         let servers = Arc::new(Mutex::new(Vec::new()));
@@ -34,13 +36,11 @@ async fn contending_pooled_streams_survive_concurrent_cache_clear() {
                             drpc_conformance::fixture::raw_router(),
                             ServerOptions::default(),
                         )));
-                    Client::attach(
-                        io,
-                        ConnectionOptions {
-                            soft_cancel: true,
-                            ..ConnectionOptions::default()
-                        },
-                    )
+                    Client::attach(io, {
+                        let mut options = ConnectionOptions::default();
+                        options.soft_cancel = true;
+                        options
+                    })
                 }
             }
         });
@@ -100,9 +100,10 @@ async fn contending_pooled_streams_survive_concurrent_cache_clear() {
 #[tokio::test]
 async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
     tokio::time::timeout(Duration::from_secs(2), async {
-        let pool = Pool::new(Options {
-            capacity: Some(1),
-            ..Options::default()
+        let pool = Pool::new({
+            let mut options = Options::default();
+            options.capacity = Some(1);
+            options
         })
         .unwrap();
         let dials = AtomicUsize::new(0);
@@ -118,23 +119,19 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
                     drpc_conformance::fixture::raw_router(),
                     ServerOptions::default(),
                 )));
-            Client::attach(
-                io,
-                ConnectionOptions {
-                    soft_cancel: true,
-                    ..ConnectionOptions::default()
-                },
-            )
+            Client::attach(io, {
+                let mut options = ConnectionOptions::default();
+                options.soft_cancel = true;
+                options
+            })
         });
         let cancellation = drpc::Cancellation::new();
         let first = client
-            .open(
-                Bytes::from_static(b"/echo"),
-                CallOptions {
-                    cancellation: cancellation.clone(),
-                    ..Default::default()
-                },
-            )
+            .open(Bytes::from_static(b"/echo"), {
+                let mut options = CallOptions::default();
+                options.cancellation = cancellation.clone();
+                options
+            })
             .await
             .unwrap();
         let second = client
@@ -201,13 +198,11 @@ async fn dropped_finish_wait_and_last_half_still_return_the_connection() {
             drpc_conformance::fixture::raw_router(),
             ServerOptions::default(),
         ));
-        let transport = Client::attach(
-            io,
-            ConnectionOptions {
-                soft_cancel: true,
-                ..ConnectionOptions::default()
-            },
-        )
+        let transport = Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.soft_cancel = true;
+            options
+        })
         .unwrap();
         pool.put(1, transport.clone());
         let client = pool.get(1, |_| async { panic!("unexpected dial") });
@@ -266,13 +261,11 @@ async fn dropping_pooled_unary_cancels_and_returns_after_cleanup() {
             Arc::new(mux),
             ServerOptions::default(),
         ));
-        let transport = Client::attach(
-            io,
-            ConnectionOptions {
-                soft_cancel: true,
-                ..ConnectionOptions::default()
-            },
-        )
+        let transport = Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.soft_cancel = true;
+            options
+        })
         .unwrap();
         let pool = Pool::new(Options::default()).unwrap();
         pool.put(1, transport.clone());

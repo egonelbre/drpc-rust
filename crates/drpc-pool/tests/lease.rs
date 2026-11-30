@@ -11,13 +11,11 @@ use std::{
 fn connection() -> (Client, tokio::io::DuplexStream) {
     let (io, peer) = tokio::io::duplex(1024);
     (
-        Client::attach(
-            io,
-            ConnectionOptions {
-                soft_cancel: true,
-                ..ConnectionOptions::default()
-            },
-        )
+        Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.soft_cancel = true;
+            options
+        })
         .unwrap(),
         peer,
     )
@@ -25,9 +23,10 @@ fn connection() -> (Client, tokio::io::DuplexStream) {
 
 #[tokio::test]
 async fn acquisition_dials_only_on_miss_and_limits_do_not_bound_checkout() {
-    let pool = Pool::new(Options {
-        capacity: Some(1),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = Some(1);
+        options
     })
     .unwrap();
     let (first, _peer1) = connection();
@@ -58,9 +57,10 @@ async fn acquisition_dials_only_on_miss_and_limits_do_not_bound_checkout() {
 #[tokio::test(start_paused = true)]
 async fn dropping_active_lease_does_not_allow_eviction_to_abort_the_call() {
     tokio::time::timeout(Duration::from_secs(1), async {
-        let pool = Pool::new(Options {
-            capacity: Some(0),
-            ..Options::default()
+        let pool = Pool::new({
+            let mut options = Options::default();
+            options.capacity = Some(0);
+            options
         })
         .unwrap();
         let (client, _peer) = connection();

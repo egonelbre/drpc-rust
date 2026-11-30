@@ -128,18 +128,19 @@ async fn grpc_success_has_inline_header_and_shared_payload_plus_trailer() {
 
 #[tokio::test]
 async fn named_errors_and_response_limits_produce_protocol_errors() {
-    let mut mux = Mux::with_options(Options {
-        response_bytes: 2,
-        error_bytes: 256,
-        ..Options::default()
+    let mut mux = Mux::with_options({
+        let mut options = Options::default();
+        options.response_bytes = 2;
+        options.error_bytes = 256;
+        options
     })
     .unwrap();
     mux.register("/error", |_, _, _| async {
-        Err(RpcError {
-            code: 7,
-            twirp_code: Some(Bytes::from_static(b"permission_denied")),
-            message: Bytes::from_static(b"denied"),
-        })
+        {
+            let mut error = RpcError::new(7, Bytes::from_static(b"denied"));
+            error.twirp_code = Some(Bytes::from_static(b"permission_denied"));
+            Err(error)
+        }
     })
     .unwrap();
     mux.register("/large", |_, _, _| async {
@@ -151,11 +152,11 @@ async fn named_errors_and_response_limits_produce_protocol_errors() {
     })
     .unwrap();
     mux.register("/large-named", |_, _, _| async {
-        Err(RpcError {
-            code: 5,
-            twirp_code: Some(Bytes::from_static(b"not_found")),
-            message: vec![0; 512].into(),
-        })
+        {
+            let mut error = RpcError::new(5, vec![0; 512]);
+            error.twirp_code = Some(Bytes::from_static(b"not_found"));
+            Err(error)
+        }
     })
     .unwrap();
     for (path, status, needle) in [
@@ -195,9 +196,10 @@ async fn named_errors_and_response_limits_produce_protocol_errors() {
         b"grpc-status: 5\r\ngrpc-code: not_found\r\ngrpc-message: HTTP error response too large\r\n"
     );
     assert!(
-        Mux::with_options(Options {
-            error_bytes: 255,
-            ..Options::default()
+        Mux::with_options({
+            let mut options = Options::default();
+            options.error_bytes = 255;
+            options
         })
         .is_err()
     );
@@ -205,10 +207,11 @@ async fn named_errors_and_response_limits_produce_protocol_errors() {
 
 #[tokio::test]
 async fn metadata_failure_policy_and_body_errors_are_bounded() {
-    let mut mux = Mux::with_options(Options {
-        metadata_entries: 2,
-        metadata_bytes: 32,
-        ..Options::default()
+    let mut mux = Mux::with_options({
+        let mut options = Options::default();
+        options.metadata_entries = 2;
+        options.metadata_bytes = 32;
+        options
     })
     .unwrap();
     mux.register("/meta", |ctx, _, _| async move {

@@ -217,9 +217,9 @@ async fn keyword_service_preserves_its_escaped_public_names() {
     let server = tokio::spawn(drpc::serve_connection(
         peer,
         std::sync::Arc::new(mux),
-        drpc::ServerOptions::default(),
+        ServerOptions::default(),
     ));
-    let conn = drpc::Client::attach(io, drpc::ConnectionOptions::default()).unwrap();
+    let conn = drpc::Client::attach(io, ConnectionOptions::default()).unwrap();
     let client = self_drpc::Self_Client::new(conn.clone());
     assert!(
         matches!(client.unary(&Payload::default()).await, Err(drpc::Error::Remote(status)) if status.code == 12)
@@ -247,9 +247,9 @@ async fn client_helpers_and_edition_keywords_do_not_hide_rpcs() {
     let server = tokio::spawn(drpc::serve_connection(
         peer,
         std::sync::Arc::new(mux),
-        drpc::ServerOptions::default(),
+        ServerOptions::default(),
     ));
-    let conn = drpc::Client::attach(io, drpc::ConnectionOptions::default()).unwrap();
+    let conn = drpc::Client::attach(io, ConnectionOptions::default()).unwrap();
     let client = prelude_drpc::PreludeClient::new(conn.clone()).clone();
     let message = Payload {
         body: b"echo".to_vec(),
@@ -298,13 +298,11 @@ async fn dropping_generated_upload_finish_cancels_before_connection_reuse() {
             Arc::new(mux),
             ServerOptions::default(),
         ));
-        let connection = Client::attach(
-            io,
-            ConnectionOptions {
-                soft_cancel: true,
-                ..Default::default()
-            },
-        )
+        let connection = Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.soft_cancel = true;
+            options
+        })
         .unwrap();
         let client = EchoClient::new(connection.clone());
         let input = Payload {
@@ -342,15 +340,13 @@ async fn dropping_generated_download_setup_finishes_frame_then_cancels() {
         // A one-byte transport stops the initial request inside its first frame
         // once the peer stops reading. No timing assumption chooses the byte.
         let (io, mut peer) = tokio::io::duplex(1);
-        let connection = Client::attach(
-            io,
-            ConnectionOptions {
-                split_size: 8,
-                soft_cancel: true,
-                soft_cancel_grace: Duration::from_secs(1),
-                ..Default::default()
-            },
-        )
+        let connection = Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.split_size = 8;
+            options.soft_cancel = true;
+            options.soft_cancel_grace = Duration::from_secs(1);
+            options
+        })
         .unwrap();
         let client = EchoClient::new(connection.clone());
         let input = Payload {

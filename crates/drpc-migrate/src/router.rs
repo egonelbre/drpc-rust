@@ -14,6 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 /// Bounds for prefix inspection and routed connection delivery.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct Options {
     /// Maximum queued connections per route, including the default route.
     pub queue_capacity: usize,

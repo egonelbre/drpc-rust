@@ -31,16 +31,19 @@ pub fn exercise(data: &[u8]) {
             Ok(())
         })
         .unwrap();
-        let options = drpc::ServerOptions {
-            shutdown: shutdown.clone(),
-            connection: drpc::ConnectionOptions {
-                max_frame_size: 128,
-                max_message_size: 256,
-                max_buffered_bytes: 159,
-                split_size: 64,
-                shutdown_grace: Duration::from_millis(1),
-                ..Default::default()
-            },
+        let options = {
+            let mut options = drpc::ServerOptions::default();
+            options.shutdown = shutdown.clone();
+            options.connection = {
+                let mut options = drpc::ConnectionOptions::default();
+                options.max_frame_size = 128;
+                options.max_message_size = 256;
+                options.max_buffered_bytes = 159;
+                options.split_size = 64;
+                options.shutdown_grace = Duration::from_millis(1);
+                options
+            };
+            options
         };
         let mut server = tokio::spawn(drpc::serve_connection(io, Arc::new(mux), options));
         let (read, mut write) = tokio::io::split(peer);

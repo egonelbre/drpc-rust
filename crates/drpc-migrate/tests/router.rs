@@ -54,10 +54,11 @@ async fn matches_strip_defaults_replay_and_registration_shares_accepts() {
 
 #[tokio::test(start_paused = true)]
 async fn full_queues_and_partial_prefixes_time_out_without_leaking() {
-    let (router, default) = Router::<DuplexStream, 8>::new(Options {
-        queue_capacity: 1,
-        timeout: Duration::from_millis(10),
-        ..Options::default()
+    let (router, default) = Router::<DuplexStream, 8>::new({
+        let mut options = Options::default();
+        options.queue_capacity = 1;
+        options.timeout = Duration::from_millis(10);
+        options
     })
     .unwrap();
     let (io, mut queued_peer) = input(b"GET / first").await;
@@ -136,10 +137,11 @@ async fn close_wakes_all_shared_acceptors_and_dropping_dispatch_releases_io() {
 async fn abandoned_full_queue_dispatch_drops_only_its_transport() {
     for named in [false, true] {
         tokio::time::timeout(Duration::from_secs(1), async {
-            let (router, default) = Router::<DuplexStream, 8>::new(Options {
-                queue_capacity: 1,
-                timeout: Duration::from_secs(60),
-                ..Options::default()
+            let (router, default) = Router::<DuplexStream, 8>::new({
+                let mut options = Options::default();
+                options.queue_capacity = 1;
+                options.timeout = Duration::from_secs(60);
+                options
             })
             .unwrap();
             let route = if named {

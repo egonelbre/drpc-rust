@@ -152,9 +152,10 @@ async fn raw_send_forwards_original_payload_storage_through_split_and_short_writ
                                 delay,
                                 pending: delay,
                             },
-                            ConnectionOptions {
-                                split_size: split,
-                                ..Default::default()
+                            {
+                                let mut options = ConnectionOptions::default();
+                                options.split_size = split;
+                                options
                             },
                         )
                         .unwrap();

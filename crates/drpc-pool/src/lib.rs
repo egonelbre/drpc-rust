@@ -12,9 +12,10 @@
 //!
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<(), drpc::Error> {
-//! let pool = Pool::new(Options {
-//!     capacity: Some(8), key_capacity: Some(2), ..Options::default()
-//! })?;
+//! let mut options = Options::default();
+//! options.capacity = Some(8);
+//! options.key_capacity = Some(2);
+//! let pool = Pool::new(options)?;
 //! let (io, _peer) = tokio::io::duplex(64);
 //! let connection = Client::attach(io, ConnectionOptions::default())?;
 //! // Return only idle connections, with no other clone being used by a caller.
@@ -46,6 +47,7 @@ pub use stream::{PooledRecvHalf, PooledStream};
 /// Cache limits. Unlike Go's signed limits, `None` means unlimited and `Some(0)`
 /// disables caching. Expiration starts each time a connection is returned.
 #[derive(Clone, Debug, Default)]
+#[non_exhaustive]
 pub struct Options {
     /// Maximum total number of cached connections.
     pub capacity: Option<usize>,

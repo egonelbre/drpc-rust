@@ -40,6 +40,7 @@ impl Cancellation {
 
 /// Bounds and lifecycle policies for a single transport.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub struct ConnectionOptions {
     /// Maximum payload of one frame; checked before allocating its body.
     pub max_frame_size: usize,
@@ -127,6 +128,7 @@ impl ConnectionOptions {
 }
 /// Per-call metadata, deadline and cancellation source.
 #[derive(Clone, Default, Debug)]
+#[non_exhaustive]
 pub struct CallOptions {
     /// Metadata sent immediately before Invoke, using the same stream ID.
     pub metadata: Metadata,

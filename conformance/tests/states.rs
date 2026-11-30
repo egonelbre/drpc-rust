@@ -115,13 +115,11 @@ async fn remote_state_transitions_match_pinned_go_stream() {
 
 async fn compare(vector: &Vector) {
     let (io, peer) = tokio::io::duplex(4096);
-    let client = Client::attach(
-        io,
-        ConnectionOptions {
-            soft_cancel: true,
-            ..ConnectionOptions::default()
-        },
-    )
+    let client = Client::attach(io, {
+        let mut options = ConnectionOptions::default();
+        options.soft_cancel = true;
+        options
+    })
     .unwrap();
     let mut peer = Peer {
         io: peer,

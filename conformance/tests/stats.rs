@@ -48,26 +48,22 @@ async fn payload_stats_match_go_client_and_server() {
         })
         .unwrap();
         let (io, peer) = tokio::io::duplex(17);
-        let server = tokio::spawn(drpc::serve_connection(
-            peer,
-            Arc::new(mux),
-            ServerOptions {
-                connection: ConnectionOptions {
-                    stats: Some(server_stats.clone()),
-                    split_size: 3,
-                    ..ConnectionOptions::default()
-                },
-                ..ServerOptions::default()
-            },
-        ));
-        let client = Client::attach(
-            io,
-            ConnectionOptions {
-                stats: Some(client_stats.clone()),
-                split_size: 3,
-                ..ConnectionOptions::default()
-            },
-        )
+        let server = tokio::spawn(drpc::serve_connection(peer, Arc::new(mux), {
+            let mut options = ServerOptions::default();
+            options.connection = {
+                let mut options = ConnectionOptions::default();
+                options.stats = Some(server_stats.clone());
+                options.split_size = 3;
+                options
+            };
+            options
+        }));
+        let client = Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.stats = Some(client_stats.clone());
+            options.split_size = 3;
+            options
+        })
         .unwrap();
         let mut options = CallOptions::default();
         options

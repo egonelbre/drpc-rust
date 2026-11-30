@@ -14,6 +14,7 @@ use tokio::io::{AsyncRead, AsyncReadExt as _, ReadBuf};
 
 /// Bounds for encoded HTTP input and decoded message bytes.
 #[derive(Clone, Copy, Debug)]
+#[non_exhaustive]
 pub struct Limits {
     /// Message cap, additionally clamped to Go's 4 MiB limit.
     pub message: usize,

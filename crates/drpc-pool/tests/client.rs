@@ -33,9 +33,10 @@ async fn check_dial_cleanup() {
         let _guard = Guard(&drops);
         std::future::pending::<Result<Client, Error>>().await
     });
-    let options = CallOptions {
-        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(1)),
-        ..CallOptions::default()
+    let options = {
+        let mut options = CallOptions::default();
+        options.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(1));
+        options
     };
     assert!(matches!(
         client
@@ -47,9 +48,10 @@ async fn check_dial_cleanup() {
     let cancel = Cancellation::new();
     let call = client.unary(
         Bytes::from_static(b"/wait"),
-        CallOptions {
-            cancellation: cancel.clone(),
-            ..CallOptions::default()
+        {
+            let mut options = CallOptions::default();
+            options.cancellation = cancel.clone();
+            options
         },
         Bytes::new(),
     );
@@ -60,9 +62,10 @@ async fn check_dial_cleanup() {
     let (result, ()) = tokio::join!(call, cancel_later);
     assert!(matches!(result, Err(Error::Cancelled)));
     assert_eq!(drops.load(Ordering::SeqCst), 2);
-    let options = CallOptions {
-        cancellation: cancel,
-        ..CallOptions::default()
+    let options = {
+        let mut options = CallOptions::default();
+        options.cancellation = cancel;
+        options
     };
     assert!(matches!(
         client
@@ -88,9 +91,10 @@ async fn check_dial_cleanup() {
         .is_err()
     );
     assert_eq!(drops.load(Ordering::SeqCst), 3);
-    let options = CallOptions {
-        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(1)),
-        ..CallOptions::default()
+    let options = {
+        let mut options = CallOptions::default();
+        options.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(1));
+        options
     };
     assert!(matches!(
         client.open(Bytes::from_static(b"/wait"), options).await,

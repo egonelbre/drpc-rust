@@ -48,9 +48,11 @@ async fn read(
             pending: false,
         },
         protocol,
-        Limits {
-            message: 4096,
-            text: 16384,
+        {
+            let mut options = Limits::default();
+            options.message = 4096;
+            options.text = 16384;
+            options
         },
     );
     // Poll once, then abandon any pending read and resume from the owned state.
@@ -138,11 +140,12 @@ async fn check_service(data: &[u8]) {
             Poll::Ready(self.0.take().map(|data| Ok(http_body::Frame::data(data))))
         }
     }
-    let mut mux = Mux::with_options(Options {
-        metadata_bytes: 256,
-        response_bytes: 4096,
-        error_bytes: 256,
-        ..Options::default()
+    let mut mux = Mux::with_options({
+        let mut options = Options::default();
+        options.metadata_bytes = 256;
+        options.response_bytes = 4096;
+        options.error_bytes = 256;
+        options
     })
     .unwrap();
     let token = std::sync::Arc::new(std::sync::Mutex::new(None));

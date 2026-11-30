@@ -72,6 +72,7 @@ impl Mux {
 }
 /// Server connection policy and an application-owned shutdown token.
 #[derive(Clone, Default, Debug)]
+#[non_exhaustive]
 pub struct ServerOptions {
     /// Framing and lifecycle limits.
     pub connection: ConnectionOptions,

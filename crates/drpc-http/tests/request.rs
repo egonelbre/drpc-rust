@@ -64,14 +64,12 @@ async fn text_accepts_separately_padded_header_and_payload() {
 #[tokio::test]
 async fn twirp_waits_for_eof_and_rejects_oversize_instead_of_truncating() {
     let (mut sender, input) = tokio::io::duplex(64);
-    let mut reader = RequestReader::new(
-        input,
-        Protocol::Twirp(Encoding::Json),
-        Limits {
-            message: 3,
-            text: 0,
-        },
-    );
+    let mut reader = RequestReader::new(input, Protocol::Twirp(Encoding::Json), {
+        let mut options = Limits::default();
+        options.message = 3;
+        options.text = 0;
+        options
+    });
     sender.write_all(b"abc").await.unwrap();
     assert!(
         tokio::time::timeout(Duration::from_millis(1), reader.read())
@@ -81,14 +79,12 @@ async fn twirp_waits_for_eof_and_rejects_oversize_instead_of_truncating() {
     sender.shutdown().await.unwrap();
     assert_eq!(reader.read().await.unwrap().unwrap(), b"abc".as_slice());
     for input in [b"abcd".as_slice(), b"abcdefghijklmnopqrstuvwxyz"] {
-        let mut reader = RequestReader::new(
-            input,
-            Protocol::Twirp(Encoding::Protobuf),
-            Limits {
-                message: 3,
-                text: 0,
-            },
-        );
+        let mut reader = RequestReader::new(input, Protocol::Twirp(Encoding::Protobuf), {
+            let mut options = Limits::default();
+            options.message = 3;
+            options.text = 0;
+            options
+        });
         assert_eq!(
             reader.read().await.unwrap_err().kind(),
             io::ErrorKind::InvalidData
@@ -98,14 +94,12 @@ async fn twirp_waits_for_eof_and_rejects_oversize_instead_of_truncating() {
             io::ErrorKind::InvalidData
         );
     }
-    let mut reader = RequestReader::new(
-        b"".as_slice(),
-        Protocol::Twirp(Encoding::Json),
-        Limits {
-            message: 0,
-            text: 0,
-        },
-    );
+    let mut reader = RequestReader::new(b"".as_slice(), Protocol::Twirp(Encoding::Json), {
+        let mut options = Limits::default();
+        options.message = 0;
+        options.text = 0;
+        options
+    });
     assert!(reader.read().await.unwrap().unwrap().is_empty());
 }
 
@@ -149,14 +143,12 @@ async fn framing_caps_truncation_and_base64_validation_are_terminal() {
         Limits::default(),
     );
     assert!(reader.read().await.unwrap().unwrap().is_empty());
-    let mut reader = RequestReader::new(
-        b"\r\n\r\n\r\nAAAAAAA=".as_slice(),
-        grpc(true),
-        Limits {
-            message: 0,
-            text: 5,
-        },
-    );
+    let mut reader = RequestReader::new(b"\r\n\r\n\r\nAAAAAAA=".as_slice(), grpc(true), {
+        let mut options = Limits::default();
+        options.message = 0;
+        options.text = 5;
+        options
+    });
     assert_eq!(
         reader.read().await.unwrap_err().kind(),
         io::ErrorKind::InvalidData
@@ -211,7 +203,12 @@ async fn always_ready_whitespace_yields_and_preserves_partial_input() {
 async fn text_limit_counts_only_bytes_before_eof() {
     let wire = b"\r\nAAAAAAF4";
     let read = |input: &'static [u8], text| async move {
-        let limits = Limits { message: 1, text };
+        let limits = {
+            let mut options = Limits::default();
+            options.message = 1;
+            options.text = text;
+            options
+        };
         RequestReader::new(input, grpc(true), limits).read().await
     };
     assert_eq!(read(wire, 10).await.unwrap().unwrap(), b"x".as_slice());

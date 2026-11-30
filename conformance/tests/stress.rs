@@ -17,13 +17,11 @@ async fn repeated_calls_cancel_and_reconnect() {
                 router.clone(),
                 ServerOptions::default(),
             ));
-            let client = Client::attach(
-                a,
-                ConnectionOptions {
-                    soft_cancel: true,
-                    ..Default::default()
-                },
-            )
+            let client = Client::attach(a, {
+                let mut options = ConnectionOptions::default();
+                options.soft_cancel = true;
+                options
+            })
             .unwrap();
             for call in 0..10_000 {
                 if (call + connection) % 17 == 0 {

@@ -13,11 +13,7 @@ fn main() {
         .unwrap()
         .block_on(async {
             for expiration in [None, Some(Duration::from_secs(60))] {
-                let pool = Pool::new(Options {
-                    expiration,
-                    capacity: Some(1),
-                    ..Options::default()
-                }).unwrap();
+                let pool = Pool::new({ let mut options = Options::default(); options.expiration = expiration; options.capacity =  Some(1); options }).unwrap();
                 let (io, _peer) = tokio::io::duplex(256);
                 let client = Client::attach(io, ConnectionOptions::default()).unwrap();
                 pool.put(1, client);

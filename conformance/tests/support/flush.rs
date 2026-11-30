@@ -123,27 +123,26 @@ pub async fn exercise(input: &[u8]) {
                 io,
                 gate: gate.clone(),
             },
-            ConnectionOptions {
-                split_size: 1 + usize::from(policy & 7),
-                soft_cancel: true,
-                soft_cancel_grace: Duration::from_millis(5),
-                cancel_write_timeout: Duration::from_millis(5),
-                shutdown_grace: Duration::from_millis(5),
-                ..Default::default()
+            {
+                let mut options = ConnectionOptions::default();
+                options.split_size = 1 + usize::from(policy & 7);
+                options.soft_cancel = true;
+                options.soft_cancel_grace = Duration::from_millis(5);
+                options.cancel_write_timeout = Duration::from_millis(5);
+                options.shutdown_grace = Duration::from_millis(5);
+                options
             },
         )
         .unwrap();
         let cancellation = drpc::Cancellation::new();
         let stream = client
-            .open(
-                "/faults",
-                CallOptions {
-                    cancellation: cancellation.clone(),
-                    deadline: (policy & 8 != 0)
-                        .then(|| tokio::time::Instant::now() + Duration::from_millis(20)),
-                    ..Default::default()
-                },
-            )
+            .open("/faults", {
+                let mut options = CallOptions::default();
+                options.cancellation = cancellation.clone();
+                options.deadline = (policy & 8 != 0)
+                    .then(|| tokio::time::Instant::now() + Duration::from_millis(20));
+                options
+            })
             .await
             .unwrap();
         let (mut send, recv) = stream.split();

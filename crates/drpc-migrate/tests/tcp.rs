@@ -20,10 +20,12 @@ async fn bounded_inspection_recovers_after_slow_prefix_and_shutdown_joins_tasks(
     tokio::time::timeout(Duration::from_secs(3), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (router, _default) = Router::<TcpStream, 8>::new(Options {
-            max_pending: 1,
-            queue_capacity: 1,
-            timeout: Duration::from_millis(150),
+        let (router, _default) = Router::<TcpStream, 8>::new({
+            let mut options = Options::default();
+            options.max_pending = 1;
+            options.queue_capacity = 1;
+            options.timeout = Duration::from_millis(150);
+            options
         })
         .unwrap();
         let route = router.register(*DRPC_HEADER).unwrap();
@@ -91,10 +93,12 @@ async fn full_route_and_stalled_prefix_do_not_block_other_routes() {
     tokio::time::timeout(Duration::from_secs(3), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
-        let (router, default) = Router::<TcpStream, 8>::new(Options {
-            max_pending: 2,
-            queue_capacity: 1,
-            timeout: Duration::from_secs(60),
+        let (router, default) = Router::<TcpStream, 8>::new({
+            let mut options = Options::default();
+            options.max_pending = 2;
+            options.queue_capacity = 1;
+            options.timeout = Duration::from_secs(60);
+            options
         })
         .unwrap();
         let route = router.register(*DRPC_HEADER).unwrap();

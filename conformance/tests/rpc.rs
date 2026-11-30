@@ -73,7 +73,7 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         let io=TcpStream::connect(ready["address"].as_str().unwrap()).await.unwrap();
         let response_started = std::sync::Arc::new(tokio::sync::Notify::new());
         let io = FirstRead { io, ready: Some(response_started.clone()) };
-        let client=Client::attach(io,ConnectionOptions{soft_cancel:true,soft_cancel_grace:Duration::from_millis(50),..Default::default()}).unwrap();
+        let client=Client::attach(io,{ let mut options = ConnectionOptions::default(); options.soft_cancel = true; options.soft_cancel_grace = Duration::from_millis(50); options }).unwrap();
         use drpc_conformance::generated::matrix::{Payload,echo_drpc::EchoClient};
         let typed = EchoClient::new(client.clone());
         let mut options = CallOptions::default();
@@ -108,7 +108,7 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         ]);
         let replacement = drpc::metadata::Metadata::from([(Bytes::from_static(b"alpha"), Bytes::from_static(b"replacement"))]);
         for metadata in [Default::default(), populated, Default::default(), replacement, Default::default()] {
-            let options = CallOptions { metadata: metadata.clone(), ..Default::default() };
+            let options = { let mut options = CallOptions::default(); options.metadata =  metadata.clone(); options };
             let response = client.unary("/metadata", options, Bytes::new()).await.unwrap();
             assert_eq!(drpc::metadata::decode(&response, response.len()).unwrap(), metadata);
         }

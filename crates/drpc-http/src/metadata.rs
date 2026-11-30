@@ -9,6 +9,7 @@ use std::{borrow::Cow, fmt};
 
 /// A rejected HTTP metadata collection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum Error {
     /// A percent escape was truncated or contained a non-hexadecimal digit.
     InvalidEscape,

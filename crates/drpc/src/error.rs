@@ -8,6 +8,7 @@ pub const UNIMPLEMENTED: u64 = 12;
 
 /// A peer-visible error. DRPC codes are opaque unsigned integers.
 #[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Status {
     /// Zero means no code; [`UNIMPLEMENTED`] identifies unimplemented methods.
     pub code: u64,
@@ -107,6 +108,7 @@ impl std::error::Error for Status {}
 
 /// Failures from the transport, protocol, or local RPC lifecycle.
 #[derive(Clone, Debug)]
+#[non_exhaustive]
 pub enum Error {
     /// Invalid wire input. The connection must be discarded.
     Protocol(&'static str),

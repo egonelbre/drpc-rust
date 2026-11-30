@@ -71,11 +71,7 @@ fn main() {
     runtime.block_on(async {
         let (a, b) = tokio::io::duplex(8192);
         let server = tokio::spawn(serve_connection(b, raw_router(), ServerOptions::default()));
-        let client = Client::attach(a, ConnectionOptions {
-            max_frame_size: 1024,
-            max_message_size: 1024,
-            ..Default::default()
-        }).unwrap();
+        let client = Client::attach(a, { let mut options = ConnectionOptions::default(); options.max_frame_size =  1024; options.max_message_size =  1024; options }).unwrap();
         let input = Bytes::from_static(&PAYLOAD[..1024]);
         for _ in 0..100 {
             client.unary("/echo", CallOptions::default(), input.clone()).await.unwrap();

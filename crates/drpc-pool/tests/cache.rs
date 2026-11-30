@@ -12,10 +12,11 @@ fn client() -> (Client, tokio::io::DuplexStream) {
 
 #[tokio::test]
 async fn per_key_eviction_precedes_global_fifo_and_close_allows_reuse() {
-    let pool = Pool::new(Options {
-        capacity: Some(2),
-        key_capacity: Some(1),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = Some(2);
+        options.key_capacity = Some(1);
+        options
     })
     .unwrap();
     let (a, _a) = client();
@@ -40,9 +41,10 @@ async fn per_key_eviction_precedes_global_fifo_and_close_allows_reuse() {
 
 #[tokio::test(start_paused = true)]
 async fn expiration_is_from_return_and_runs_without_cache_access() {
-    let pool = Pool::new(Options {
-        expiration: Some(Duration::from_secs(10)),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.expiration = Some(Duration::from_secs(10));
+        options
     })
     .unwrap();
     let (a, _a) = client();
@@ -62,9 +64,10 @@ async fn expiration_is_from_return_and_runs_without_cache_access() {
 
 #[tokio::test]
 async fn disabled_cache_and_final_owner_drop_abort_connections() {
-    let pool = Pool::new(Options {
-        capacity: Some(0),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = Some(0);
+        options
     })
     .unwrap();
     let (a, _a) = client();
@@ -84,16 +87,18 @@ async fn disabled_cache_and_final_owner_drop_abort_connections() {
 fn expiration_requires_runtime_and_rejects_overflow() {
     assert!(Pool::<u8>::new(Options::default()).is_ok());
     assert!(
-        Pool::<u8>::new(Options {
-            expiration: Some(Duration::from_secs(1)),
-            ..Options::default()
+        Pool::<u8>::new({
+            let mut options = Options::default();
+            options.expiration = Some(Duration::from_secs(1));
+            options
         })
         .is_err()
     );
     assert!(
-        Pool::<u8>::new(Options {
-            expiration: Some(Duration::MAX),
-            ..Options::default()
+        Pool::<u8>::new({
+            let mut options = Options::default();
+            options.expiration = Some(Duration::MAX);
+            options
         })
         .is_err()
     );
@@ -104,13 +109,11 @@ async fn busy_connections_are_skipped_until_cancel_cleanup_finishes() {
     tokio::time::timeout(Duration::from_secs(1), async {
         let pool = Pool::new(Options::default()).unwrap();
         let (io, _peer) = tokio::io::duplex(256);
-        let busy = Client::attach(
-            io,
-            ConnectionOptions {
-                soft_cancel: true,
-                ..ConnectionOptions::default()
-            },
-        )
+        let busy = Client::attach(io, {
+            let mut options = ConnectionOptions::default();
+            options.soft_cancel = true;
+            options
+        })
         .unwrap();
         let stream = busy
             .open("/busy", drpc::CallOptions::default())
@@ -136,9 +139,10 @@ async fn busy_connections_are_skipped_until_cancel_cleanup_finishes() {
 #[tokio::test(start_paused = true)]
 async fn expiration_task_does_not_keep_the_cache_or_transport_alive() {
     use tokio::io::AsyncReadExt;
-    let pool = Pool::new(Options {
-        expiration: Some(Duration::from_secs(3600)),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.expiration = Some(Duration::from_secs(3600));
+        options
     })
     .unwrap();
     let (client, mut peer) = client();
@@ -163,9 +167,10 @@ fn expiration_without_time_driver_panics_at_construction() {
         .build()
         .unwrap();
     let _entered = runtime.enter();
-    let _pool = Pool::<u8>::new(Options {
-        expiration: Some(Duration::from_secs(1)),
-        ..Options::default()
+    let _pool = Pool::<u8>::new({
+        let mut options = Options::default();
+        options.expiration = Some(Duration::from_secs(1));
+        options
     });
 }
 
@@ -182,9 +187,10 @@ impl Eq for Touchy {}
 #[tokio::test]
 async fn panicking_key_equality_leaves_the_cache_usable() {
     use std::panic::{AssertUnwindSafe, catch_unwind};
-    let pool = Pool::new(Options {
-        key_capacity: Some(1),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.key_capacity = Some(1);
+        options
     })
     .unwrap();
     let (a, _a) = client();
@@ -203,10 +209,11 @@ async fn panicking_key_equality_leaves_the_cache_usable() {
 
 #[tokio::test(start_paused = true)]
 async fn capacity_eviction_of_the_oldest_entry_keeps_expiration_running() {
-    let pool = Pool::new(Options {
-        capacity: Some(2),
-        expiration: Some(Duration::from_secs(10)),
-        ..Options::default()
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = Some(2);
+        options.expiration = Some(Duration::from_secs(10));
+        options
     })
     .unwrap();
     let (a, _a) = client();
@@ -229,10 +236,12 @@ async fn capacity_eviction_of_the_oldest_entry_keeps_expiration_running() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_take_put_and_close_hand_each_connection_to_one_owner() {
     const TASKS: usize = 8;
-    let pool = Pool::new(Options {
-        capacity: Some(4),
-        key_capacity: Some(2),
-        expiration: Some(Duration::from_micros(200)),
+    let pool = Pool::new({
+        let mut options = Options::default();
+        options.capacity = Some(4);
+        options.key_capacity = Some(2);
+        options.expiration = Some(Duration::from_micros(200));
+        options
     })
     .unwrap();
     let mut tasks = Vec::new();

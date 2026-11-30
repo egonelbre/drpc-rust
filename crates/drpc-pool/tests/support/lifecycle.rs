@@ -32,10 +32,12 @@ impl Observer for Drivers {
 pub async fn exercise(events: &[u8]) {
     tokio::time::timeout(Duration::from_secs(2), async {
         let policy = events.first().copied().unwrap_or(0);
-        let pool = Pool::new(Options {
-            capacity: Some(usize::from(policy & 3)),
-            key_capacity: Some(1 + usize::from((policy >> 2) & 1)),
-            expiration: (policy & 8 != 0).then_some(Duration::from_millis(2)),
+        let pool = Pool::new({
+            let mut options = Options::default();
+            options.capacity = Some(usize::from(policy & 3));
+            options.key_capacity = Some(1 + usize::from((policy >> 2) & 1));
+            options.expiration = (policy & 8 != 0).then_some(Duration::from_millis(2));
+            options
         })
         .unwrap();
         let mut mux = Mux::new();
@@ -67,14 +69,12 @@ pub async fn exercise(events: &[u8]) {
                     mux.clone(),
                     ServerOptions::default(),
                 )));
-            let client = Client::attach(
-                io,
-                ConnectionOptions {
-                    soft_cancel: true,
-                    observer: Some(drivers.clone()),
-                    ..ConnectionOptions::default()
-                },
-            )?;
+            let client = Client::attach(io, {
+                let mut options = ConnectionOptions::default();
+                options.soft_cancel = true;
+                options.observer = Some(drivers.clone());
+                options
+            })?;
             probes.lock().unwrap().push(client.clone());
             Ok(client)
         };
