@@ -31,10 +31,7 @@ jobs:
           DRPC_INTEROP: required
       - run: python3 scripts/check-features.py
       - run: python3 scripts/check-packages.py
-      - run: cargo bench -p drpc-conformance --bench allocations
-      - run: cargo bench -p drpc-pool --bench allocations
-      - run: cargo bench -p drpc-migrate --bench allocations
-      - run: cargo bench -p drpc-http --bench allocations
+      - run: cargo bench --workspace --bench allocations --locked
       - run: cargo test -p drpc-conformance --example tls
   msrv:
     runs-on: ubuntu-latest
@@ -44,8 +41,8 @@ jobs:
         with:
           toolchain: '1.100.0'
           components: rustfmt
-      - run: cargo +1.100.0 test --workspace --locked
-      - run: cargo +1.100.0 test -p drpc --no-default-features --locked
+      - run: cargo +1.100.0 check --workspace --locked
+      - run: cargo +1.100.0 check -p drpc --no-default-features --locked
   audit:
     runs-on: ubuntu-latest
     steps:

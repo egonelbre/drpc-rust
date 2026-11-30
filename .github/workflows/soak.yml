@@ -22,7 +22,6 @@ jobs:
             cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked
           done
       - run: cargo test -p drpc-conformance --test stress --release -- --ignored
-      - run: cargo bench -p drpc-conformance --bench allocations
       - run: cargo bench -p drpc-conformance --bench resources
   upstream-main:
     # Informational drift detector; this never changes the checked-in pin.
