@@ -238,7 +238,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     ) -> Result<Self, Error> {
         let (_, opens) = mpsc::channel(1);
         let mut driver = Self::client(io, options, control, owner, opens)?;
-        // Reject invalid policy before allocating an inactivity timer.
         let idle = driver
             .options
             .inactivity_timeout
@@ -375,9 +374,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         };
         #[cfg(feature = "server")]
         if let Some(handler) = &mut active.handler {
-            if active.state.terminal.get().is_some() {
-                handler.abort();
-            }
             if let Poll::Ready(result) = Pin::new(handler).poll(cx) {
                 active.handler = None;
                 active.commands.close();

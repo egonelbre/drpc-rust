@@ -17,6 +17,11 @@ terminal result and finished state. The first terminal result wins. Finished
 means the call has a result and no pending I/O, message delivery or handler
 cleanup. Only then can the connection run another call.
 
+A terminal stream signals the handler's context cancellation but lets the
+handler finish. It can still process buffered requests or await cleanup. The
+driver aborts a running handler only when the connection is torn down, including
+when shutdown grace expires.
+
 `CallState::terminate` stores the result in a `OnceLock`. Storing it does not
 release the call. Normal completion goes through the Finish transition; hard
 teardown drops the transport before waking finish waiters, releasing pool

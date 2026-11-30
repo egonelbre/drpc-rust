@@ -33,6 +33,9 @@ impl Mux {
     /// Register one handler. Duplicate paths are rejected, never overwritten.
     /// Success automatically half-closes the server's sending side; errors emit
     /// a peer-visible status. Handler panic terminates the connection.
+    /// A terminal stream signals cancellation but lets the handler finish,
+    /// including async cleanup. Connection teardown or shutdown grace expiry
+    /// aborts a handler that is still running.
     ///
     /// Unread request messages eventually backpressure the connection reader,
     /// including later Close and Cancel packets. A handler that stops receiving

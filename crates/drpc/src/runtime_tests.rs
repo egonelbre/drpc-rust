@@ -1118,16 +1118,113 @@ async fn handler_completion_does_not_overtake_an_enqueued_send() {
 
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
+async fn half_closed_handler_drains_requests_before_returning() {
+    tokio::time::timeout(Duration::from_secs(1), async {
+        let (done, mut completed) = tokio::sync::mpsc::channel(1);
+        let mut mux = Mux::new();
+        mux.register("/drain", move |_, mut stream| {
+            let done = done.clone();
+            async move {
+                stream.close_send().await.unwrap();
+                let mut received = Vec::new();
+                while let Some(message) = stream.recv().await.unwrap() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    received.push(message);
+                }
+                done.send(received).await.unwrap();
+                Ok(())
+            }
+        })
+        .unwrap();
+        let (io, peer) = tokio::io::duplex(256);
+        let server = tokio::spawn(serve_connection(
+            io,
+            Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        let client = Client::attach(peer, ConnectionOptions::default()).unwrap();
+        let mut stream = client.open("/drain", CallOptions::default()).await.unwrap();
+        let messages =
+            ["one", "two", "three", "four", "five"].map(|s| Bytes::from_static(s.as_bytes()));
+        for message in &messages {
+            stream.send(message.clone()).await.unwrap();
+        }
+        stream.close_send().await.unwrap();
+        stream.finish().await.unwrap();
+        assert_eq!(completed.recv().await.unwrap(), messages);
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("terminal stream aborted request processing");
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn terminal_handler_can_await_cleanup() {
+    for kind in [Kind::CloseSend, Kind::Close, Kind::Error, Kind::Cancel] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let cleaned = Cancellation::new();
+            let mut mux = Mux::new();
+            mux.register("/cleanup", {
+                let cleaned = cleaned.clone();
+                move |ctx, mut stream| {
+                    let cleaned = cleaned.clone();
+                    async move {
+                        match kind {
+                            Kind::CloseSend => stream.close_send().await.unwrap(),
+                            Kind::Close => stream.close().await.unwrap(),
+                            Kind::Error => {
+                                stream.send_error(Status::new(77, "done")).await.unwrap()
+                            }
+                            Kind::Cancel => {}
+                            _ => unreachable!(),
+                        }
+                        ctx.cancellation.cancelled().await;
+                        tokio::time::sleep(Duration::from_millis(1)).await;
+                        cleaned.cancel();
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+            let (io, peer) = tokio::io::duplex(256);
+            let server = tokio::spawn(serve_connection(
+                io,
+                Arc::new(mux),
+                ServerOptions::default(),
+            ));
+            let mut peer = Peer::new(peer);
+            peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/cleanup"))
+                .await;
+            if kind == Kind::Cancel {
+                peer.send(1, 2, Kind::Cancel, Bytes::new()).await;
+            } else {
+                peer.send(1, 2, Kind::CloseSend, Bytes::new()).await;
+                assert_eq!(peer.recv().await.kind, kind);
+            }
+            cleaned.cancelled().await;
+            drop(peer);
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{kind:?} aborted async handler cleanup"));
+    }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
 async fn draining_server_rejects_new_invoke_without_running_handler() {
     let started = Arc::new(tokio::sync::Notify::new());
     let called = Arc::new(AtomicBool::new(false));
     let mut mux = Mux::new();
     let s = started.clone();
-    mux.register("/wait", move |_, _| {
+    mux.register("/wait", move |ctx, _| {
         let s = s.clone();
         async move {
             s.notify_one();
-            std::future::pending().await
+            ctx.cancellation.cancelled().await;
+            Ok(())
         }
     })
     .unwrap();
@@ -3039,12 +3136,14 @@ async fn handler_cleanup_panic_after_terminal_still_closes_connection() {
         let mut mux = Mux::new();
         mux.register("/cleanup", {
             let entered = entered.clone();
-            move |_, _stream| {
+            move |ctx, _stream| {
                 let entered = entered.clone();
                 async move {
                     let _guard = PanicsOnDrop;
                     entered.notify_one();
-                    std::future::pending::<Result<(), Status>>().await
+                    ctx.cancellation.cancelled().await;
+                    tokio::task::yield_now().await;
+                    Ok(())
                 }
             }
         })
@@ -3133,13 +3232,15 @@ async fn newer_invoke_waits_for_interrupted_handler_cleanup() {
         mux.register("/old", {
             let entered = entered.clone();
             let destroyed = destroyed.clone();
-            move |_, _stream| {
+            move |ctx, _stream| {
                 let entered = entered.clone();
                 let destroyed = destroyed.clone();
                 async move {
                     let _guard = Guard(destroyed);
                     entered.notify_one();
-                    std::future::pending::<Result<(), Status>>().await
+                    ctx.cancellation.cancelled().await;
+                    tokio::task::yield_now().await;
+                    Ok(())
                 }
             }
         })
