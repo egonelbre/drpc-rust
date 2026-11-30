@@ -60,13 +60,12 @@ impl Counters {
 pub struct Stats(Arc<Mutex<HashMap<Bytes, Arc<Counters>>>>);
 impl Stats {
     pub(crate) fn for_rpc(&self, path: &Bytes) -> Arc<Counters> {
-        let mut paths = self.0.lock().unwrap();
-        if let Some(counter) = paths.get(path) {
-            return counter.clone();
-        }
-        let counter = Arc::new(Counters::default());
-        paths.insert(path.clone(), counter.clone());
-        counter
+        self.0
+            .lock()
+            .unwrap()
+            .entry(path.clone())
+            .or_default()
+            .clone()
     }
     /// Sample one registered path without allocating. Unknown paths return None.
     pub fn get(&self, path: &[u8]) -> Option<Snapshot> {
