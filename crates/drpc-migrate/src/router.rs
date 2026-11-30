@@ -161,6 +161,8 @@ impl<T, const N: usize> Route<T, N> {
     }
     /// Close this route, discard its queue and wake blocked acceptors. A closed
     /// named route is removed, allowing future connections to use the default.
+    /// Closing the default route is permanent; unmatched connections are then
+    /// dropped. Named routes can still accept connections.
     pub fn close(&self) {
         self.owner.close();
     }
@@ -181,6 +183,8 @@ impl<T, const N: usize> Clone for Router<T, N> {
 impl<T, const N: usize> Router<T, N> {
     /// Construct the router and its default route. Zero bounds/timeouts and
     /// unrepresentable deadlines are rejected before queues or tasks are created.
+    /// Keep the default route alive to accept unmatched connections. Closing or
+    /// dropping its last clone permanently disables that route.
     pub fn new(options: Options) -> io::Result<(Self, Route<T, N>)> {
         if options.queue_capacity == 0
             || options.queue_capacity > tokio::sync::Semaphore::MAX_PERMITS
@@ -322,9 +326,11 @@ impl<T, const N: usize> Drop for CloseOnDrop<T, N> {
     }
 }
 impl<const N: usize> Router<tokio::net::TcpStream, N> {
-    /// Own a TCP listener until closed or an accept fails. An accept failure is
-    /// returned here and from every blocked or later `Route::accept`. At most max_pending
-    /// connections read their prefix at once; each route then has its own
+    /// Own a TCP listener until closed or an unrecoverable accept error occurs.
+    /// Aborted and reset connections are retried; descriptor exhaustion backs
+    /// off from 10 ms to 1 s. Other errors are returned here and from every
+    /// blocked or later `Route::accept`. At most max_pending connections read
+    /// their prefix at once; each route then has its own
     /// max_pending waiting bound plus its bounded queue.
     /// Bad/slow prefixes and full-queue timeouts close only their connection.
     /// Dropping this future closes the router and listener and aborts routing tasks.
@@ -336,18 +342,28 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
         let result = loop {
             tokio::select! {
                 biased;
-                _=self.inner.closed.cancelled()=>break Ok(()),
-                result=tasks.join_next(), if !tasks.is_empty()=>{
-                    if let Some(Err(error))=result { break Err(io::Error::other(error)); }
+                _ = self.inner.closed.cancelled() => break Ok(()),
+                result = tasks.join_next(), if !tasks.is_empty() => {
+                    if let Some(Err(error)) = result {
+                        break Err(io::Error::other(error));
+                    }
                 }
-                (permit,accepted)=async { (reading.clone().acquire_owned().await, listener.accept().await) }=>{
-                    let (io,_)=match accepted { Ok(value)=>value, Err(error)=>{
-                        let _=self.inner.error.set((error.kind(),error.to_string()));
-                        break Err(error)
-                    } };
-                    let router=self.clone();
-                    let permit=permit.ok();
-                    tasks.spawn(async move { let _=router.dispatch_with(io,permit).await; });
+                (permit, accepted) = async {
+                    let permit = reading.clone().acquire_owned().await;
+                    (permit, accept_retry(|| listener.accept()).await)
+                } => {
+                    let (io, _) = match accepted {
+                        Ok(value) => value,
+                        Err(error) => {
+                            let _ = self.inner.error.set((error.kind(), error.to_string()));
+                            break Err(error);
+                        }
+                    };
+                    let router = self.clone();
+                    let permit = permit.ok();
+                    tasks.spawn(async move {
+                        let _ = router.dispatch_with(io, permit).await;
+                    });
                 }
             }
         };
@@ -357,6 +373,40 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
         result
     }
 }
+
+async fn accept_retry<T, F: Future<Output = io::Result<T>>>(
+    mut accept: impl FnMut() -> F,
+) -> io::Result<T> {
+    let mut delay = Duration::from_millis(10);
+    loop {
+        match accept().await {
+            Err(error) => match error.kind() {
+                io::ErrorKind::ConnectionAborted
+                | io::ErrorKind::ConnectionReset
+                | io::ErrorKind::Interrupted => tokio::task::yield_now().await,
+                _ if descriptor_exhausted(&error) => {
+                    tokio::time::sleep(delay).await;
+                    delay = (delay * 2).min(Duration::from_secs(1));
+                }
+                _ => return Err(error),
+            },
+            result => return result,
+        }
+    }
+}
+
+fn descriptor_exhausted(error: &io::Error) -> bool {
+    #[cfg(unix)]
+    let codes = [libc::EMFILE, libc::ENFILE].as_slice();
+    #[cfg(windows)]
+    let codes = [windows_sys::Win32::Networking::WinSock::WSAEMFILE].as_slice();
+    #[cfg(not(any(unix, windows)))]
+    let codes: &[i32] = &[];
+    error
+        .raw_os_error()
+        .is_some_and(|code| codes.contains(&code))
+}
+
 fn closed() -> io::Error {
     io::ErrorKind::BrokenPipe.into()
 }
@@ -365,6 +415,40 @@ fn closed() -> io::Error {
 mod tests {
     use super::*;
     use tokio::io::AsyncReadExt;
+
+    #[tokio::test(start_paused = true)]
+    #[cfg(any(unix, windows))]
+    async fn accept_retries_resets_and_backs_off_exhaustion() {
+        use io::ErrorKind::*;
+        #[cfg(unix)]
+        let codes = [libc::EMFILE, libc::ENFILE];
+        #[cfg(windows)]
+        let codes = [windows_sys::Win32::Networking::WinSock::WSAEMFILE; 2];
+        let mut results = [
+            Err(ConnectionAborted.into()),
+            Err(ConnectionReset.into()),
+            Err(Interrupted.into()),
+            Err(io::Error::from_raw_os_error(codes[0])),
+            Err(io::Error::from_raw_os_error(codes[1])),
+            Ok(42),
+        ]
+        .into_iter();
+        let start = tokio::time::Instant::now();
+        assert_eq!(
+            accept_retry(|| std::future::ready(results.next().unwrap()))
+                .await
+                .unwrap(),
+            42
+        );
+        assert_eq!(start.elapsed(), Duration::from_millis(30));
+        assert_eq!(
+            accept_retry(|| std::future::ready(Err::<(), _>(PermissionDenied.into())))
+                .await
+                .unwrap_err()
+                .kind(),
+            PermissionDenied
+        );
+    }
 
     #[tokio::test]
     async fn reserved_capacity_cannot_deliver_after_close_drains_queue() {
