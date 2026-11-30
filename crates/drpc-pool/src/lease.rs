@@ -46,7 +46,11 @@ impl<K: Eq + Clone + Send + 'static> Pool<K> {
 impl<K: Eq + Send + 'static> Lease<K> {
     /// Borrow the checked-out client. Clones must not outlive their lease's use.
     pub fn client(&self) -> &Client {
-        &self.value.as_ref().unwrap().1
+        &self
+            .value
+            .as_ref()
+            .expect("lease retains its client until release or drop")
+            .1
     }
 
     /// Wait for all queued and active calls to finish, then return the connection
@@ -55,7 +59,7 @@ impl<K: Eq + Send + 'static> Lease<K> {
     /// not cancel the RPC. A never-finished call can keep this wait pending.
     pub async fn release(mut self) -> Result<(), Error> {
         let result = self.client().wait_idle().await;
-        let (key, client) = self.value.take().unwrap();
+        let (key, client) = self.value.take().expect("release consumes a live lease");
         self.pool.put(key, client);
         result
     }

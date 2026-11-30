@@ -151,11 +151,10 @@ impl<K: Eq + Send + 'static> Pool<K> {
                         let Some(inner) = weak.upgrade() else { return };
                         let mut entries = inner.entries();
                         let now = Instant::now();
-                        while entries
-                            .front()
-                            .is_some_and(|entry| entry.expires.is_some_and(|at| at <= now))
+                        while let Some(entry) =
+                            entries.pop_front_if(|entry| entry.expires.is_some_and(|at| at <= now))
                         {
-                            entries.pop_front().unwrap().client.abort();
+                            entry.client.abort();
                         }
                         entries.front().and_then(|entry| entry.expires)
                     };
@@ -188,9 +187,11 @@ impl<K: Eq + Send + 'static> Pool<K> {
             if &entry.key != key {
                 index += 1;
             } else if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
-                entries.remove(index).unwrap().client.abort();
+                if let Some(entry) = entries.remove(index) {
+                    entry.client.abort();
+                }
             } else if entry.client.is_idle() {
-                return Some(entries.remove(index).unwrap().client);
+                return entries.remove(index).map(|entry| entry.client);
             } else {
                 index += 1;
             }
@@ -213,14 +214,23 @@ impl<K: Eq + Send + 'static> Pool<K> {
         }
         let mut entries = self.inner.entries();
         if let Some(limit) = options.key_capacity {
-            while entries.iter().filter(|entry| entry.key == key).count() >= limit {
-                let index = entries.iter().position(|entry| entry.key == key).unwrap();
-                entries.remove(index).unwrap().client.abort();
+            let mut count = entries.iter().filter(|entry| entry.key == key).count();
+            while count >= limit {
+                let Some(index) = entries.iter().position(|entry| entry.key == key) else {
+                    break;
+                };
+                if let Some(entry) = entries.remove(index) {
+                    entry.client.abort();
+                }
+                count -= 1;
             }
         }
         if let Some(limit) = options.capacity {
             while entries.len() >= limit {
-                entries.pop_front().unwrap().client.abort();
+                let Some(entry) = entries.pop_front() else {
+                    break;
+                };
+                entry.client.abort();
             }
         }
         let expires = match options.expiration {
