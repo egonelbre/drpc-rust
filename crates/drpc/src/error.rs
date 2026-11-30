@@ -1,8 +1,6 @@
+use crate::go_printable::RANGES;
 use bytes::Bytes;
 use std::{fmt, sync::Arc};
-
-#[path = "go_printable.rs"]
-mod printable;
 
 /// Code returned by generated methods without an implementation.
 /// Matches Go's `drpcerr.Unimplemented`; other peer codes remain opaque `u64` values.
@@ -96,10 +94,8 @@ fn go_printable(c: char) -> bool {
         return c == ' ' || c.is_ascii_graphic();
     }
     let value = c as u32;
-    let index = printable::RANGES.partition_point(|&(_, end)| end < value);
-    printable::RANGES
-        .get(index)
-        .is_some_and(|&(start, _)| start <= value)
+    let index = RANGES.partition_point(|&(_, end)| end < value);
+    RANGES.get(index).is_some_and(|&(start, _)| start <= value)
 }
 
 impl fmt::Display for Status {

@@ -45,6 +45,7 @@
 #![deny(missing_docs)]
 
 mod error;
+mod go_printable;
 pub mod metadata;
 pub use error::{Error, Status, UNIMPLEMENTED};
 pub mod observe;
