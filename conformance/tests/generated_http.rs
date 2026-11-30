@@ -1,3 +1,5 @@
+use support::unhex;
+mod support;
 struct Input(Option<Bytes>);
 impl http_body::Body for Input {
     type Data = Bytes;
@@ -197,15 +199,6 @@ struct Vector {
     status: u16,
     output_type: String,
     body: String,
-}
-fn unhex(value: &str) -> Vec<u8> {
-    value
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|v| u8::from_str_radix(std::str::from_utf8(v).unwrap(), 16).unwrap())
-        .collect()
 }
 // JSON formatting is not a wire guarantee: Go protojson may vary whitespace.
 // Preserve frame flags/order and trailer bytes while normalizing JSON payloads.

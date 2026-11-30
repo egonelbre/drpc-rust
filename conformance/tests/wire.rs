@@ -1,3 +1,4 @@
+use support::{hex, unhex};
 mod support;
 use bytes::Bytes;
 use drpc::{Status, metadata, wire::*};
@@ -8,17 +9,6 @@ use std::{
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
-fn hex(data: &[u8]) -> String {
-    data.iter().map(|b| format!("{b:02x}")).collect()
-}
-fn unhex(text: &str) -> Vec<u8> {
-    text.as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|s| u8::from_str_radix(std::str::from_utf8(s).unwrap(), 16).unwrap())
-        .collect()
-}
 #[derive(Debug, Deserialize, Serialize)]
 struct Expected {
     stream: u64,

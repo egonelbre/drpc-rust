@@ -1,3 +1,4 @@
+use support::unhex;
 mod support;
 use drpc_http::{
     grpc_web::Frame,
@@ -15,16 +16,6 @@ struct Vector {
     output_type: String,
     status: u16,
     body: String,
-}
-fn unhex(value: &str) -> Vec<u8> {
-    assert_eq!(value.len() % 2, 0);
-    value
-        .as_bytes()
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
-        .collect()
 }
 
 #[tokio::test]
