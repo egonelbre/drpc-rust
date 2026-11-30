@@ -224,5 +224,28 @@ func clientRPC(address string) {
 		}
 	}
 	typedClient(ctx, conn)
+	// Invoke returns after one response and may leave the server's CloseSend
+	// unread. Drain a final stream before closing TCP, otherwise closing with
+	// unread bytes can reset the server's socket on Windows and macOS.
+	finish, err := conn.NewStream(ctx, "/echo", rawEncoding{})
+	if err != nil {
+		panic(err)
+	}
+	in = []byte("finished")
+	if err = finish.MsgSend(&in, rawEncoding{}); err != nil {
+		panic(err)
+	}
+	if err = finish.CloseSend(); err != nil {
+		panic(err)
+	}
+	if err = finish.MsgRecv(&out, rawEncoding{}); err != nil || !bytes.Equal(out, in) {
+		panic("final echo failed")
+	}
+	if err = finish.MsgRecv(&out, rawEncoding{}); err != io.EOF {
+		panic("final stream did not reach EOF")
+	}
+	if err = finish.Close(); err != nil {
+		panic(err)
+	}
 	_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true})
 }
