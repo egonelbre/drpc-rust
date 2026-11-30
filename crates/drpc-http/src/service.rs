@@ -316,49 +316,21 @@ impl Mux {
                     Body::new(Data::message(bytes, text)?, Some(trailer)),
                 )
             }
-            (_, Err(error)) => {
-                let mut output = Vec::new();
-                let fallback = RpcError::new(0, "HTTP error response too large");
-                match protocol {
-                    Protocol::Twirp(_) => {
-                        let code = match status::twirp(
-                            error.failure(),
-                            &mut output,
-                            self.options.error_bytes,
-                        ) {
-                            Ok(code) => code,
-                            // Keep the named code; a custom name too long to
-                            // fit falls back to the generic error.
-                            Err(e) if e.kind() == io::ErrorKind::InvalidInput => status::twirp(
-                                Failure {
-                                    message: &fallback.message,
-                                    ..error.failure()
-                                },
-                                &mut output,
-                                self.options.error_bytes,
-                            )
-                            .or_else(|_| {
-                                status::twirp(
-                                    fallback.failure(),
-                                    &mut output,
-                                    self.options.error_bytes,
-                                )
-                            })?,
-                            Err(e) => return Err(e),
-                        };
-                        (
-                            code,
-                            "application/json",
-                            Body::new(Data::plain(output.into()), None),
-                        )
-                    }
-                    Protocol::GrpcWeb { text, .. } => {
-                        let trailer =
-                            grpc_trailer_data(Some(&error), self.options.error_bytes, text)?;
-                        (200, protocol.content_type(), Body::new(trailer, None))
-                    }
+            (_, Err(error)) => match protocol {
+                Protocol::Twirp(_) => {
+                    let (code, output) =
+                        error_body(&error, self.options.error_bytes, status::twirp)?;
+                    (
+                        code,
+                        "application/json",
+                        Body::new(Data::plain(output), None),
+                    )
                 }
-            }
+                Protocol::GrpcWeb { text, .. } => {
+                    let trailer = grpc_trailer_data(Some(&error), self.options.error_bytes, text)?;
+                    (200, protocol.content_type(), Body::new(trailer, None))
+                }
+            },
         };
         response_head(code, content_type, body)
     }
@@ -382,20 +354,41 @@ pub(crate) fn grpc_trailer_data(
     let Some(error) = error else {
         return Data::trailer(Bytes::from_static(b"grpc-status: 0\r\n"), text);
     };
+    let ((), output) = error_body(error, maximum, |failure, output, maximum| {
+        status::grpc_trailer(Some(failure), output, maximum)
+    })?;
+    Data::trailer(output, text)
+}
+
+fn error_body<T>(
+    error: &RpcError,
+    maximum: usize,
+    mut render: impl FnMut(Failure<'_>, &mut Vec<u8>, usize) -> io::Result<T>,
+) -> io::Result<(T, Bytes)> {
+    let fallback = Failure {
+        code: 0,
+        twirp_code: None,
+        message: b"HTTP error response too large",
+    };
     let mut output = Vec::new();
-    match status::grpc_trailer(Some(error.failure()), &mut output, maximum) {
-        Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::InvalidInput => {
-            let fallback = RpcError::new(0, "HTTP error response too large");
-            let named = Failure {
-                message: &fallback.message,
-                ..error.failure()
-            };
-            status::grpc_trailer(Some(named), &mut output, maximum).or_else(|_| {
-                status::grpc_trailer(Some(fallback.failure()), &mut output, maximum)
-            })?;
+    // First shorten the message while preserving the caller's code. If the
+    // code itself is too large, use the generic error. Propagate non-size errors.
+    for failure in [
+        error.failure(),
+        Failure {
+            message: fallback.message,
+            ..error.failure()
+        },
+        fallback,
+    ] {
+        match render(failure, &mut output, maximum) {
+            Ok(value) => return Ok((value, output.into())),
+            Err(error) if error.kind() == io::ErrorKind::InvalidInput => {}
+            Err(error) => return Err(error),
         }
-        Err(e) => return Err(e),
     }
-    Data::trailer(output.into(), text)
+    Err(io::Error::new(
+        io::ErrorKind::InvalidInput,
+        "HTTP error response too large",
+    ))
 }
