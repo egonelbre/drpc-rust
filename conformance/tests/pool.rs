@@ -1,9 +1,10 @@
+mod support;
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Mux, RawStream, ServerOptions, Status};
 use drpc_pool::{Options, Pool};
 use serde::Deserialize;
-use std::{path::Path, sync::Arc, time::Duration};
-use tokio::process::Command;
+use std::{sync::Arc, time::Duration};
+use support::oracle::check_oracle;
 
 #[derive(Debug, Deserialize)]
 struct Step {
@@ -144,46 +145,6 @@ async fn compare_logical(vector: &LogicalVector) {
     pool.close();
     for server in servers.into_inner().unwrap() {
         let _ = server.await.unwrap();
-    }
-}
-
-async fn check_oracle(mode: &str, fixture: &[u8]) {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let binary = root.join(if cfg!(windows) {
-        "target/conformance/go-oracle.exe"
-    } else {
-        "target/conformance/go-oracle"
-    });
-    if binary.exists() {
-        assert_eq!(
-            std::fs::read_to_string(root.join("target/conformance/go-pin"))
-                .unwrap()
-                .trim(),
-            include_str!("../go-pin").trim()
-        );
-        let output = tokio::time::timeout(
-            Duration::from_secs(30),
-            Command::new(binary).arg(mode).kill_on_drop(true).output(),
-        )
-        .await
-        .expect("Go pool oracle hung")
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            output.stdout, fixture,
-            "review Go pool behavior before regenerating fixtures"
-        );
-    } else {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-        eprintln!("Skipping live Go pool regeneration; checked-in cache traces still run");
     }
 }
 

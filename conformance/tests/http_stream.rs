@@ -1,7 +1,9 @@
+mod support;
 use bytes::{Buf, Bytes};
 use drpc_http::service::{Mux, RpcError};
 use http_body::Body as _;
 use std::{pin::Pin, sync::Arc, time::Duration};
+use support::oracle::check_oracle;
 
 #[derive(Debug, serde::Deserialize)]
 struct Vector {
@@ -75,47 +77,11 @@ where
 }
 #[tokio::test]
 async fn http_stream_matches_pinned_go() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
-    let binary = root.join(if cfg!(windows) {
-        "target/conformance/go-oracle.exe"
-    } else {
-        "target/conformance/go-oracle"
-    });
-    if binary.exists() {
-        assert_eq!(
-            std::fs::read_to_string(root.join("target/conformance/go-pin"))
-                .unwrap()
-                .trim(),
-            include_str!("../go-pin").trim()
-        );
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::process::Command::new(binary)
-                .arg("http-stream")
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            output.stdout,
-            include_bytes!("../vectors/http-stream.jsonl")
-        );
-    } else {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-    }
+    check_oracle(
+        "http-stream",
+        include_bytes!("../vectors/http-stream.jsonl"),
+    )
+    .await;
 
     let mux = mux();
     let mut count = 0;

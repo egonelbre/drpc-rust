@@ -1,9 +1,10 @@
+mod support;
 use drpc_http::{
     grpc_web::Frame,
     protocol::Protocol,
     status::{self, Failure},
 };
-use std::time::Duration;
+use support::oracle::check_oracle;
 
 #[derive(Debug, serde::Deserialize)]
 struct Vector {
@@ -28,58 +29,11 @@ fn unhex(value: &str) -> Vec<u8> {
 
 #[tokio::test]
 async fn http_status_matches_pinned_go() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
-    let binary = root.join(if cfg!(windows) {
-        "target/conformance/go-oracle.exe"
-    } else {
-        "target/conformance/go-oracle"
-    });
-    if binary.exists() {
-        assert_eq!(
-            std::fs::read_to_string(root.join("target/conformance/go-pin"))
-                .unwrap()
-                .trim(),
-            include_str!("../go-pin").trim()
-        );
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::process::Command::new(binary)
-                .arg("http-status")
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let actual = std::str::from_utf8(&output.stdout).unwrap();
-        let expected = include_str!("../vectors/http-status.jsonl");
-        let actual_rows: Vec<_> = actual.split_inclusive('\n').collect();
-        let expected_rows: Vec<_> = expected.split_inclusive('\n').collect();
-        assert_eq!(
-            actual_rows.len(),
-            expected_rows.len(),
-            "Go HTTP status row count changed"
-        );
-        for (index, (actual, expected)) in actual_rows.iter().zip(&expected_rows).enumerate() {
-            assert_eq!(
-                actual, expected,
-                "Go HTTP status fixture row {index} changed"
-            );
-        }
-    } else {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-    }
+    check_oracle(
+        "http-status",
+        include_bytes!("../vectors/http-status.jsonl"),
+    )
+    .await;
 
     let mut count = 0;
     for line in include_str!("../vectors/http-status.jsonl").lines() {

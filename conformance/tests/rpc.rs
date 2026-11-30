@@ -1,6 +1,8 @@
+mod support;
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Error, Status};
-use std::{path::PathBuf, process::Stdio, time::Duration};
+use std::{process::Stdio, time::Duration};
+use support::oracle::oracle;
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     net::TcpStream,
@@ -50,23 +52,6 @@ impl tokio::io::AsyncWrite for FirstRead {
     }
 }
 
-fn oracle() -> Option<PathBuf> {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(if cfg!(windows) {
-        "../target/conformance/go-oracle.exe"
-    } else {
-        "../target/conformance/go-oracle"
-    });
-    if !path.exists() {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-        eprintln!("Skipping live RPC oracle: run scripts/prepare-go.sh");
-        return None;
-    }
-    Some(path)
-}
 #[tokio::test]
 async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
     let Some(binary) = oracle() else { return };

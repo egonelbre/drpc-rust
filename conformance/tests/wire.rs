@@ -1,10 +1,10 @@
+mod support;
 use bytes::Bytes;
 use drpc::{Status, metadata, wire::*};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Write},
-    path::PathBuf,
     process::{Child, ChildStdin, ChildStdout, Command, Stdio},
 };
 
@@ -92,28 +92,7 @@ struct Oracle {
 }
 impl Oracle {
     fn open() -> Option<Self> {
-        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .to_owned();
-        let binary = root.join(if cfg!(windows) {
-            "target/conformance/go-oracle.exe"
-        } else {
-            "target/conformance/go-oracle"
-        });
-        if !binary.exists() {
-            assert_ne!(
-                std::env::var("DRPC_INTEROP").as_deref(),
-                Ok("required"),
-                "Go oracle missing; run scripts/prepare-go.sh"
-            );
-            eprintln!(
-                "Skipping live Go comparison: run scripts/prepare-go.sh (checked-in golden vectors still run)"
-            );
-            return None;
-        }
-        let pin = std::fs::read_to_string(root.join("target/conformance/go-pin")).unwrap();
-        assert_eq!(pin.trim(), include_str!("../go-pin").trim());
+        let binary = support::oracle::oracle()?;
         let mut child = Command::new(binary)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

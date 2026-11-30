@@ -1,14 +1,13 @@
+mod support;
 use bytes::Bytes;
 use drpc::{
     CallOptions, Client, ConnectionOptions, Error, Status,
     wire::{Frame, Id, Kind, Limits, Packet, Reader, append_frame},
 };
 use serde::Deserialize;
-use std::{path::PathBuf, time::Duration};
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt, DuplexStream},
-    process::Command,
-};
+use std::time::Duration;
+use support::oracle::check_oracle;
+use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
 #[derive(Debug, Deserialize, PartialEq, Eq)]
 struct Outcome {
@@ -88,7 +87,7 @@ impl Peer {
 
 #[tokio::test]
 async fn remote_state_transitions_match_pinned_go_stream() {
-    verify_oracle("states", include_bytes!("../vectors/states.jsonl")).await;
+    check_oracle("states", include_bytes!("../vectors/states.jsonl")).await;
     let vectors: Vec<Vector> = include_str!("../vectors/states.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -280,7 +279,7 @@ async fn compare(vector: &Vector) {
 
 #[tokio::test]
 async fn terminal_state_transitions_match_pinned_go_stream() {
-    verify_oracle(
+    check_oracle(
         "states-terminal",
         include_bytes!("../vectors/states-terminal.jsonl"),
     )
@@ -317,52 +316,9 @@ async fn terminal_state_transitions_match_pinned_go_stream() {
     }
 }
 
-async fn verify_oracle(mode: &str, expected: &[u8]) {
-    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .to_owned();
-    let binary = root.join(if cfg!(windows) {
-        "target/conformance/go-oracle.exe"
-    } else {
-        "target/conformance/go-oracle"
-    });
-    if !binary.exists() {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-        eprintln!("Skipping live Go state regeneration; checked-in state traces still run");
-    } else {
-        assert_eq!(
-            std::fs::read_to_string(root.join("target/conformance/go-pin"))
-                .unwrap()
-                .trim(),
-            include_str!("../go-pin").trim()
-        );
-        let output = tokio::time::timeout(
-            Duration::from_secs(30),
-            Command::new(binary).arg(mode).kill_on_drop(true).output(),
-        )
-        .await
-        .expect("Go state oracle hung")
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(
-            output.stdout, expected,
-            "Go state fixtures changed; review before regenerating"
-        );
-    }
-}
-
 #[tokio::test]
 async fn pinned_go_keeps_inflight_flush_owned() {
-    verify_oracle(
+    check_oracle(
         "states-flush",
         include_bytes!("../vectors/states-flush.jsonl"),
     )

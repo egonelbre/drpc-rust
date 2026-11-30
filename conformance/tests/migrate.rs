@@ -1,7 +1,9 @@
+mod support;
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, ServerOptions};
 use drpc_migrate::{DRPC_HEADER, Header, Probe};
 use std::time::Duration;
+use support::oracle::check_oracle;
 
 #[derive(Debug, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
@@ -53,44 +55,7 @@ impl tokio::io::AsyncRead for Chunk {
 #[tokio::test]
 async fn migration_headers_and_routes_match_go() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap();
-    let binary = root.join(if cfg!(windows) {
-        "target/conformance/go-oracle.exe"
-    } else {
-        "target/conformance/go-oracle"
-    });
-    if binary.exists() {
-        assert_eq!(
-            std::fs::read_to_string(root.join("target/conformance/go-pin"))
-                .unwrap()
-                .trim(),
-            include_str!("../go-pin").trim()
-        );
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::process::Command::new(binary)
-                .arg("migrate")
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(output.stdout, include_bytes!("../vectors/migrate.jsonl"));
-    } else {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-    }
+    check_oracle("migrate", include_bytes!("../vectors/migrate.jsonl")).await;
     let vectors: Vec<Vector> = include_str!("../vectors/migrate.jsonl")
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

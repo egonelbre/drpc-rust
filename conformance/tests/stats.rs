@@ -1,10 +1,12 @@
+mod support;
 use bytes::Bytes;
 use drpc::{
     CallOptions, Client, ConnectionOptions, Mux, ServerOptions, Status,
     stats::{Snapshot, Stats},
 };
 use serde::Deserialize;
-use std::{collections::HashMap, path::Path, sync::Arc, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
+use support::oracle::check_oracle;
 
 #[derive(Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "PascalCase")]
@@ -27,42 +29,7 @@ fn snapshot(stats: &Stats) -> HashMap<String, Counts> {
 
 #[tokio::test]
 async fn payload_stats_match_go_client_and_server() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let binary = root.join(if cfg!(windows) {
-        "target/conformance/go-oracle.exe"
-    } else {
-        "target/conformance/go-oracle"
-    });
-    if binary.exists() {
-        assert_eq!(
-            std::fs::read_to_string(root.join("target/conformance/go-pin"))
-                .unwrap()
-                .trim(),
-            include_str!("../go-pin").trim()
-        );
-        let output = tokio::time::timeout(
-            Duration::from_secs(10),
-            tokio::process::Command::new(binary)
-                .arg("stats")
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        assert_eq!(output.stdout, include_bytes!("../vectors/stats.json"));
-    } else {
-        assert_ne!(
-            std::env::var("DRPC_INTEROP").as_deref(),
-            Ok("required"),
-            "run scripts/prepare-go.sh"
-        );
-    }
+    check_oracle("stats", include_bytes!("../vectors/stats.json")).await;
     let expected: HashMap<String, HashMap<String, Counts>> =
         serde_json::from_str(include_str!("../vectors/stats.json")).unwrap();
     tokio::time::timeout(Duration::from_secs(2), async {
