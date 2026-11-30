@@ -103,8 +103,9 @@ new calls during draining with code 0 and `server shutting down`.
 
 ## Tests
 
-`transition::transition` handles commands, peer packets, cancellation,
-interruption, finish, write results, handler results, admission and timers.
+`transition::transition` handles stream commands, peer packets, cancellation,
+finish, write results and handler results. `transition::connection` handles
+admission, routing, supervision and connection timers without stream state.
 Table tests enumerate those decisions; independent Go traces check stream
 behavior through public APIs.
 

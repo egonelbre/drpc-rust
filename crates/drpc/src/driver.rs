@@ -3,7 +3,7 @@ use crate::{
     connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
     metadata,
     observe::{CancelOutcome, Event, Observer, Role, emit},
-    transition::{self, Effect, Event as StreamEvent},
+    transition::{self, ConnectionEvent, Effect, Event as StreamEvent},
     transport::{ReadProgress, Transport, WriteProgress},
     wire::{Id, Kind, Packet},
 };
@@ -321,16 +321,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     fn tick(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
         let reason = self.control.reason.get();
         let draining = self.shutdown_deadline.is_some();
-        match transition::transition(
-            transition::State::default(),
-            StreamEvent::Supervise {
-                stopped: reason.is_some(),
-                draining,
-                requested: reason.is_none()
-                    && !draining
-                    && self.draining.as_mut().poll(cx).is_ready(),
-            },
-        ) {
+        match transition::connection(ConnectionEvent::Supervise {
+            stopped: reason.is_some(),
+            draining,
+            requested: reason.is_none() && !draining && self.draining.as_mut().poll(cx).is_ready(),
+        }) {
             Effect::StopExisting => return Err(reason.cloned().unwrap_or(Error::Closed)),
             Effect::StartDrain => {
                 self.shutdown_deadline =
@@ -347,10 +342,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             let active = self.active.is_some();
             // Preserve lazy polling: an idle drain needs no timer registration.
             let expired = active && timer.as_mut().poll(cx).is_ready();
-            if transition::transition(
-                transition::State::default(),
-                StreamEvent::DrainTimer { active, expired },
-            ) == Effect::StopShutdown
+            if transition::connection(ConnectionEvent::DrainTimer { active, expired })
+                == Effect::StopShutdown
             {
                 return Err(Error::Shutdown);
             }
@@ -361,10 +354,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             let active = self.active.is_some();
             let expired = !active && idle.as_mut().poll(cx).is_ready();
-            if transition::transition(
-                transition::State::default(),
-                StreamEvent::IdleTimer { active, expired },
-            ) == Effect::StopIdle
+            if transition::connection(ConnectionEvent::IdleTimer { active, expired })
+                == Effect::StopIdle
             {
                 return Err(Error::Deadline);
             }
@@ -574,14 +565,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(None) => return Poll::Ready(Err(Error::Closed)),
                 Poll::Ready(Some(open)) => open,
             };
-            match transition::transition(
-                transition::State::default(),
-                StreamEvent::Admit {
-                    abandoned: open.reply.is_closed() || open.state.cancel.is_cancelled(),
-                    cancelled: open.options.cancellation.is_cancelled(),
-                    expired: open.options.deadline.is_some_and(|d| d <= Instant::now()),
-                },
-            ) {
+            match transition::connection(ConnectionEvent::Admit {
+                abandoned: open.reply.is_closed() || open.state.cancel.is_cancelled(),
+                cancelled: open.options.cancellation.is_cancelled(),
+                expired: open.options.deadline.is_some_and(|d| d <= Instant::now()),
+            }) {
                 Effect::Ignore => return Poll::Ready(Ok(())),
                 Effect::RejectCancelled => {
                     let _ = open.reply.send(Err(Error::Cancelled));
@@ -831,17 +819,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     fn handle(&mut self, packet: Packet) -> Result<(), Error> {
         // Routing is independent of the stream's half/terminal state. When
         // active, its ID is last_stream; metadata alone does not advance it.
-        let route = transition::transition(
-            transition::State::default(),
-            StreamEvent::Route {
-                #[cfg(feature = "server")]
-                server: self.server.is_some(),
-                #[cfg(not(feature = "server"))]
-                server: false,
-                active: self.active.is_some(),
-                order: packet.id.stream.cmp(&self.last_stream),
-            },
-        );
+        let route = transition::connection(ConnectionEvent::Route {
+            #[cfg(feature = "server")]
+            server: self.server.is_some(),
+            active: self.active.is_some(),
+            order: packet.id.stream.cmp(&self.last_stream),
+        });
         match route {
             Effect::Ignore => return Ok(()),
             #[cfg(feature = "server")]
@@ -887,13 +870,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     }
     #[cfg(feature = "server")]
     fn accept(&mut self, packet: Packet) -> Result<(), Error> {
-        let admission = transition::transition(
-            transition::State::default(),
-            StreamEvent::Accept {
-                kind: packet.kind,
-                draining: self.shutdown_deadline.is_some(),
-            },
-        );
+        let admission = transition::connection(ConnectionEvent::Accept {
+            kind: packet.kind,
+            draining: self.shutdown_deadline.is_some(),
+        });
         let server = self.server.as_mut().ok_or(Error::Closed)?;
         match admission {
             Effect::AcceptMetadata => {

@@ -1,6 +1,6 @@
 //! Semantic decisions for streams and connection packet routing.
 //!
-//! This function has no I/O or owned payloads. The driver applies its effects
+//! These functions have no I/O or owned payloads. The driver applies its effects
 //! and retains responsibility for I/O, timer registration and completion signals.
 use crate::wire::Kind;
 
@@ -23,40 +23,11 @@ pub(crate) enum HandlerResult {
 #[derive(Clone, Copy)]
 pub(crate) enum Event {
     Local(Kind),
-    Supervise {
-        stopped: bool,
-        draining: bool,
-        requested: bool,
-    },
-    DrainTimer {
-        active: bool,
-        expired: bool,
-    },
-    #[cfg(feature = "server")]
-    IdleTimer {
-        active: bool,
-        expired: bool,
-    },
     CancelTimer {
         expired: bool,
     },
-    Admit {
-        abandoned: bool,
-        cancelled: bool,
-        expired: bool,
-    },
-    Route {
-        server: bool,
-        active: bool,
-        order: std::cmp::Ordering,
-    },
     #[cfg(feature = "server")]
     Handler(HandlerResult),
-    #[cfg(feature = "server")]
-    Accept {
-        kind: Kind,
-        draining: bool,
-    },
     Flushed(Kind),
     SendResult {
         failed: bool,
@@ -84,6 +55,40 @@ pub(crate) enum Event {
         pending: bool,
         soft: bool,
         grace: bool,
+    },
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum ConnectionEvent {
+    Supervise {
+        stopped: bool,
+        draining: bool,
+        requested: bool,
+    },
+    DrainTimer {
+        active: bool,
+        expired: bool,
+    },
+    #[cfg(feature = "server")]
+    IdleTimer {
+        active: bool,
+        expired: bool,
+    },
+    Admit {
+        abandoned: bool,
+        cancelled: bool,
+        expired: bool,
+    },
+    Route {
+        #[cfg(feature = "server")]
+        server: bool,
+        active: bool,
+        order: std::cmp::Ordering,
+    },
+    #[cfg(feature = "server")]
+    Accept {
+        kind: Kind,
+        draining: bool,
     },
 }
 
@@ -126,7 +131,9 @@ pub(crate) enum Effect {
     RejectCancelled,
     RejectDeadline,
     RouteCurrent,
+    #[cfg(feature = "server")]
     RouteAccept,
+    #[cfg(feature = "server")]
     RouteInterrupt,
     #[cfg(feature = "server")]
     AcceptMetadata,
@@ -141,10 +148,10 @@ pub(crate) enum Effect {
     },
 }
 
-pub(crate) fn transition(state: State, event: Event) -> Effect {
+pub(crate) fn connection(event: ConnectionEvent) -> Effect {
     use Effect::*;
     match event {
-        Event::Supervise {
+        ConnectionEvent::Supervise {
             stopped,
             draining,
             requested,
@@ -157,7 +164,7 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
                 Ignore
             }
         }
-        Event::DrainTimer { active, expired } => {
+        ConnectionEvent::DrainTimer { active, expired } => {
             if !active || expired {
                 StopShutdown
             } else {
@@ -165,21 +172,14 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
             }
         }
         #[cfg(feature = "server")]
-        Event::IdleTimer { active, expired } => {
+        ConnectionEvent::IdleTimer { active, expired } => {
             if !active && expired {
                 StopIdle
             } else {
                 Ignore
             }
         }
-        Event::CancelTimer { expired } => {
-            if expired {
-                CancelTimedOut
-            } else {
-                Ignore
-            }
-        }
-        Event::Admit {
+        ConnectionEvent::Admit {
             abandoned,
             cancelled,
             expired,
@@ -194,23 +194,31 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
                 Admit
             }
         }
-        Event::Route {
+        ConnectionEvent::Route {
+            #[cfg(feature = "server")]
             server,
             active,
             order,
         } => {
             use std::cmp::Ordering::*;
-            match (server, active, order) {
-                (_, _, Less) | (_, false, Equal) => Ignore,
-                (_, true, Equal) => RouteCurrent,
-                (true, false, Greater) => RouteAccept,
-                (true, true, Greater) => RouteInterrupt,
-                (false, false, Greater) => Protocol("packet for unopened stream"),
-                (false, true, Greater) => Protocol("unexpected stream ID"),
+            match (active, order) {
+                (_, Less) | (false, Equal) => Ignore,
+                (true, Equal) => RouteCurrent,
+                (_, Greater) => {
+                    #[cfg(feature = "server")]
+                    if server {
+                        return if active { RouteInterrupt } else { RouteAccept };
+                    }
+                    if active {
+                        Protocol("unexpected stream ID")
+                    } else {
+                        Protocol("packet for unopened stream")
+                    }
+                }
             }
         }
         #[cfg(feature = "server")]
-        Event::Accept { kind, draining } => match kind {
+        ConnectionEvent::Accept { kind, draining } => match kind {
             Kind::InvokeMetadata => AcceptMetadata,
             Kind::Invoke if draining => RejectInvoke,
             Kind::Invoke => AcceptInvoke,
@@ -222,6 +230,19 @@ pub(crate) fn transition(state: State, event: Event) -> Effect {
             | Kind::CloseSend
             | Kind::Unknown(_) => Protocol("expected invoke"),
         },
+    }
+}
+
+pub(crate) fn transition(state: State, event: Event) -> Effect {
+    use Effect::*;
+    match event {
+        Event::CancelTimer { expired } => {
+            if expired {
+                CancelTimedOut
+            } else {
+                Ignore
+            }
+        }
         #[cfg(feature = "server")]
         Event::Handler(result) => {
             use HandlerResult::*;
@@ -354,9 +375,9 @@ mod tests {
     use super::{Effect::*, *};
 
     #[test]
-    fn supervision_and_timers_in_every_half_state() {
-        // Supervisor bits: stopped, draining, requested. A stored reason wins;
-        // an already-running grace period is never restarted.
+    fn supervision_and_connection_timers() {
+        // Bits: stopped, draining, requested. A stored reason wins; an
+        // already-running grace period is never restarted.
         let supervisor = [
             Ignore,
             StopExisting,
@@ -367,44 +388,45 @@ mod tests {
             Ignore,
             StopExisting,
         ];
-        // Timer bits: active, expired. Drain ends as soon as there is no call;
+        for (row, expected) in supervisor.into_iter().enumerate() {
+            assert_eq!(
+                connection(ConnectionEvent::Supervise {
+                    stopped: row & 1 != 0,
+                    draining: row & 2 != 0,
+                    requested: row & 4 != 0,
+                }),
+                expected,
+                "supervisor row={row}"
+            );
+        }
+        // Bits: active, expired. Drain ends as soon as there is no call;
         // inactivity expiry must not terminate an active call.
         let drain = [StopShutdown, Ignore, StopShutdown, StopShutdown];
         #[cfg(feature = "server")]
         let idle = [Ignore, Ignore, StopIdle, Ignore];
+        for row in 0..4 {
+            let active = row & 1 != 0;
+            let expired = row & 2 != 0;
+            assert_eq!(
+                connection(ConnectionEvent::DrainTimer { active, expired }),
+                drain[row]
+            );
+            #[cfg(feature = "server")]
+            assert_eq!(
+                connection(ConnectionEvent::IdleTimer { active, expired }),
+                idle[row]
+            );
+        }
+    }
+
+    #[test]
+    fn cancel_timer_in_every_half_state() {
         for bits in 0..8 {
             let state = State {
                 send_closed: bits & 1 != 0,
                 receive_closed: bits & 2 != 0,
                 terminal: bits & 4 != 0,
             };
-            for (row, expected) in supervisor.into_iter().enumerate() {
-                assert_eq!(
-                    transition(
-                        state,
-                        Event::Supervise {
-                            stopped: row & 1 != 0,
-                            draining: row & 2 != 0,
-                            requested: row & 4 != 0,
-                        }
-                    ),
-                    expected,
-                    "supervisor state={bits} row={row}"
-                );
-            }
-            for row in 0..4 {
-                let active = row & 1 != 0;
-                let expired = row & 2 != 0;
-                assert_eq!(
-                    transition(state, Event::DrainTimer { active, expired }),
-                    drain[row]
-                );
-                #[cfg(feature = "server")]
-                assert_eq!(
-                    transition(state, Event::IdleTimer { active, expired }),
-                    idle[row]
-                );
-            }
             for (expired, expected) in [(false, Ignore), (true, CancelTimedOut)] {
                 assert_eq!(transition(state, Event::CancelTimer { expired }), expected);
             }
@@ -413,7 +435,7 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[test]
-    fn server_admission_in_every_half_state() {
+    fn server_admission() {
         let invalid = Protocol("expected invoke");
         let expected = [
             invalid,
@@ -425,36 +447,26 @@ mod tests {
             invalid,
             AcceptMetadata,
         ];
-        for bits in 0..8 {
-            let state = State {
-                send_closed: bits & 1 != 0,
-                receive_closed: bits & 2 != 0,
-                terminal: bits & 4 != 0,
-            };
-            for number in 0..=u8::MAX {
-                for draining in [false, true] {
-                    let mut expected = expected.get(number as usize).copied().unwrap_or(invalid);
-                    if draining && number == 1 {
-                        expected = RejectInvoke;
-                    }
-                    assert_eq!(
-                        transition(
-                            state,
-                            Event::Accept {
-                                kind: Kind::from_number(number),
-                                draining
-                            }
-                        ),
-                        expected,
-                        "accept state={bits} kind={number} draining={draining}"
-                    );
+        for number in 0..=u8::MAX {
+            for draining in [false, true] {
+                let mut expected = expected.get(number as usize).copied().unwrap_or(invalid);
+                if draining && number == 1 {
+                    expected = RejectInvoke;
                 }
+                assert_eq!(
+                    connection(ConnectionEvent::Accept {
+                        kind: Kind::from_number(number),
+                        draining,
+                    }),
+                    expected,
+                    "accept kind={number} draining={draining}"
+                );
             }
         }
     }
 
     #[test]
-    fn admission_in_every_half_state() {
+    fn client_admission() {
         // Bits: abandoned, cancelled, expired. An abandoned request needs no
         // reply; explicit cancellation takes precedence over deadline expiry.
         let expected = [
@@ -467,60 +479,51 @@ mod tests {
             RejectCancelled,
             Ignore,
         ];
-        for bits in 0..8 {
-            let state = State {
-                send_closed: bits & 1 != 0,
-                receive_closed: bits & 2 != 0,
-                terminal: bits & 4 != 0,
-            };
-            for (row, expected) in expected.into_iter().enumerate() {
-                assert_eq!(
-                    transition(
-                        state,
-                        Event::Admit {
-                            abandoned: row & 1 != 0,
-                            cancelled: row & 2 != 0,
-                            expired: row & 4 != 0,
-                        }
-                    ),
-                    expected,
-                    "admission state={bits} row={row}"
-                );
-            }
+        for (row, expected) in expected.into_iter().enumerate() {
+            assert_eq!(
+                connection(ConnectionEvent::Admit {
+                    abandoned: row & 1 != 0,
+                    cancelled: row & 2 != 0,
+                    expired: row & 4 != 0,
+                }),
+                expected,
+                "admission row={row}"
+            );
         }
     }
 
     #[test]
-    fn stream_id_routing_in_every_half_state() {
+    fn stream_id_routing() {
         use std::cmp::Ordering::{Equal, Greater, Less};
-        // Rows: server bit, active-call bit. Columns: older/current/newer ID.
-        let expected = [
-            [Ignore, Ignore, Protocol("packet for unopened stream")],
-            [Ignore, Ignore, RouteAccept],
-            [Ignore, RouteCurrent, Protocol("unexpected stream ID")],
-            [Ignore, RouteCurrent, RouteInterrupt],
+        // Columns: older/current/newer ID.
+        let cases = [
+            (
+                false,
+                false,
+                [Ignore, Ignore, Protocol("packet for unopened stream")],
+            ),
+            (
+                false,
+                true,
+                [Ignore, RouteCurrent, Protocol("unexpected stream ID")],
+            ),
+            #[cfg(feature = "server")]
+            (true, false, [Ignore, Ignore, RouteAccept]),
+            #[cfg(feature = "server")]
+            (true, true, [Ignore, RouteCurrent, RouteInterrupt]),
         ];
-        for bits in 0..8 {
-            let state = State {
-                send_closed: bits & 1 != 0,
-                receive_closed: bits & 2 != 0,
-                terminal: bits & 4 != 0,
-            };
-            for (row, expected) in expected.into_iter().enumerate() {
-                for (column, order) in [Less, Equal, Greater].into_iter().enumerate() {
-                    assert_eq!(
-                        transition(
-                            state,
-                            Event::Route {
-                                server: row & 1 != 0,
-                                active: row & 2 != 0,
-                                order,
-                            }
-                        ),
-                        expected[column],
-                        "route state={bits} row={row} column={column}"
-                    );
-                }
+        for (_server, active, expected) in cases {
+            for (column, order) in [Less, Equal, Greater].into_iter().enumerate() {
+                assert_eq!(
+                    connection(ConnectionEvent::Route {
+                        #[cfg(feature = "server")]
+                        server: _server,
+                        active,
+                        order,
+                    }),
+                    expected[column],
+                    "route server={_server} active={active} order={order:?}"
+                );
             }
         }
     }
