@@ -10,6 +10,10 @@ fn ident(name: &str) -> syn::Result<syn::Ident> {
     if matches!(name, "self" | "Self" | "super" | "crate") {
         return syn::parse_str(&format!("{name}_"));
     }
+    // syn accepts identifiers across editions; Rust 2024 reserves `gen`.
+    if name == "gen" {
+        return syn::parse_str("r#gen");
+    }
     syn::parse_str(name).or_else(|_| syn::parse_str(&format!("r#{name}")))
 }
 fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
@@ -69,7 +73,7 @@ pub(crate) fn generate(
     } else {
         format!("{}.{}", service.package, service.proto_name)
     };
-    let mut names = HashSet::from(["new".to_string(), "with_options".to_string()]);
+    let mut names = HashSet::from(["new", "with_options", "clone"].map(str::to_owned));
     let mut prefixes = HashSet::new();
     let mut constant_names = HashSet::new();
     let mut type_names = HashSet::from([trait_name.to_string(), client.to_string()]);

@@ -230,6 +230,39 @@ async fn keyword_service_preserves_its_escaped_public_names() {
 }
 
 #[tokio::test]
+async fn client_helpers_and_edition_keywords_do_not_hide_rpcs() {
+    use drpc_conformance::generated::collisions::{Payload, prelude_drpc};
+    struct Service;
+    impl prelude_drpc::Prelude for Service {
+        async fn clone_rpc(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
+            Ok(input)
+        }
+        async fn r#gen(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
+            Ok(input)
+        }
+    }
+    let mut mux = drpc::Mux::new();
+    prelude_drpc::register(&mut mux, std::sync::Arc::new(Service)).unwrap();
+    let (io, peer) = tokio::io::duplex(64);
+    let server = tokio::spawn(drpc::serve_connection(
+        peer,
+        std::sync::Arc::new(mux),
+        drpc::ServerOptions::default(),
+    ));
+    let conn = drpc::Client::attach(io, drpc::ConnectionOptions::default()).unwrap();
+    let client = prelude_drpc::PreludeClient::new(conn.clone()).clone();
+    let message = Payload {
+        body: b"echo".to_vec(),
+    };
+    assert_eq!(client.clone_rpc(&message).await.unwrap(), message);
+    assert_eq!(client.r#gen(&message).await.unwrap(), message);
+    assert_eq!(prelude_drpc::CLONE_RPC_RPC, "/collisions.Prelude/Clone");
+    assert_eq!(prelude_drpc::GEN_RPC, "/collisions.Prelude/Gen");
+    conn.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[tokio::test]
 async fn dropping_generated_upload_finish_cancels_before_connection_reuse() {
     use std::time::Duration;
     struct WaitForCancel(tokio::sync::mpsc::Sender<drpc::Cancellation>);

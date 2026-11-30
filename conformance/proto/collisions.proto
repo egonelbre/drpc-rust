@@ -63,6 +63,7 @@ service Self {
 }
 service Prelude {
   rpc Clone(Payload) returns (Payload);
+  rpc Gen(Payload) returns (Payload);
   rpc Into(Payload) returns (stream Payload);
   rpc Drop(stream Payload) returns (Payload);
   rpc ToOwned(stream Payload) returns (stream Payload);

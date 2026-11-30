@@ -26,6 +26,11 @@ type attributes and the `protoc` executable. Compiling proto files requires
 Implement the trait with `async fn`; omitted methods return status code 12.
 Generated bindings use the runtime's default `server` feature.
 
+Use absolute (`::some_crate::Type`) or crate-relative (`crate::module::Type`)
+extern paths. Other paths are resolved relative to the generated package module.
+RPC names that collide with client helpers (`new`, `with_options`, `clone`)
+receive an `_rpc` suffix; their wire paths keep the original proto names.
+
 `configure_http()` also generates `register_http` for unary and server-streaming
 methods. This requires `drpc-http` and a JSON codec for the message types.
 
