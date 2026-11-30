@@ -21,6 +21,8 @@ pub enum Kind {
     Close,
     CloseSend,
     InvokeMetadata,
+    /// Unrecognized six-bit kind, in the range 8..=63. Writers reject aliases
+    /// of known kinds and values that cannot fit in the frame header.
     Unknown(u8),
 }
 impl Kind {
@@ -130,6 +132,9 @@ pub fn parse_frame(input: &[u8], max_frame: usize) -> Result<Option<(Frame<'_>, 
 pub fn append_frame(out: &mut Vec<u8>, frame: Frame<'_>) -> Result<(), Error> {
     if frame.kind.number() > 63 {
         return Err(Error::Configuration("kind exceeds six bits"));
+    }
+    if matches!(frame.kind, Kind::Unknown(0..=7)) {
+        return Err(Error::Configuration("unknown kind aliases a known kind"));
     }
     out.push((frame.kind.number() << 1) | u8::from(frame.done) | (u8::from(frame.control) << 7));
     append_varint(out, frame.id.stream);
@@ -371,7 +376,7 @@ impl Writer {
         if !self.is_empty() {
             return Err(Error::Configuration("write already in progress"));
         }
-        if packet.kind.number() == 0 || packet.kind.number() > 63 {
+        if matches!(packet.kind, Kind::Reserved | Kind::Unknown(0..=7 | 64..=255)) {
             return Err(Error::Configuration("invalid outgoing packet kind"));
         }
         self.packet = Some(packet);
@@ -601,6 +606,47 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn unknown_kinds_cannot_alias_known_kinds() {
+        for number in 0..=u8::MAX {
+            let mut writer = Writer::new(0);
+            let packet = Packet {
+                id: Id {
+                    stream: 1,
+                    message: 1,
+                },
+                kind: Kind::Unknown(number),
+                control: true,
+                data: Bytes::new(),
+            };
+            let mut bytes = Vec::new();
+            let frame = Frame {
+                id: packet.id,
+                kind: packet.kind,
+                control: packet.control,
+                done: true,
+                data: &packet.data,
+            };
+            let valid = (8..=63).contains(&number);
+            assert_eq!(
+                writer.start(packet.clone()).is_ok(),
+                valid,
+                "writer {number}"
+            );
+            assert_eq!(
+                append_frame(&mut bytes, frame).is_ok(),
+                valid,
+                "frame {number}"
+            );
+            if valid {
+                assert_eq!(parse_frame(&bytes, 1).unwrap().unwrap().0.kind, packet.kind);
+            } else {
+                assert!(bytes.is_empty());
+                assert!(writer.is_empty());
+            }
+        }
+    }
+
     #[test]
     fn reserved_alias_and_overflowing_varints_are_rejected() {
         let mut writer = Writer::new(0);
