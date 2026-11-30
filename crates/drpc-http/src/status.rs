@@ -14,15 +14,6 @@ pub struct Failure<'a> {
     /// Raw error message, preserving Go's possibly non-UTF-8 error strings.
     pub message: &'a [u8],
 }
-impl<'a> From<&'a drpc::Status> for Failure<'a> {
-    fn from(status: &'a drpc::Status) -> Self {
-        Self {
-            code: status.code,
-            twirp_code: None,
-            message: &status.message,
-        }
-    }
-}
 impl Failure<'_> {
     /// HTTP status for a Twirp failure. Numeric DRPC codes and unknown names
     /// yield 500. The caller must use `application/json` for the error response.
