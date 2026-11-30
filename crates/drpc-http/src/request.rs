@@ -166,7 +166,10 @@ impl<R: AsyncRead + Unpin> RequestReader<R> {
 }
 
 // Keep the text scratch inline rather than allocating a decoder per request.
-#[allow(clippy::large_enum_variant)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "keep the text decoder scratch inline instead of allocating it"
+)]
 enum Input<R> {
     Binary(R),
     Text(Text<R>),
