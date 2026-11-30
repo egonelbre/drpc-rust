@@ -404,12 +404,12 @@ mod tests {
         let drain = [StopShutdown, Ignore, StopShutdown, StopShutdown];
         #[cfg(feature = "server")]
         let idle = [Ignore, Ignore, StopIdle, Ignore];
-        for row in 0..4 {
+        for (row, expected) in drain.into_iter().enumerate() {
             let active = row & 1 != 0;
             let expired = row & 2 != 0;
             assert_eq!(
                 connection(ConnectionEvent::DrainTimer { active, expired }),
-                drain[row]
+                expected
             );
             #[cfg(feature = "server")]
             assert_eq!(
