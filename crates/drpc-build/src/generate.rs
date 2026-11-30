@@ -33,6 +33,7 @@ fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
 /// Pure descriptor-to-source generation, independent of protoc or the filesystem.
 /// Services occupy separate modules; method names colliding with client helpers
 /// receive deterministic suffixes. RPC wire paths always retain their proto names.
+/// The returned source is unformatted; Prost formats package output.
 pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
     generate(service, false, &mut HashSet::new())
 }
@@ -40,6 +41,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
 /// Generate opt-in HTTP registration alongside the normal DRPC bindings.
 /// Unary and server-streaming methods reuse the service trait; client-streaming
 /// HTTP paths explicitly return code 12. JSON conversion is supplied by a codec.
+/// The returned source is unformatted; Prost formats package output.
 pub fn generate_service_with_http(service: &prost_build::Service) -> syn::Result<String> {
     generate(service, true, &mut HashSet::new())
 }
@@ -360,7 +362,7 @@ pub(crate) fn generate(
             #(#wrappers)*
         }
     };
-    Ok(prettyplease::unparse(&syn::parse2(tokens)?))
+    Ok(tokens.to_string())
 }
 
 fn recv_wrapper(name: &syn::Ident, message: &syn::Type, server: bool) -> TokenStream {
