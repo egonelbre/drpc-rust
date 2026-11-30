@@ -2,21 +2,20 @@ fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=proto");
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc unavailable");
     println!("cargo:rustc-env=DRPC_PROTOC={}", protoc.display());
+    let protos = [
+        "proto/echo.proto",
+        "proto/keywords.proto",
+        "proto/collisions.proto",
+    ];
+    let includes = [
+        std::path::PathBuf::from("proto"),
+        protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
+    ];
     drpc_build::configure()
         .protoc_executable(protoc.clone())
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")
         .include_file("bindings.rs")
-        .compile_protos(
-            &[
-                "proto/echo.proto",
-                "proto/keywords.proto",
-                "proto/collisions.proto",
-            ],
-            &[
-                std::path::PathBuf::from("proto"),
-                protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
-            ],
-        )?;
+        .compile_protos(&protos, &includes)?;
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("OUT_DIR unavailable"))
         .join("http");
     std::fs::create_dir_all(&out)?;
@@ -27,17 +26,7 @@ fn main() -> std::io::Result<()> {
         .file_descriptor_set_path(&descriptors)
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")
         .include_file("bindings.rs")
-        .compile_protos(
-            &[
-                "proto/echo.proto",
-                "proto/keywords.proto",
-                "proto/collisions.proto",
-            ],
-            &[
-                std::path::PathBuf::from("proto"),
-                protoc_bin_vendored::include_path().expect("vendored includes unavailable"),
-            ],
-        )?;
+        .compile_protos(&protos, &includes)?;
     pbjson_build::Builder::new()
         .out_dir(&out)
         .register_descriptors(&std::fs::read(descriptors)?)?
