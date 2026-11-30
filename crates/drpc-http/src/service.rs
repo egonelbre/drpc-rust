@@ -313,7 +313,7 @@ impl Mux {
                 (
                     200,
                     protocol.content_type(),
-                    Body::new(Data::framed(bytes, false, text)?, Some(trailer)),
+                    Body::new(Data::message(bytes, text)?, Some(trailer)),
                 )
             }
             (_, Err(error)) => {
@@ -380,7 +380,7 @@ pub(crate) fn grpc_trailer_data(
     text: bool,
 ) -> io::Result<Data> {
     let Some(error) = error else {
-        return Data::framed(Bytes::from_static(b"grpc-status: 0\r\n"), true, text);
+        return Data::trailer(Bytes::from_static(b"grpc-status: 0\r\n"), text);
     };
     let mut output = Vec::new();
     match status::grpc_trailer(Some(error.failure()), &mut output, maximum) {
@@ -397,5 +397,5 @@ pub(crate) fn grpc_trailer_data(
         }
         Err(e) => return Err(e),
     }
-    Data::framed(output.into(), true, text)
+    Data::trailer(output.into(), text)
 }
