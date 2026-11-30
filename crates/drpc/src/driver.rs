@@ -3,7 +3,7 @@ use crate::{
     connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
     metadata,
     observe::{CancelOutcome, Event, Observer, Role, emit},
-    transition::{self, ConnectionEvent, Effect, Event as StreamEvent},
+    transition::{self, Effect, Event as StreamEvent},
     transport::{ReadProgress, Transport, WriteProgress},
     wire::{Id, Kind, Packet},
 };
@@ -152,22 +152,18 @@ impl Active {
             }
             Effect::Protocol(message) => return Err(Error::Protocol(message)),
             Effect::Ignore | Effect::Send | Effect::SendClosed | Effect::Deliver => {}
-            _ => return Err(Error::Protocol("invalid packet transition effect")),
         }
         Ok(effect)
     }
     fn send_result(&self, interrupted: bool, failure: Option<&Error>) -> Result<(), Error> {
-        match self.decision(StreamEvent::SendResult {
-            failed: failure.is_some(),
-            interrupted,
-            remote_cancelled: self.remote_stop
-                && matches!(self.state.terminal.get(), Some(Err(Error::Cancelled))),
-        }) {
-            Effect::SendComplete => Ok(()),
-            Effect::SendCancelled => Err(Error::Cancelled),
-            Effect::SendInterrupted => Err(self.state.send_error()),
-            Effect::SendFailed => Err(failure.cloned().unwrap_or(Error::Closed)),
-            _ => Err(Error::Protocol("invalid send completion decision")),
+        if self.remote_stop && matches!(self.state.terminal.get(), Some(Err(Error::Cancelled))) {
+            Err(Error::Cancelled)
+        } else if let Some(error) = failure {
+            Err(error.clone())
+        } else if interrupted {
+            Err(self.state.send_error())
+        } else {
+            Ok(())
         }
     }
     fn packet(&mut self, kind: Kind, data: Bytes) -> Result<Packet, Error> {
@@ -326,46 +322,29 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
     fn tick(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
-        let reason = self.control.reason.get();
-        let draining = self.shutdown_deadline.is_some();
-        match transition::connection(ConnectionEvent::Supervise {
-            stopped: reason.is_some(),
-            draining,
-            requested: reason.is_none() && !draining && self.draining.as_mut().poll(cx).is_ready(),
-        }) {
-            Effect::StopExisting => return Err(reason.cloned().unwrap_or(Error::Closed)),
-            Effect::StartDrain => {
-                self.shutdown_deadline =
-                    Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
-                self.opens.close();
-                while let Ok(open) = self.opens.try_recv() {
-                    let _ = open.reply.send(Err(Error::Shutdown));
-                }
-            }
-            Effect::Ignore => {}
-            _ => return Err(Error::Protocol("invalid supervisor decision")),
+        if let Some(reason) = self.control.reason.get() {
+            return Err(reason.clone());
         }
-        if let Some(timer) = &mut self.shutdown_deadline {
-            let active = self.active.is_some();
-            // Preserve lazy polling: an idle drain needs no timer registration.
-            let expired = active && timer.as_mut().poll(cx).is_ready();
-            if transition::connection(ConnectionEvent::DrainTimer { active, expired })
-                == Effect::StopShutdown
-            {
-                return Err(Error::Shutdown);
+        if self.shutdown_deadline.is_none() && self.draining.as_mut().poll(cx).is_ready() {
+            self.shutdown_deadline =
+                Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
+            self.opens.close();
+            while let Ok(open) = self.opens.try_recv() {
+                let _ = open.reply.send(Err(Error::Shutdown));
             }
+        }
+        if let Some(timer) = &mut self.shutdown_deadline
+            && (self.active.is_none() || timer.as_mut().poll(cx).is_ready())
+        {
+            return Err(Error::Shutdown);
         }
         #[cfg(feature = "server")]
-        if let Some(server) = &mut self.server
+        if self.active.is_none()
+            && let Some(server) = &mut self.server
             && let Some(idle) = &mut server.idle
+            && idle.as_mut().poll(cx).is_ready()
         {
-            let active = self.active.is_some();
-            let expired = !active && idle.as_mut().poll(cx).is_ready();
-            if transition::connection(ConnectionEvent::IdleTimer { active, expired })
-                == Effect::StopIdle
-            {
-                return Err(Error::Deadline);
-            }
+            return Err(Error::Deadline);
         }
         let Some(active) = self.active.as_mut() else {
             return Ok(());
@@ -376,23 +355,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             active.handler = None;
             active.commands.close();
-            use transition::HandlerResult;
-            let outcome = match &result {
-                Ok(Ok(())) => HandlerResult::Success,
-                Ok(Err(_)) => HandlerResult::Error,
-                Err(error) if error.is_panic() => HandlerResult::Panicked,
-                Err(_) => HandlerResult::Aborted,
-            };
-            let Effect::Handler { send, fatal } = active.decision(StreamEvent::Handler(outcome))
-            else {
-                return Err(Error::Protocol("invalid handler completion decision"));
-            };
-            active.fatal |= fatal;
-            if let Some(kind) = send {
-                let status = match result {
-                    Ok(Ok(())) => None,
-                    Ok(Err(status)) => Some(status),
-                    Err(_) => Some(Status::new(0, "handler panicked")),
+            let terminal = active.state.terminal.get().is_some();
+            active.fatal |= result
+                .as_ref()
+                .is_err_and(|error| error.is_panic() || !terminal);
+            if !terminal {
+                let (kind, status) = match result {
+                    Ok(Ok(())) => (Kind::CloseSend, None),
+                    Ok(Err(status)) => (Kind::Error, Some(status)),
+                    Err(_) => (Kind::Error, Some(Status::new(0, "handler panicked"))),
                 };
                 let data = if let Some(mut status) = status {
                     // Validation reserves room for the code. Truncate all
@@ -409,7 +380,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .cancel_deadline
             .as_mut()
             .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
-        if active.decision(StreamEvent::CancelTimer { expired }) == Effect::CancelTimedOut {
+        if expired {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
             let reason = active.cancel_reason.clone().unwrap_or(Error::Cancelled);
             return Err(self.stop_reason(reason));
@@ -431,31 +402,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 None
             };
             if let Some(reason) = reason {
-                let decision = active.decision(StreamEvent::Cancel {
-                    invoked: active.invoked,
-                    pending: active.pending.is_some(),
-                    soft: self.options.soft_cancel,
-                    grace: !self.options.soft_cancel_grace.is_zero(),
-                });
-                match decision {
-                    Effect::CancelBeforeInvoke
-                    | Effect::CancelTerminal
-                    | Effect::HardCancel
-                    | Effect::CancelBusy => {
-                        if decision != Effect::HardCancel {
-                            active.report_cancel(
-                                &mut self.options.observer,
-                                if decision == Effect::CancelBeforeInvoke {
-                                    CancelOutcome::BeforeInvoke
-                                } else {
-                                    CancelOutcome::Busy
-                                },
-                            );
-                        }
-                        return Err(self.stop_reason(reason));
+                if !self.options.soft_cancel
+                    || !active.invoked
+                    || active.state.terminal.get().is_some()
+                    || (active.pending.is_some() && self.options.soft_cancel_grace.is_zero())
+                {
+                    if self.options.soft_cancel {
+                        active.report_cancel(
+                            &mut self.options.observer,
+                            if !active.invoked {
+                                CancelOutcome::BeforeInvoke
+                            } else {
+                                CancelOutcome::Busy
+                            },
+                        );
                     }
-                    Effect::SoftCancel => {}
-                    _ => return Err(Error::Protocol("invalid cancellation decision")),
+                    return Err(self.stop_reason(reason));
                 }
                 let grace = if self.options.soft_cancel_grace.is_zero() {
                     self.options.cancel_write_timeout
@@ -475,16 +437,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .transport
             .as_ref()
             .is_some_and(Transport::can_discard_packet);
-        let progress = active.decision(StreamEvent::Progress {
-            boundary,
-            remote_stop: active.remote_stop,
-            cancelling: cancel.is_some(),
-            cancel_pending: active
-                .pending
-                .as_ref()
-                .is_some_and(|p| p.kind == Kind::Cancel),
-        });
-        if matches!(progress, Effect::DiscardRemote | Effect::WriteCancel) {
+        let cancel_pending = active
+            .pending
+            .as_ref()
+            .is_some_and(|p| p.kind == Kind::Cancel);
+        if boundary && (active.remote_stop || (cancel.is_some() && !cancel_pending)) {
             if cancel.is_none()
                 && let Some(pending) = active.pending.as_mut()
             {
@@ -516,22 +473,18 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.remote_stop = false;
             }
         }
-        let finish = active.decision(StreamEvent::Finish {
-            pending: active.pending.is_some(),
-            inbound: active.inbound.is_some(),
-            #[cfg(feature = "server")]
-            handler: active.handler.is_some(),
-            #[cfg(not(feature = "server"))]
-            handler: false,
-            #[cfg(feature = "server")]
-            fatal: active.fatal,
-            #[cfg(not(feature = "server"))]
-            fatal: false,
-        });
-        if let Effect::Protocol(message) = finish {
-            return Err(Error::Protocol(message));
+        #[cfg(feature = "server")]
+        if active.handler.is_some() {
+            return Ok(());
         }
-        if finish == Effect::Finish {
+        if active.state.terminal.get().is_some()
+            && active.pending.is_none()
+            && active.inbound.is_none()
+        {
+            #[cfg(feature = "server")]
+            if active.fatal {
+                return Err(Error::Protocol("handler panicked"));
+            }
             active.report_finish(&mut self.options.observer);
             active.state.mark_finished();
             self.active = None;
@@ -560,22 +513,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(None) => return Poll::Ready(Err(Error::Closed)),
                 Poll::Ready(Some(open)) => open,
             };
-            match transition::connection(ConnectionEvent::Admit {
-                abandoned: open.reply.is_closed() || open.state.cancel.is_cancelled(),
-                cancelled: open.options.cancellation.is_cancelled(),
-                expired: open.options.deadline.is_some_and(|d| d <= Instant::now()),
-            }) {
-                Effect::Ignore => return Poll::Ready(Ok(())),
-                Effect::RejectCancelled => {
-                    let _ = open.reply.send(Err(Error::Cancelled));
-                    return Poll::Ready(Ok(()));
-                }
-                Effect::RejectDeadline => {
-                    let _ = open.reply.send(Err(Error::Deadline));
-                    return Poll::Ready(Ok(()));
-                }
-                Effect::Admit => {}
-                _ => return Poll::Ready(Err(Error::Protocol("invalid admission decision"))),
+            if open.reply.is_closed() || open.state.cancel.is_cancelled() {
+                return Poll::Ready(Ok(()));
+            }
+            if open.options.cancellation.is_cancelled() {
+                let _ = open.reply.send(Err(Error::Cancelled));
+                return Poll::Ready(Ok(()));
+            }
+            if open.options.deadline.is_some_and(|d| d <= Instant::now()) {
+                let _ = open.reply.send(Err(Error::Deadline));
+                return Poll::Ready(Ok(()));
             }
             let metadata = match metadata::encode_bounded(
                 &open.options.metadata,
@@ -736,23 +683,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .as_mut()
                     .ok_or(Error::Protocol("write without active stream"))?;
                 if let Some(pending) = active.pending.take() {
-                    match active.decision(StreamEvent::Flushed(pending.kind)) {
-                        Effect::CancelComplete => {
+                    match pending.kind {
+                        Kind::Cancel => {
                             active.report_cancel(&mut self.options.observer, CancelOutcome::Clean);
                             active.cancel_reason = None;
                             active.cancel_deadline = None;
                         }
-                        Effect::MetadataReady => {
+                        Kind::InvokeMetadata => {
                             active.setup = active.invoke.take().map(|path| (Kind::Invoke, path));
                         }
-                        Effect::InvokeReady => {
+                        Kind::Invoke => {
                             active.invoked = true;
                             if let Some((reply, stream)) = active.opened.take() {
                                 let _ = reply.send(Ok(stream));
                             }
                         }
-                        Effect::Ignore => {}
-                        _ => return Poll::Ready(Err(Error::Protocol("invalid flush decision"))),
+                        _ => {}
                     }
                     if let Some(reply) = pending.reply {
                         let _ = reply.send(active.send_result(pending.interrupted, None));
@@ -812,37 +758,30 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
     fn handle(&mut self, packet: Packet) -> Result<(), Error> {
-        // Routing is independent of the stream's half/terminal state. When
-        // active, its ID is last_stream; metadata alone does not advance it.
-        let route = transition::connection(ConnectionEvent::Route {
-            #[cfg(feature = "server")]
-            server: self.server.is_some(),
-            active: self.active.is_some(),
-            order: packet.id.stream.cmp(&self.last_stream),
-        });
-        match route {
-            Effect::Ignore => return Ok(()),
-            #[cfg(feature = "server")]
-            Effect::RouteAccept => return self.accept(packet),
-            #[cfg(feature = "server")]
-            Effect::RouteInterrupt => {
-                let active = self
-                    .active
-                    .as_mut()
-                    .ok_or(Error::Protocol("interrupt without active stream"))?;
-                active.terminate(Err(Error::Cancelled));
-                active.remote_stop = true;
-                self.server.as_mut().ok_or(Error::Closed)?.deferred = Some(packet);
-                return Ok(());
+        match packet.id.stream.cmp(&self.last_stream) {
+            std::cmp::Ordering::Less => return Ok(()),
+            std::cmp::Ordering::Greater => {
+                #[cfg(feature = "server")]
+                if let Some(server) = &mut self.server {
+                    if let Some(active) = &mut self.active {
+                        active.terminate(Err(Error::Cancelled));
+                        active.remote_stop = true;
+                        server.deferred = Some(packet);
+                        return Ok(());
+                    }
+                    return self.accept(packet);
+                }
+                return Err(Error::Protocol(if self.active.is_some() {
+                    "unexpected stream ID"
+                } else {
+                    "packet for unopened stream"
+                }));
             }
-            Effect::RouteCurrent => {}
-            Effect::Protocol(message) => return Err(Error::Protocol(message)),
-            _ => return Err(Error::Protocol("invalid routing decision")),
+            std::cmp::Ordering::Equal => {}
         }
-        let active = self
-            .active
-            .as_mut()
-            .ok_or(Error::Protocol("packet without active stream"))?;
+        let Some(active) = self.active.as_mut() else {
+            return Ok(());
+        };
         #[cfg(feature = "stats")]
         if let Some(stats) = self
             .transport
@@ -865,22 +804,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     }
     #[cfg(feature = "server")]
     fn accept(&mut self, packet: Packet) -> Result<(), Error> {
-        let admission = transition::connection(ConnectionEvent::Accept {
-            kind: packet.kind,
-            draining: self.shutdown_deadline.is_some(),
-        });
         let server = self.server.as_mut().ok_or(Error::Closed)?;
-        match admission {
-            Effect::AcceptMetadata => {
+        match packet.kind {
+            Kind::InvokeMetadata => {
                 server.metadata = Some((
                     packet.id.stream,
                     metadata::decode(&packet.data, self.options.max_message_size)?,
                 ));
                 return Ok(());
             }
-            Effect::AcceptInvoke | Effect::RejectInvoke => {}
-            Effect::Protocol(message) => return Err(Error::Protocol(message)),
-            _ => return Err(Error::Protocol("invalid server admission decision")),
+            Kind::Invoke => {}
+            _ => return Err(Error::Protocol("expected invoke")),
         }
         let metadata = server
             .metadata
@@ -924,7 +858,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 role: Role::Server,
             },
         );
-        let draining = admission == Effect::RejectInvoke;
+        let draining = self.shutdown_deadline.is_some();
         let handler = tokio::spawn(async move {
             if draining {
                 Err(Status::new(0, "server shutting down"))

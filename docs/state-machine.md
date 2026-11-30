@@ -103,11 +103,10 @@ new calls during draining with code 0 and `server shutting down`.
 
 ## Tests
 
-`transition::transition` handles stream commands, peer packets, cancellation,
-finish, write results and handler results. `transition::connection` handles
-admission, routing, supervision and connection timers without stream state.
-Table tests enumerate those decisions; independent Go traces check stream
-behavior through public APIs.
+`transition::transition` handles only local commands and peer packets against
+half-close and terminal state. Table tests enumerate those decisions. The driver
+handles admission, routing, timers, cancellation, I/O and handler completion
+directly; independent Go traces check stream behavior through public APIs.
 
 Runtime tests control short I/O, blocked writes and flushes, dropped futures,
 queue saturation, deadlines, panics and teardown. A synchronous test waker checks
