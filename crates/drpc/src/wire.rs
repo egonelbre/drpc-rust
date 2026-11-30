@@ -72,12 +72,23 @@ pub struct Frame<'a> {
     pub data: &'a [u8],
 }
 
-pub fn append_varint(out: &mut Vec<u8>, mut n: u64) {
+fn write_varint(mut push: impl FnMut(u8), mut n: u64) {
     while n >= 128 {
-        out.push((n as u8 & 127) | 128);
+        push((n as u8 & 127) | 128);
         n >>= 7;
     }
-    out.push(n as u8);
+    push(n as u8);
+}
+
+pub fn append_varint(out: &mut Vec<u8>, n: u64) {
+    write_varint(|byte| out.push(byte), n);
+}
+
+fn frame_header(mut push: impl FnMut(u8), frame: Frame<'_>) {
+    push((frame.kind.number() << 1) | u8::from(frame.done) | (u8::from(frame.control) << 7));
+    for value in [frame.id.stream, frame.id.message, frame.data.len() as u64] {
+        write_varint(&mut push, value);
+    }
 }
 
 /// Truncation leaves input untouched. Overflow is rejected, unlike Go's truncation
@@ -138,10 +149,7 @@ pub fn append_frame(out: &mut Vec<u8>, frame: Frame<'_>) -> Result<(), Error> {
     if matches!(frame.kind, Kind::Unknown(0..=7)) {
         return Err(Error::Configuration("unknown kind aliases a known kind"));
     }
-    out.push((frame.kind.number() << 1) | u8::from(frame.done) | (u8::from(frame.control) << 7));
-    append_varint(out, frame.id.stream);
-    append_varint(out, frame.id.message);
-    append_varint(out, frame.data.len() as u64);
+    frame_header(|byte| out.push(byte), frame);
     out.extend_from_slice(frame.data);
     Ok(())
 }
@@ -359,23 +367,19 @@ impl Writer {
         };
         self.frame_start = self.offset;
         let end = self.offset + self.split.min(packet.data.len() - self.offset);
-        self.header[0] = (packet.kind.number() << 1)
-            | u8::from(end == packet.data.len())
-            | (u8::from(packet.control) << 7);
-        self.header_len = 1;
-        for mut value in [
-            packet.id.stream,
-            packet.id.message,
-            (end - self.offset) as u64,
-        ] {
-            while value >= 128 {
-                self.header[self.header_len] = (value as u8 & 127) | 128;
+        frame_header(
+            |byte| {
+                self.header[self.header_len] = byte;
                 self.header_len += 1;
-                value >>= 7;
-            }
-            self.header[self.header_len] = value as u8;
-            self.header_len += 1;
-        }
+            },
+            Frame {
+                id: packet.id,
+                kind: packet.kind,
+                control: packet.control,
+                done: end == packet.data.len(),
+                data: &packet.data[self.offset..end],
+            },
+        );
         self.offset = end;
         Ok(())
     }
