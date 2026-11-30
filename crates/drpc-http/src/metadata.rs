@@ -54,34 +54,62 @@ pub fn decode_entry(entry: &[u8]) -> Result<Entry<'_>, Error> {
 /// Unlike Go's HTTP wrapper, this function returns malformed metadata errors;
 /// callers may explicitly discard them to reproduce that wrapper's behavior.
 pub fn decode(entries: &[Bytes], max_bytes: usize, max_entries: usize) -> Result<Metadata, Error> {
-    if entries.len() > max_entries {
-        return Err(Error::LimitExceeded);
-    }
+    decode_entries(
+        || entries.iter(),
+        max_bytes,
+        max_entries,
+        |entry, range| entry.slice(range),
+    )
+}
+
+pub(crate) fn decode_borrowed<'a, I: Iterator<Item = &'a [u8]>>(
+    entries: impl Fn() -> I,
+    max_bytes: usize,
+    max_entries: usize,
+) -> Result<Metadata, Error> {
+    decode_entries(entries, max_bytes, max_entries, |entry, range| {
+        Bytes::copy_from_slice(&entry[range])
+    })
+}
+
+fn decode_entries<E: AsRef<[u8]>, I: Iterator<Item = E>>(
+    entries: impl Fn() -> I,
+    max_bytes: usize,
+    max_entries: usize,
+    retain: impl Fn(&E, std::ops::Range<usize>) -> Bytes,
+) -> Result<Metadata, Error> {
     let mut total = 0usize;
-    for entry in entries {
+    let mut valid = true;
+    for (index, entry) in entries().enumerate() {
+        let entry = entry.as_ref();
         total = total
             .checked_add(entry.len())
             .filter(|n| *n <= max_bytes)
             .ok_or(Error::LimitExceeded)?;
+        if index >= max_entries {
+            return Err(Error::LimitExceeded);
+        }
+        valid &= validate_entry(entry).is_ok();
     }
-    for entry in entries {
-        let (key, value) = split(entry);
-        decoded_len(key)?;
-        decoded_len(value)?;
+    // Bounds take precedence even if an earlier entry had invalid escapes.
+    // This pass allocates nothing; invalid collections never build a partial map.
+    if !valid {
+        return Err(Error::InvalidEscape);
     }
     let mut metadata = Metadata::new();
-    for entry in entries {
-        let (key, value) = split(entry);
+    for entry in entries() {
+        let bytes = entry.as_ref();
+        let (key, value) = split(bytes);
         let key_end = key.len();
-        let value_start = entry.len() - value.len();
+        let value_start = bytes.len() - value.len();
         let field = |range: std::ops::Range<usize>| {
-            let input = &entry[range.clone()];
+            let input = &bytes[range.clone()];
             Ok::<_, Error>(match unescape(input, decoded_len(input)?)? {
-                Cow::Borrowed(_) => entry.slice(range),
+                Cow::Borrowed(_) => retain(&entry, range),
                 Cow::Owned(bytes) => Bytes::from(bytes),
             })
         };
-        metadata.insert(field(0..key_end)?, field(value_start..entry.len())?);
+        metadata.insert(field(0..key_end)?, field(value_start..bytes.len())?);
     }
     Ok(metadata)
 }
@@ -159,7 +187,7 @@ pub fn encode_entry(key: &[u8], value: &[u8], output: &mut Vec<u8>) {
 pub(crate) fn decode_component(input: &[u8]) -> Result<Cow<'_, [u8]>, Error> {
     unescape(input, decoded_len(input)?)
 }
-pub(crate) fn validate_entry(input: &[u8]) -> Result<(), Error> {
+fn validate_entry(input: &[u8]) -> Result<(), Error> {
     let (key, value) = split(input);
     decoded_len(key)?;
     decoded_len(value)?;

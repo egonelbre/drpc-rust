@@ -12,7 +12,7 @@ use http::{
     Request, Response,
     header::{CONTENT_TYPE, HeaderValue},
 };
-use std::{borrow::Cow, collections::HashMap, future::Future, io, pin::Pin};
+use std::{collections::HashMap, future::Future, io, pin::Pin};
 
 /// Handler-visible request context. Cancellation is signaled on handler completion
 /// or when dispatch/the streaming body is dropped, including panic unwinding.
@@ -278,35 +278,23 @@ impl Mux {
     }
 
     fn metadata(&self, headers: &http::HeaderMap) -> Result<Metadata, RpcError> {
-        let values = headers.get_all("x-drpc-metadata");
-        let mut bytes = 0usize;
-        let mut count = 0usize;
-        let mut valid = true;
-        for value in &values {
-            count += 1;
-            bytes = bytes
-                .checked_add(value.as_bytes().len())
-                .filter(|n| *n <= self.options.metadata_bytes)
-                .ok_or_else(|| RpcError::new(0, "HTTP metadata limit exceeded"))?;
-            if count > self.options.metadata_entries {
-                return Err(RpcError::new(0, "HTTP metadata limit exceeded"));
+        match metadata::decode_borrowed(
+            || {
+                headers
+                    .get_all("x-drpc-metadata")
+                    .iter()
+                    .map(HeaderValue::as_bytes)
+            },
+            self.options.metadata_bytes,
+            self.options.metadata_entries,
+        ) {
+            // Go discards the whole collection if any escape is malformed.
+            Err(metadata::Error::InvalidEscape) => Ok(Metadata::new()),
+            Err(metadata::Error::LimitExceeded) => {
+                Err(RpcError::new(0, "HTTP metadata limit exceeded"))
             }
-            valid &= metadata::validate_entry(value.as_bytes()).is_ok();
+            Ok(metadata) => Ok(metadata),
         }
-        let mut metadata = Metadata::new();
-        if !valid {
-            return Ok(metadata);
-        }
-        for value in &values {
-            let entry = metadata::decode_entry(value.as_bytes())
-                .map_err(|_| RpcError::new(0, "invalid HTTP metadata"))?;
-            let owned = |field: Cow<'_, [u8]>| match field {
-                Cow::Borrowed(b) => Bytes::copy_from_slice(b),
-                Cow::Owned(b) => Bytes::from(b),
-            };
-            metadata.insert(owned(entry.key), owned(entry.value));
-        }
-        Ok(metadata)
     }
 
     fn response(
