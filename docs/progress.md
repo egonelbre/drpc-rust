@@ -783,7 +783,8 @@ cancellation and completion after flush or transport teardown. Seven finite
 configurations passed, exploring 673,141 distinct states summed across cases;
 nine deliberate mutations failed their required checks. The stalled cases reach
 partial frames and pending flushes, including a targeted missing Cancel-flush
-timeout. The runner pins and verifies TLC and CI retains logs and counterexamples.
+timeout. The runner pins and verifies TLC and retains logs and counterexamples
+locally. TLA+ runs on demand and is excluded from GitHub CI to avoid hosted costs.
 Required-Go workspace tests, formatting, Clippy and actionlint pass locally.
 `tla-verification.md` records exact hashes, results and the manual source mapping.
 This is a bounded abstraction, not an implementation proof. Receive buffering,

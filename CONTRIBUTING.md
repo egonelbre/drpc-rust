@@ -29,7 +29,8 @@ model (Java required). It checks seven configurations and nine deliberately
 broken variants. See `conformance/tla/README.md` for the source mapping, fairness
 assumptions and excluded behavior. This checks an abstraction, not the Rust
 binary; keep the mapping current and turn applicable counterexamples into Rust
-regressions. CI keeps TLC logs, including the expected negative traces.
+regressions. Run this locally when needed; TLA+ is excluded from GitHub CI to
+avoid hosted compute costs. The runner keeps logs under `target/tla/`.
 
 After building the workspace with all features, run
 `python3 scripts/check-features.py` to check isolated consumer dependency graphs.

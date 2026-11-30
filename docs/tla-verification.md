@@ -15,7 +15,8 @@ The checked-in runner downloads the official `v1.8.0` release asset and verifies
 its checksum. This asset reports `TLC2 Version 2026.11.28.004411 (rev: 40a7882)`.
 The run used one worker, seed 1, fingerprint index 0, a 1 GiB heap and a
 180-second timeout per case. No state/depth constraints truncated exploration.
-The CI job uses Java 21; this record establishes the local Java 19 result only.
+This record establishes the local Java 19 result only. TLA+ runs locally when
+needed and is excluded from GitHub CI to avoid hosted compute costs.
 
 Model SHA-256:
 `decfec8d4ab9f69b9ade00250ab96da8f6d042cfd133f40713b501d0b1310750`
@@ -91,9 +92,8 @@ extensions; passing the model does not replace runtime and interoperability test
 
 The required-Go all-feature workspace suite, formatting and all-feature workspace
 Clippy passed with the unchanged runtime. `actionlint .github/workflows/ci.yml`
-passed for the new CI job. Hosted CI results are separate from this local record.
+also passed after removing the TLA+ CI job.
 
 Full logs/counterexamples are retained locally under `target/tla/<case>/tlc.log`,
-and `target/tla/results.json` records this run's counts and hashes. The CI job
-uploads those files even on failure. These generated files and the jar are ignored
-by Git; rerun the command to regenerate them.
+and `target/tla/results.json` records this run's counts and hashes. These generated
+files and the jar are ignored by Git; rerun the command to regenerate them.

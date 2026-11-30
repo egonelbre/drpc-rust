@@ -11,6 +11,9 @@ Run all seven configurations and nine negative checks from the repository root:
 python3 scripts/check-tla.py --download
 ```
 
+Run this locally when needed. TLA+ is excluded from GitHub CI to avoid hosted
+compute costs.
+
 The runner downloads the official TLA+ tools `v1.8.0` jar only when requested,
 verifies its SHA-256, and stores it under ignored `target/tla/`. Java is required
 (tested locally with OpenJDK 19). A preinstalled copy can be supplied with `--jar`;
