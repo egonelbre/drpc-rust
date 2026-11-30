@@ -1768,6 +1768,62 @@ async fn observer_distinguishes_busy_and_interrupted_soft_cancel() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn shutdown_normalizes_cancellation_during_a_busy_write() {
+    for (soft_cancel, grace) in [(false, 0), (true, 0), (true, 50)] {
+        for deadline in [false, true] {
+            let gate = Gate::new();
+            let (io, peer) = tokio::io::duplex(128);
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                ConnectionOptions {
+                    soft_cancel,
+                    soft_cancel_grace: Duration::from_millis(grace),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let cancellation = Cancellation::new();
+            let stream = client
+                .open(
+                    "/busy",
+                    CallOptions {
+                        cancellation: cancellation.clone(),
+                        deadline: deadline
+                            .then(|| tokio::time::Instant::now() + Duration::from_millis(10)),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap();
+            let mut peer = Peer::new(peer);
+            peer.recv().await;
+            gate.allow(0);
+            let (mut send, recv) = stream.split();
+            let sending =
+                tokio::spawn(async move { send.send(Bytes::from_static(b"pending")).await });
+            gate.blocked.notified().await;
+            let mut draining = Box::pin(client.shutdown());
+            std::future::poll_fn(|cx| {
+                assert!(draining.as_mut().poll(cx).is_pending());
+                Poll::Ready(())
+            })
+            .await;
+            if deadline {
+                tokio::time::advance(Duration::from_millis(10)).await;
+            } else {
+                cancellation.cancel();
+            }
+            draining.await.unwrap();
+            assert!(sending.await.unwrap().is_err());
+            assert!(recv.finish().await.is_err());
+        }
+    }
+}
+
 struct ShutdownProbe {
     io: DuplexStream,
     called: Arc<AtomicBool>,

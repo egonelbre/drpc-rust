@@ -414,7 +414,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
         if active.decision(StreamEvent::CancelTimer { expired }) == Effect::CancelTimedOut {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
-            return Err(active.cancel_reason.clone().unwrap_or(Error::Cancelled));
+            return Err(if self.shutdown_deadline.is_some() {
+                Error::Shutdown
+            } else {
+                active.cancel_reason.clone().unwrap_or(Error::Cancelled)
+            });
         }
         if active.cancel_reason.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
@@ -459,7 +463,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     }
                     Effect::CancelBusy => {
                         active.report_cancel(&mut self.options.observer, CancelOutcome::Busy);
-                        return Err(reason);
+                        return Err(if self.shutdown_deadline.is_some() {
+                            Error::Shutdown
+                        } else {
+                            reason
+                        });
                     }
                     Effect::SoftCancel => {}
                     _ => return Err(Error::Protocol("invalid cancellation decision")),
