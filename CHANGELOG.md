@@ -13,8 +13,8 @@ Compatibility targets the exact Go revision in `conformance/go-pin`.
 `Error::code()` exposes a remote status code without allocation; local failures
 return zero and remain distinguishable by their error variants.
 
-This version has not been declared release-ready. See `docs/progress.md` for
-remaining gates and `docs/compatibility.md` for intentional wire-reader differences.
+This version is unreleased. See `docs/testing.md` for recorded test runs and
+`docs/compatibility.md` for differences from Go.
 
 ## Compatibility policy
 
@@ -67,9 +67,9 @@ Ordinary error cleanup already used the corrected ordering.
 
 ## Named unimplemented status code
 
-`drpc::UNIMPLEMENTED` exposes Go's code 12 as a public `u64` constant. Runtime
-unknown-method errors and generated defaults use the same constant; wire status
-values and messages are unchanged. Newly regenerated bindings require a runtime
+`drpc::UNIMPLEMENTED` exposes Go's code 12 as a public `u64` constant. Generated
+method defaults use it; unknown paths return Go's code-0 mux error.
+Newly regenerated bindings require a runtime
 that exports this constant, so update `drpc` together with `drpc-build` when
 regenerating. Existing bindings with the numeric code continue to work.
 

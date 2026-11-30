@@ -71,4 +71,4 @@ limit. Scheduled jobs run each target for 20 minutes. Both upload the corpus
 and crash artifacts after failure.
 
 The ten local 20-minute runs completed on 2026-11-27. Counts, source revisions,
-limits and log checksums are in [fuzz verification](../docs/fuzz-verification.md).
+limits and log checksums are in the [recorded runs](../docs/testing.md#recorded-fuzz-runs).

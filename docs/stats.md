@@ -1,27 +1,22 @@
-# Per-RPC payload statistics
+# Payload statistics
 
-Enable the `drpc` feature `stats`, create a `drpc::stats::Stats`, and supply a clone
-as `ConnectionOptions::stats`. Read the retained handle with `get(path_bytes)` or
-`snapshot()`. Server configuration uses `ServerOptions::connection.stats`. Sharing
-one collector across several connections aggregates paths; use separate collectors
-to distinguish endpoints. The feature is off by default and adds no dependencies.
+Enable `drpc`'s `stats` feature, create a `drpc::stats::Stats` and put a clone in
+`ConnectionOptions::stats` or `ServerOptions::connection.stats`. Read it with
+`get(path_bytes)` or `snapshot()`. Sharing a collector combines paths across
+connections; separate collectors distinguish endpoints.
 
-Reads count complete packet payloads attributed to an active stream, including
-packets ignored after a terminal event while that stream remains active. Writes
-count a frame's payload once on its first transport write attempt, including a
-failed or pending attempt. Partial writes and repeated polls do not count again.
-Canceled, unattempted suffix frames do not count. Headers are excluded; client
-Invoke and metadata output count, but server setup input does not. These values
-are distinct from successful wire-byte I/O events and do not prove delivery.
+Reads count complete packet payloads while a stream is active, including packets
+ignored after termination. Writes count a frame's payload at its first transport
+write attempt, even if it fails or returns Pending. Later polls do not count it
+again. Unattempted frames do not count.
 
-Atomic counters wrap like Go's u64 counters. Snapshots sample read and written
-independently, so concurrent changes need not appear together. Reads do not reset
-the collection. `get` and counter updates allocate nothing; `snapshot` allocates
-the returned map. First use of a path allocates a counter and may grow the map.
-Entries persist until the collector is dropped. Distinct paths are unbounded,
-including unknown RPC paths supplied to a server.
+Headers are excluded. Client Invoke and metadata output count; server setup input
+arrives before stream creation and does not. These totals do not confirm peer
+receipt. Go can count more data before a write failure because it buffers frames.
+Use observer events for connection I/O byte counts, including headers.
 
-The Go fixture covers successful calls, metadata and remote errors. Buffering
-differences can change failure/cancellation totals, as recorded in
-`compatibility.md`. Runtime tests separately verify failed first-frame writes,
-repeated pending polls and cancellation at a frame boundary.
+Counters wrap as Go's `u64` counters do. A snapshot reads the two counters
+independently and does not reset them. `get` and counter updates allocate nothing;
+`snapshot` allocates its returned map. First use of a path allocates, and entries
+stay until the collector is dropped. The map has no path limit, including for
+unknown RPC paths received by a server.

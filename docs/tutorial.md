@@ -1,50 +1,52 @@
 # A generated client and server
 
-The complete, buildable project is in `examples/hello`. From the checkout, run:
+Run the [hello example](../examples/hello):
 
-```
+```sh
 cargo run -p drpc-hello
 ```
 
-It prints `Hello, Rust!` after a generated client calls a generated server over
-loopback TCP. The example uses an ephemeral port, and its test runs in CI.
-Rust 1.100 or newer is required; protoc is supplied by the example's vendored
-build dependency.
+It prints `Hello, Rust!` after a generated client calls the server over loopback
+TCP. Rust 1.100 or newer is required. The example supplies `protoc` through a
+vendored build dependency.
 
-Start with `hello.proto`: a package, a request/response message and a unary
-service. `build.rs` installs the DRPC service generator through a normal Prost
-configuration. Message and service code is written into Cargo's `OUT_DIR`;
-include the resulting package file inside a module.
+## Generate the bindings
 
-`Greeter` implements the generated `greeter_drpc::Greeter` trait. Its `greet`
-method receives a typed request and explicit `Ctx`; it returns either a typed
-response or a peer-visible `Status`. Register the implementation in a `Mux`
-before wrapping that router in `Arc`. Pass each accepted Tokio transport and
-the router to `serve_connection`.
+`hello.proto` defines the package, request and response messages, and Greeter
+service. `build.rs` configures Prost with the DRPC service generator. Cargo writes
+the result under `OUT_DIR`; the application includes that file in a module.
 
-On the client, connect a transport, call `Client::attach`, then construct the
-generated `GreeterClient` from a clone of that connection. Call `greet` with a
-borrowed request. Keep the raw connection handle for orderly shutdown. Multiple
-generated clients can share that handle, but their RPCs queue because DRPC has
-one active RPC per connection.
+For another project, copy the example's proto, build script and source. Add
+`drpc`, `prost`, `bytes` and Tokio with `net`, `rt`, `macros` and `time` to normal
+dependencies, and `drpc-build` and `protoc-bin-vendored` to build dependencies.
+Until the crates are published, use path dependencies pointing at this checkout.
+The [example manifest](../examples/hello/Cargo.toml) shows the full setup.
 
-The example runs the client and server concurrently inside one process to make
-it reproducible. In an application, the server listener and client connection
-normally live in separate processes. Applications own the accept loop and the
-set of connection tasks. To stop a server, stop accepting, cancel the shared
-`ServerOptions.shutdown` token, and await those tasks.
+## Serve calls
 
-For an independent project, copy the proto, build script and source, then add
-normal dependencies on `drpc`, `prost`, `bytes`, and Tokio with `net`, `rt`,
-`macros`, and `time` enabled. Add build dependencies on `drpc-build` and
-`protoc-bin-vendored`. Until a release is published, point `drpc` and `drpc-build`
-at the corresponding directories in this checkout. The checked-in example
-manifest shows the complete dependency setup.
+Implement `greeter_drpc::Greeter`. Its `greet` method takes a typed request and
+`Ctx`, then returns a response or `Status`. Register the service in a `Mux`,
+wrap the router in `Arc`, and pass it with each accepted Tokio transport to
+`serve_connection`.
 
-Set deadlines or cancellation tokens with the generated client's
-`with_options(CallOptions)` method. For streaming services, see the four-shape
-fixture in `conformance/proto/echo.proto` and its implementation in
-`conformance/src/fixture.rs`. Raw streams and owned halves have documented
-drop behavior in the root README. For encrypted transports, run
-`cargo run -p drpc-conformance --example tls`; certificate verification stays
-enabled and TLS remains outside the core runtime dependency graph.
+The application owns the listener and connection tasks. To shut down, stop
+accepting, cancel `ServerOptions.shutdown` and await those tasks.
+
+## Make calls
+
+Connect a transport, call `Client::attach`, and give a clone to `GreeterClient`.
+Call `greet` with a borrowed request. Keep the raw connection handle for shutdown.
+Generated clients can share a connection, but calls queue because DRPC runs one
+RPC at a time on it.
+
+Use `with_options(CallOptions)` for deadlines and cancellation. For streaming,
+see [echo.proto](../conformance/proto/echo.proto) and its
+[implementation](../conformance/src/fixture.rs). The [main README](../README.md)
+explains stream and future drops.
+
+The example runs both endpoints in one process. TLS also works through the same
+transport API:
+
+```sh
+cargo run -p drpc-conformance --example tls
+```

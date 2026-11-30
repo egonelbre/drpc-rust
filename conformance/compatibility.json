@@ -18,5 +18,5 @@
   "verification_targets": ["linux", "macos", "windows"],
   "deviations_document": "docs/compatibility.md",
   "generated_source_changes_document": "CHANGELOG.md",
-  "verification_document": "docs/progress.md"
+  "verification_document": "docs/testing.md"
 }

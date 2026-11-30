@@ -5,8 +5,7 @@ Supports unary, client-streaming, server-streaming and bidirectional RPCs over
 any `AsyncRead + AsyncWrite` transport.
 
 Requires Rust 1.100 or newer. Not yet released. See the
-[compatibility notes](docs/compatibility.md) for the Go revision used in tests
-and [progress](docs/progress.md) for remaining work.
+[documentation](docs/README.md) for guides, compatibility notes and test results.
 
 ## Getting started
 
