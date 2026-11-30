@@ -44,7 +44,8 @@ impl Cancellation {
 pub struct ConnectionOptions {
     /// Maximum payload of one frame; checked before allocating its body.
     pub max_frame_size: usize,
-    /// Maximum reassembled message, metadata, or RPC path.
+    /// Maximum reassembled message, metadata, or RPC path. Must be at least
+    /// eight bytes to hold a status code even when its message is truncated.
     pub max_message_size: usize,
     /// Maximum retained unread wire bytes.
     pub max_buffered_bytes: usize,
@@ -90,6 +91,11 @@ impl Default for ConnectionOptions {
 }
 impl ConnectionOptions {
     pub(crate) fn limits(&self) -> Result<Limits, Error> {
+        if self.max_message_size < 8 {
+            return Err(Error::Configuration(
+                "message limit cannot hold a status code",
+            ));
+        }
         if self.open_capacity == 0
             || self.open_capacity > tokio::sync::Semaphore::MAX_PERMITS
             || self.cancel_write_timeout.is_zero()

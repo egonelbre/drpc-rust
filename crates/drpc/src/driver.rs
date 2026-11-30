@@ -391,20 +391,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 };
                 active.fatal |= fatal;
                 if let Some(kind) = send {
-                    let data = match result {
-                        Ok(Ok(())) => Bytes::new(),
-                        Ok(Err(mut status)) => {
-                            // Truncate rather than tear down the connection:
-                            // the peer could not accept a larger status anyway.
-                            let room = self.options.max_message_size.saturating_sub(8);
-                            status.message.truncate(room);
-                            status.encode()
-                        }
-                        Err(_) => Status::new(0, "handler panicked").encode(),
+                    let status = match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(status)) => Some(status),
+                        Err(_) => Some(Status::new(0, "handler panicked")),
                     };
-                    if data.len() > self.options.max_message_size {
-                        return Err(Error::Configuration("handler status limit exceeded"));
-                    }
+                    let data = if let Some(mut status) = status {
+                        // Validation reserves room for the code. Truncate all
+                        // status messages, including the panic response.
+                        status.message.truncate(self.options.max_message_size - 8);
+                        status.encode()
+                    } else {
+                        Bytes::new()
+                    };
                     active.setup = Some((kind, data));
                 }
             }

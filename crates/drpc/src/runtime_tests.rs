@@ -1296,6 +1296,11 @@ fn invalid_runtime_configuration_returns_errors_instead_of_panicking() {
     let _entered = runtime.enter();
     for options in [
         ConnectionOptions {
+            max_frame_size: 7,
+            max_message_size: 7,
+            ..Default::default()
+        },
+        ConnectionOptions {
             open_capacity: usize::MAX,
             ..Default::default()
         },
@@ -1308,6 +1313,7 @@ fn invalid_runtime_configuration_returns_errors_instead_of_panicking() {
             ..Default::default()
         },
     ] {
+        assert!(matches!(options.limits(), Err(Error::Configuration(_))));
         assert!(matches!(
             Client::attach(io(), options),
             Err(Error::Configuration(_))
@@ -2016,42 +2022,60 @@ async fn oversized_status_is_rejected_live_but_is_a_terminal_noop() {
 
 #[cfg(feature = "server")]
 #[tokio::test]
-async fn oversized_handler_status_is_truncated_to_the_message_limit() {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        let mut mux = Mux::new();
-        mux.register("/error", |_, _| async {
-            Err(Status::new(12, Bytes::from_static(&[42; 64])))
-        })
-        .unwrap();
-        let (io, peer) = tokio::io::duplex(256);
-        let server = tokio::spawn(serve_connection(
-            io,
-            Arc::new(mux),
-            ServerOptions {
-                connection: ConnectionOptions {
-                    max_frame_size: 64,
-                    max_message_size: 64,
-                    ..Default::default()
-                },
-                ..Default::default()
-            },
-        ));
-        let mut peer = Peer::new(peer);
-        peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/error"))
-            .await;
-        let error = peer.recv().await;
-        assert_eq!(error.kind, Kind::Error);
-        assert_eq!(error.data.len(), 64);
-        assert_eq!(Status::decode(&error.data), Status::new(12, vec![42; 56]));
-        // The connection stays usable for the next call.
-        peer.send(2, 1, Kind::Invoke, Bytes::from_static(b"/error"))
-            .await;
-        assert_eq!(peer.recv().await.kind, Kind::Error);
-        drop(peer);
-        server.await.unwrap().unwrap();
-    })
-    .await
-    .expect("status regression timed out");
+async fn handler_status_fits_small_message_limits() {
+    for maximum in [8, 9, 16, 24, 64] {
+        for panics in [false, true] {
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let mut mux = Mux::new();
+                mux.register("/error", move |_, _| async move {
+                    assert!(!panics, "test handler panic");
+                    Err(Status::new(12, Bytes::from_static(&[42; 64])))
+                })
+                .unwrap();
+                let (io, peer) = tokio::io::duplex(256);
+                let server = tokio::spawn(serve_connection(
+                    io,
+                    Arc::new(mux),
+                    ServerOptions {
+                        connection: ConnectionOptions {
+                            max_frame_size: maximum,
+                            max_message_size: maximum,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    },
+                ));
+                let mut peer = Peer::new(peer);
+                peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/error"))
+                    .await;
+                let error = peer.recv().await;
+                assert_eq!(error.kind, Kind::Error);
+                let mut expected = if panics {
+                    Status::new(0, "handler panicked")
+                } else {
+                    Status::new(12, Bytes::from_static(&[42; 64]))
+                };
+                expected.message.truncate(maximum - 8);
+                assert_eq!(Status::decode(&error.data), expected);
+                assert!(error.data.len() <= maximum);
+                if !panics {
+                    // Truncating an application error must preserve reuse.
+                    peer.send(2, 1, Kind::Invoke, Bytes::from_static(b"/error"))
+                        .await;
+                    assert_eq!(peer.recv().await.kind, Kind::Error);
+                    drop(peer);
+                    server.await.unwrap().unwrap();
+                } else {
+                    assert!(matches!(
+                        server.await.unwrap(),
+                        Err(Error::Protocol("handler panicked"))
+                    ));
+                }
+            })
+            .await
+            .expect("small handler status stalled");
+        }
+    }
 }
 
 #[tokio::test]
