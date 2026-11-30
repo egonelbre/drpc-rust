@@ -94,5 +94,5 @@ and cancellation timeouts to finish.
 Fairness does not verify Tokio wakeups or the driver's poll budget. Timeouts
 model eventual expiry, not elapsed milliseconds. Server handler cleanup,
 receive backpressure, supervisor abort, graceful shutdown, codecs, ID overflow
-and allocation limits are outside this model. Loom tests cover atomic ordering.
+and allocation limits are outside this model. Atomic ordering is not modeled.
 Rust trace replay is not implemented.

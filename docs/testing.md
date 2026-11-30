@@ -57,8 +57,8 @@ cargo test -p drpc-conformance --test stress --release --locked -- --ignored
 cargo bench -p drpc-conformance --bench resources --locked
 ```
 
-The later arm64 run did not repeat package/feature checks, Loom, adapter
-allocations, TLS or stress. Linux unary calls used 35 allocations and 12,319
+The later arm64 run did not repeat package/feature checks, adapter allocations,
+TLS or stress. Linux unary calls used 35 allocations and 12,319
 bytes, with 2,122 bytes retained after 1,000 calls. Framing, prepared rejected
 opens, warmed pool cycles and migration cycles allocated nothing. Raw HTTP
 unary used four allocations; 1,024 static streaming messages plus a trailer

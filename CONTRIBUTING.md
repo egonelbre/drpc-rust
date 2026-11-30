@@ -5,8 +5,8 @@ The Go reference revision and deliberate parser differences are recorded in
 `docs/compatibility.md`; follow `conformance/README.md` to build the oracle.
 
 Before committing a logical change, run its focused tests and build it. Run
-`cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `DRPC_INTEROP=required cargo test --workspace` before completing a slice.
+`cargo fmt --all --check`, `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`,
+and `DRPC_INTEROP=required cargo test --workspace --all-features --locked` before completing a slice.
 Keep network input bounded before allocation. Do not add unsafe code. New
 public async methods need cancellation/drop semantics and tests at the public
 API. Test short reads, short writes, zero progress and never-waking transports.
@@ -19,11 +19,6 @@ difference. Do not copy the 2022 prototype implementation.
 Commit conventions are in `AGENTS.md`. Keep each commit buildable and limited
 to one logical change. CI gates missing Go as a failure rather than a skip.
 
-Run the pool pending-call counter models with
-`RUSTFLAGS='--cfg drpc_loom' cargo test -p drpc --lib --features pool accounting::tests`.
-This substitutes Loom atomics in the implementation under test. Tokio notification
-and cancellation behavior are covered separately by paused-runtime tests.
-
 Run `python3 scripts/check-tla.py --download` for the bounded Rust driver TLA+
 model (Java required). It checks seven configurations and nine deliberately
 broken variants. See `conformance/tla/README.md` for the source mapping, fairness
@@ -35,7 +30,7 @@ avoid hosted compute costs. The runner keeps logs under `target/tla/`.
 After building the workspace with all features, run
 `python3 scripts/check-features.py` to check isolated consumer dependency graphs.
 It uses the workspace lockfile and local Cargo cache, without network access.
-The cases cover core default/minimal/stats/tracing, pool, migration, HTTP with
+The cases cover core default/minimal/stats, pool, migration, HTTP with
 and without JSON, and combined adapters. They check exact core features and keep
 known optional ecosystem, codegen and test dependencies out of minimal consumers.
 

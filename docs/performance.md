@@ -69,7 +69,7 @@ settings when comparing a change.
 | Allocations, both endpoints | 59 | 7 |
 | Allocated bytes, both endpoints | 14,479 | 3,558 pipe / 3,512 TCP |
 
-The later pool-feature run used 14,495 bytes with the same 59 allocations.
+The later run with pending-call accounting used 14,495 bytes with the same 59 allocations.
 Both retained 2,122 bytes after 1,000 calls. The Linux runs below used a later
 source revision and measured 35 allocations and 12,319 bytes per unary call.
 
