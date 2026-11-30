@@ -318,6 +318,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         cx.waker().wake_by_ref();
         Poll::Pending
     }
+    fn stop_reason(&self, reason: Error) -> Error {
+        if self.shutdown_deadline.is_some() {
+            Error::Shutdown
+        } else {
+            reason
+        }
+    }
     fn tick(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
         let reason = self.control.reason.get();
         let draining = self.shutdown_deadline.is_some();
@@ -404,11 +411,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
         if active.decision(StreamEvent::CancelTimer { expired }) == Effect::CancelTimedOut {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
-            return Err(if self.shutdown_deadline.is_some() {
-                Error::Shutdown
-            } else {
-                active.cancel_reason.clone().unwrap_or(Error::Cancelled)
-            });
+            let reason = active.cancel_reason.clone().unwrap_or(Error::Cancelled);
+            return Err(self.stop_reason(reason));
         }
         if active.cancel_reason.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
@@ -434,7 +438,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     grace: !self.options.soft_cancel_grace.is_zero(),
                 });
                 match decision {
-                    Effect::CancelBeforeInvoke | Effect::CancelTerminal | Effect::HardCancel => {
+                    Effect::CancelBeforeInvoke
+                    | Effect::CancelTerminal
+                    | Effect::HardCancel
+                    | Effect::CancelBusy => {
                         if decision != Effect::HardCancel {
                             active.report_cancel(
                                 &mut self.options.observer,
@@ -445,19 +452,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                                 },
                             );
                         }
-                        return Err(if self.shutdown_deadline.is_some() {
-                            Error::Shutdown
-                        } else {
-                            reason
-                        });
-                    }
-                    Effect::CancelBusy => {
-                        active.report_cancel(&mut self.options.observer, CancelOutcome::Busy);
-                        return Err(if self.shutdown_deadline.is_some() {
-                            Error::Shutdown
-                        } else {
-                            reason
-                        });
+                        return Err(self.stop_reason(reason));
                     }
                     Effect::SoftCancel => {}
                     _ => return Err(Error::Protocol("invalid cancellation decision")),
