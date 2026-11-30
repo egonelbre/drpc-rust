@@ -52,7 +52,7 @@ struct Active {
     recv_closed: bool,
     remote_stop: bool,
     abandoned: CancelWait,
-    cancel: CancelWait,
+    cancel: Option<CancelWait>,
     deadline: Option<Pin<Box<Sleep>>>,
     cancel_deadline: Option<Pin<Box<Sleep>>>,
     cancel_reason: Option<Error>,
@@ -389,7 +389,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && (active.state.terminal.get().is_none() || active.pending.is_some())
         {
             let reason = if active.abandoned.as_mut().poll(cx).is_ready()
-                || active.cancel.as_mut().poll(cx).is_ready()
+                || active
+                    .cancel
+                    .as_mut()
+                    .is_some_and(|cancel| cancel.as_mut().poll(cx).is_ready())
             {
                 Some(Error::Cancelled)
             } else if active
@@ -589,7 +592,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 recv_closed: false,
                 remote_stop: false,
                 abandoned,
-                cancel,
+                cancel: Some(cancel),
                 deadline: open
                     .options
                     .deadline
@@ -869,7 +872,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         self.last_stream = packet.id.stream;
         server.idle = None;
         let abandoned = Box::pin(state.cancel.clone().cancelled_owned());
-        let cancel = Box::pin(tokio_util::sync::CancellationToken::new().cancelled_owned());
         self.active = Some(Active {
             id: packet.id.stream,
             observed_start,
@@ -887,7 +889,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             recv_closed: false,
             remote_stop: false,
             abandoned,
-            cancel,
+            cancel: None,
             deadline: None,
             cancel_deadline: None,
             cancel_reason: None,
