@@ -93,24 +93,26 @@ pub(crate) fn append_bounded(
     max_size: usize,
     render: impl Fn(&mut dyn Write) -> io::Result<()>,
 ) -> io::Result<()> {
-    struct Count {
+    struct Limited<W> {
+        output: W,
         size: usize,
         limit: usize,
     }
-    impl Write for Count {
+    impl<W: Write> Write for Limited<W> {
         fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-            self.size = self
-                .size
-                .checked_add(input.len())
-                .filter(|n| *n <= self.limit)
-                .ok_or(io::ErrorKind::InvalidInput)?;
-            Ok(input.len())
+            if input.len() > self.limit - self.size {
+                return Err(io::ErrorKind::InvalidInput.into());
+            }
+            let written = self.output.write(input)?;
+            self.size += written;
+            Ok(written)
         }
         fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+            self.output.flush()
         }
     }
-    let mut count = Count {
+    let mut count = Limited {
+        output: io::sink(),
         size: 0,
         limit: max_size,
     };
@@ -118,31 +120,13 @@ pub(crate) fn append_bounded(
     output
         .try_reserve_exact(count.size)
         .map_err(|_| io::ErrorKind::OutOfMemory)?;
-    struct Bounded<'a> {
-        output: &'a mut Vec<u8>,
-        start: usize,
-        maximum: usize,
-    }
-    impl Write for Bounded<'_> {
-        fn write(&mut self, input: &[u8]) -> io::Result<usize> {
-            if input.len() > self.maximum - (self.output.len() - self.start) {
-                return Err(io::ErrorKind::InvalidInput.into());
-            }
-            self.output
-                .try_reserve(input.len())
-                .map_err(|_| io::ErrorKind::OutOfMemory)?;
-            self.output.extend_from_slice(input);
-            Ok(input.len())
-        }
-        fn flush(&mut self) -> io::Result<()> {
-            Ok(())
-        }
-    }
     let start = output.len();
-    let result = render(&mut Bounded {
-        output,
-        start,
-        maximum: max_size,
+    // The second pass cannot exceed the reserved capacity, even if a renderer
+    // changes its output between passes.
+    let result = render(&mut Limited {
+        output: &mut *output,
+        size: 0,
+        limit: count.size,
     });
     if result.is_err() {
         output.truncate(start);
