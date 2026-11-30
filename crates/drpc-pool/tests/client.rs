@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use drpc::{CallOptions, Cancellation, Client, ConnectionOptions, Error, Mux, ServerOptions};
+use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _};
 use drpc_pool::{Options, Pool};
 use std::{
     sync::{
@@ -37,13 +38,15 @@ async fn check_dial_cleanup() {
         ..CallOptions::default()
     };
     assert!(matches!(
-        client.unary("/wait", options, Bytes::new()).await,
+        client
+            .unary(Bytes::from_static(b"/wait"), options, Bytes::new())
+            .await,
         Err(Error::Deadline)
     ));
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     let cancel = Cancellation::new();
     let call = client.unary(
-        "/wait",
+        Bytes::from_static(b"/wait"),
         CallOptions {
             cancellation: cancel.clone(),
             ..CallOptions::default()
@@ -62,7 +65,9 @@ async fn check_dial_cleanup() {
         ..CallOptions::default()
     };
     assert!(matches!(
-        client.unary("/wait", options, Bytes::new()).await,
+        client
+            .unary(Bytes::from_static(b"/wait"), options, Bytes::new())
+            .await,
         Err(Error::Cancelled)
     ));
     assert_eq!(
@@ -73,7 +78,11 @@ async fn check_dial_cleanup() {
     assert!(
         tokio::time::timeout(
             Duration::from_millis(1),
-            client.unary("/wait", CallOptions::default(), Bytes::new())
+            client.unary(
+                Bytes::from_static(b"/wait"),
+                CallOptions::default(),
+                Bytes::new()
+            )
         )
         .await
         .is_err()
@@ -84,14 +93,14 @@ async fn check_dial_cleanup() {
         ..CallOptions::default()
     };
     assert!(matches!(
-        client.open("/wait", options).await,
+        client.open(Bytes::from_static(b"/wait"), options).await,
         Err(Error::Deadline)
     ));
     assert_eq!(drops.load(Ordering::SeqCst), 4);
     assert!(
         tokio::time::timeout(
             Duration::from_millis(1),
-            client.open("/wait", CallOptions::default())
+            client.open(Bytes::from_static(b"/wait"), CallOptions::default())
         )
         .await
         .is_err()
@@ -129,7 +138,10 @@ fn finish_reports_the_call_result_after_the_opening_runtime_shuts_down() {
         .unwrap();
     let mut stream = opener.block_on(async {
         let client = pool.get(1, |_| async { Ok(connection.clone()) });
-        client.open("/drain", CallOptions::default()).await.unwrap()
+        client
+            .open(Bytes::from_static(b"/drain"), CallOptions::default())
+            .await
+            .unwrap()
     });
     // Dropping the runtime drops the monitor task that would return the connection.
     drop(opener);

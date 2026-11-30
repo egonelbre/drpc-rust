@@ -89,15 +89,23 @@ where
             lease = self.inner.pool.acquire(self.inner.key.clone(), &self.inner.dial) => lease,
         }
     }
+}
 
+impl<K, F, Fut> drpc::RpcConnection for PooledClient<K, F>
+where
+    K: Eq + Clone + Send + Sync + 'static,
+    F: Fn(K) -> Fut + Send + Sync,
+    Fut: Future<Output = Result<Client, Error>> + Send,
+{
+    type Stream = PooledStream;
     /// Perform a unary RPC using a temporarily checked-out connection.
     /// Cancellation and deadlines cover dialing as well as the call. Dropping
     /// the future drops an in-progress dial or cancels an activated RPC through
     /// the underlying client; its connection returns after cleanup. A successful
     /// call returns its idle connection before this method completes.
-    pub async fn unary(
+    async fn unary(
         &self,
-        path: impl Into<Bytes>,
+        path: Bytes,
         options: CallOptions,
         message: Bytes,
     ) -> Result<Bytes, Error> {
@@ -117,11 +125,7 @@ where
     /// connection after cleanup. A monitor task on the current runtime performs
     /// that automatic return; if the runtime shuts down first, the connection is
     /// dropped instead.
-    pub async fn open(
-        &self,
-        path: impl Into<Bytes>,
-        options: CallOptions,
-    ) -> Result<PooledStream, Error> {
+    async fn open(&self, path: Bytes, options: CallOptions) -> Result<PooledStream, Error> {
         let lease = self.acquire(&options).await?;
         let stream = lease.client().open(path, options).await?;
         let (returned, receiver) = tokio::sync::watch::channel(false);
@@ -130,25 +134,5 @@ where
             let _ = returned.send(true);
         });
         Ok(PooledStream::new(stream, receiver))
-    }
-}
-
-impl<K, F, Fut> drpc::RpcConnection for PooledClient<K, F>
-where
-    K: Eq + Clone + Send + Sync + 'static,
-    F: Fn(K) -> Fut + Send + Sync,
-    Fut: Future<Output = Result<Client, Error>> + Send,
-{
-    type Stream = PooledStream;
-    async fn open(&self, path: Bytes, options: CallOptions) -> Result<PooledStream, Error> {
-        self.open(path, options).await
-    }
-    async fn unary(
-        &self,
-        path: Bytes,
-        options: CallOptions,
-        message: Bytes,
-    ) -> Result<Bytes, Error> {
-        self.unary(path, options, message).await
     }
 }

@@ -3,6 +3,7 @@ use drpc::{
     CallOptions, Client, ConnectionOptions, Mux, ServerOptions, Status,
     observe::{Event, Observer},
 };
+use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _};
 use drpc_pool::{Options, Pool, PooledStream};
 use std::{
     sync::{
@@ -83,8 +84,12 @@ pub async fn exercise(events: &[u8]) {
             let client = pool.get((event >> 5) % 3, dial);
             match event % 10 {
                 0 => {
-                    streams[slot] =
-                        Some(client.open("/echo", CallOptions::default()).await.unwrap());
+                    streams[slot] = Some(
+                        client
+                            .open(Bytes::from_static(b"/echo"), CallOptions::default())
+                            .await
+                            .unwrap(),
+                    );
                 }
                 1 => {
                     if let Some(stream) = &mut streams[slot] {
@@ -117,7 +122,11 @@ pub async fn exercise(events: &[u8]) {
                     let message = Bytes::from_static(b"reuse");
                     assert_eq!(
                         client
-                            .unary("/echo", CallOptions::default(), message.clone())
+                            .unary(
+                                Bytes::from_static(b"/echo"),
+                                CallOptions::default(),
+                                message.clone()
+                            )
                             .await
                             .unwrap(),
                         message

@@ -2,7 +2,7 @@
 //! concurrency. Checked-out connections are owned by the caller until returned.
 //!
 //! Prefer [`Pool::get`] for a logical client that acquires and returns connections
-//! around calls. [`PooledStream::finish`] also waits for its connection to return
+//! around calls. [`RpcRecv::finish`](drpc::RpcRecv::finish) also waits for its connection to return
 //! to the cache. The lower-level [`Pool::take`] and [`Pool::put`] methods let the
 //! application manage that ownership explicitly, as this cache-only example shows:
 //!

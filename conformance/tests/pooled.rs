@@ -1,5 +1,6 @@
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Error, ServerOptions};
+use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _, RpcStream as _};
 use drpc_pool::{Options, Pool};
 use std::{
     sync::{
@@ -49,7 +50,10 @@ async fn contending_pooled_streams_survive_concurrent_cache_clear() {
             workers.spawn(async move {
                 for iteration in 0..32u8 {
                     let message = Bytes::from(vec![worker, iteration]);
-                    let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
+                    let mut stream = client
+                        .open(Bytes::from_static(b"/echo"), CallOptions::default())
+                        .await
+                        .unwrap();
                     stream.send(message.clone()).await.unwrap();
                     assert_eq!(stream.recv().await.unwrap(), Some(message));
                     if iteration % 3 == 0 {
@@ -125,7 +129,7 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
         let cancellation = drpc::Cancellation::new();
         let first = client
             .open(
-                "/echo",
+                Bytes::from_static(b"/echo"),
                 CallOptions {
                     cancellation: cancellation.clone(),
                     ..Default::default()
@@ -133,7 +137,10 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
             )
             .await
             .unwrap();
-        let second = client.open("/echo", CallOptions::default()).await.unwrap();
+        let second = client
+            .open(Bytes::from_static(b"/echo"), CallOptions::default())
+            .await
+            .unwrap();
         assert_eq!(
             dials.load(Ordering::SeqCst),
             2,
@@ -154,7 +161,7 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
         assert_eq!(
             client
                 .unary(
-                    "/echo",
+                    Bytes::from_static(b"/echo"),
                     CallOptions::default(),
                     Bytes::from_static(b"reuse")
                 )
@@ -167,7 +174,11 @@ async fn pooled_stream_finish_returns_before_reuse_and_halves_are_owned() {
         second.cancel();
         assert!(matches!(second.finish().await, Err(Error::Cancelled)));
         client
-            .unary("/echo", CallOptions::default(), Bytes::new())
+            .unary(
+                Bytes::from_static(b"/echo"),
+                CallOptions::default(),
+                Bytes::new(),
+            )
             .await
             .unwrap();
         assert_eq!(dials.load(Ordering::SeqCst), 2);
@@ -200,7 +211,10 @@ async fn dropped_finish_wait_and_last_half_still_return_the_connection() {
         .unwrap();
         pool.put(1, transport.clone());
         let client = pool.get(1, |_| async { panic!("unexpected dial") });
-        let stream = client.open("/echo", CallOptions::default()).await.unwrap();
+        let stream = client
+            .open(Bytes::from_static(b"/echo"), CallOptions::default())
+            .await
+            .unwrap();
         assert!(
             tokio::time::timeout(Duration::from_millis(1), stream.finish())
                 .await
@@ -263,7 +277,11 @@ async fn dropping_pooled_unary_cancels_and_returns_after_cleanup() {
         let pool = Pool::new(Options::default()).unwrap();
         pool.put(1, transport.clone());
         let client = pool.get(1, |_| async { panic!("unexpected dial") });
-        let mut call = Box::pin(client.unary("/wait", CallOptions::default(), Bytes::new()));
+        let mut call = Box::pin(client.unary(
+            Bytes::from_static(b"/wait"),
+            CallOptions::default(),
+            Bytes::new(),
+        ));
         tokio::select! {
             _ = entered.notified() => {},
             result = &mut call => panic!("waiting call finished early: {result:?}"),
@@ -309,7 +327,7 @@ async fn logical_clients_share_cache_but_not_close_state() {
             assert_eq!(
                 client
                     .unary(
-                        "/echo",
+                        Bytes::from_static(b"/echo"),
                         CallOptions::default(),
                         Bytes::from_static(b"pooled")
                     )
@@ -324,12 +342,20 @@ async fn logical_clients_share_cache_but_not_close_state() {
         assert!(!second.is_closed());
         assert!(matches!(
             first
-                .unary("/echo", CallOptions::default(), Bytes::new())
+                .unary(
+                    Bytes::from_static(b"/echo"),
+                    CallOptions::default(),
+                    Bytes::new()
+                )
                 .await,
             Err(Error::Closed)
         ));
         second
-            .unary("/echo", CallOptions::default(), Bytes::new())
+            .unary(
+                Bytes::from_static(b"/echo"),
+                CallOptions::default(),
+                Bytes::new(),
+            )
             .await
             .unwrap();
         assert_eq!(dials.load(Ordering::SeqCst), 1);
@@ -376,7 +402,11 @@ async fn closing_logical_handle_does_not_interrupt_started_call() {
         let client = pool.get(1, |_| async { panic!("unexpected dial") });
         let call = async {
             client
-                .unary("/wait", CallOptions::default(), Bytes::new())
+                .unary(
+                    Bytes::from_static(b"/wait"),
+                    CallOptions::default(),
+                    Bytes::new(),
+                )
                 .await
         };
         let close = async {

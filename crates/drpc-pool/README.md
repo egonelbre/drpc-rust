@@ -68,3 +68,7 @@ and acquire/drop cycles allocate nothing. Check with:
 ```sh
 cargo bench -p drpc-pool --bench allocations
 ```
+
+Direct calls use the `drpc::RpcConnection`, `RpcStream`, `RpcSend` and `RpcRecv`
+traits. Import the traits for the operations you call; generated clients already
+use them. Pooled `finish()` also waits for the connection to return to its cache.

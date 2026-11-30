@@ -1,3 +1,4 @@
+use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _};
 mod support;
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Mux, RawStream, ServerOptions, Status};
@@ -108,13 +109,17 @@ async fn compare_logical(vector: &LogicalVector) {
             "created" => {}
             "unary" => {
                 error = handles[step.handle]
-                    .unary("/echo", CallOptions::default(), Bytes::new())
+                    .unary(
+                        Bytes::from_static(b"/echo"),
+                        CallOptions::default(),
+                        Bytes::new(),
+                    )
                     .await
                     .is_err();
             }
             "open" => {
                 match handles[step.handle]
-                    .open("/echo", CallOptions::default())
+                    .open(Bytes::from_static(b"/echo"), CallOptions::default())
                     .await
                 {
                     Ok(stream) => {
@@ -236,7 +241,11 @@ async fn compare(vector: &Vector) {
                     // Ask the actual transport for its identity rather than
                     // inferring which cache entry should have been selected.
                     let id = client
-                        .unary("/id", CallOptions::default(), Bytes::new())
+                        .unary(
+                            Bytes::from_static(b"/id"),
+                            CallOptions::default(),
+                            Bytes::new(),
+                        )
                         .await
                         .unwrap();
                     taken = std::str::from_utf8(&id).unwrap().parse().unwrap();
