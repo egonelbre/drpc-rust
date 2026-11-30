@@ -441,7 +441,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     #[cfg(any(unix, windows))]
     async fn accept_retries_resets_and_backs_off_exhaustion() {
-        use io::ErrorKind::*;
+        use io::ErrorKind::{ConnectionAborted, ConnectionReset, Interrupted, PermissionDenied};
         #[cfg(unix)]
         let codes = [24, 23];
         #[cfg(windows)]
