@@ -23,7 +23,6 @@ CASES = [
     ("core default", [("drpc", [], True)], {"default", "server"}, set()),
     ("core minimal", [("drpc", [], False)], set(), set()),
     ("core stats", [("drpc", ["stats"], False)], {"stats"}, set()),
-    ("core tracing", [("drpc", ["tracing"], False)], {"tracing"}, {"tracing", "tracing-core"}),
     ("pool", [("drpc-pool", [], True)], {"pool"}, {"drpc-pool"}),
     ("migration", [("drpc-migrate", [], True)], None, {"drpc-migrate"}),
     ("HTTP binary", [("drpc-http", [], True)], set(), HTTP),

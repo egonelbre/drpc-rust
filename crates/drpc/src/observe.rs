@@ -89,48 +89,6 @@ pub trait Observer: Debug + Send + Sync + 'static {
     fn event(&self, event: &Event<'_>);
 }
 
-/// Structured `tracing` events, enabled by the optional `tracing` feature.
-/// Supply an application-assigned connection ID for correlation. This sink
-/// records success/failure but omits error text, message bodies and metadata.
-#[cfg(feature = "tracing")]
-#[derive(Debug)]
-pub struct TracingObserver {
-    /// Application-assigned connection identifier.
-    pub connection: u64,
-}
-
-#[cfg(feature = "tracing")]
-impl Observer for TracingObserver {
-    fn event(&self, event: &Event<'_>) {
-        let connection = self.connection;
-        match event {
-            Event::Connected => tracing::debug!(target: "drpc", connection, "connected"),
-            Event::CallStarted { stream, path, role } => {
-                tracing::debug!(target: "drpc", connection, stream, ?role, path = std::str::from_utf8(path).ok(), "call started");
-            }
-            Event::CallFinished {
-                stream,
-                result,
-                elapsed,
-            } => {
-                tracing::debug!(target: "drpc", connection, stream, success = result.is_ok(), code = result.as_ref().err().map_or(0, Error::code), ?elapsed, "call finished");
-            }
-            Event::SoftCancelled { stream, outcome } => {
-                tracing::debug!(target: "drpc", connection, stream, ?outcome, "soft cancel");
-            }
-            Event::Read { bytes } => {
-                tracing::trace!(target: "drpc", connection, bytes, "read");
-            }
-            Event::Written { bytes } => {
-                tracing::trace!(target: "drpc", connection, bytes, "written");
-            }
-            Event::Disconnected { .. } => {
-                tracing::debug!(target: "drpc", connection, "disconnected");
-            }
-        }
-    }
-}
-
 pub(crate) fn emit(observer: &mut Option<Arc<dyn Observer>>, event: Event<'_>) {
     if let Some(sink) = observer.as_ref()
         && std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sink.event(&event))).is_err()

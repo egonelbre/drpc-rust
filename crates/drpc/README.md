@@ -19,7 +19,7 @@ Continue receiving or cancel the call; `finish()` does not drain messages.
 Sends, local cancellation and deadlines still run while receiving is blocked.
 
 The default `server` feature includes routing and server support. Disable it
-for a client-only build. `stats` and `tracing` are optional. Pooling, HTTP and
+for a client-only build. `stats` is optional. Pooling, HTTP and
 migration routing have separate crates; the core has no protobuf dependency.
 
 Requires Rust 1.100 or newer. Not yet released. Licensed under MIT.
