@@ -2,7 +2,7 @@ use crate::{PrefixReader, Probe};
 use std::{
     collections::HashMap,
     io,
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
     time::Duration,
 };
 use tokio::{
@@ -49,7 +49,7 @@ impl<T, const N: usize> State<T, N> {
         permit: mpsc::Permit<'_, PrefixReader<T, N>>,
         io: PrefixReader<T, N>,
     ) -> io::Result<()> {
-        let _delivery = self.delivery.lock().unwrap();
+        let _delivery = self.delivery.lock().unwrap_or_else(PoisonError::into_inner);
         if self.closed.is_cancelled() {
             return Err(closed());
         }
@@ -67,14 +67,18 @@ struct Owner<T, const N: usize> {
 impl<T, const N: usize> Owner<T, N> {
     fn close(&self) {
         self.state.closed.cancel();
-        let delivery = self.state.delivery.lock().unwrap();
-        let mut receiver = self.receiver.lock().unwrap();
+        let delivery = self
+            .state
+            .delivery
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let mut receiver = self.receiver.lock().unwrap_or_else(PoisonError::into_inner);
         receiver.close();
         while receiver.try_recv().is_ok() {}
         drop(receiver);
         drop(delivery);
         if let Some(router) = self.router.upgrade() {
-            let mut routes = router.routes.lock().unwrap();
+            let mut routes = router.routes.lock().unwrap_or_else(PoisonError::into_inner);
             if routes
                 .get(&self.key)
                 .is_some_and(|entry| Arc::ptr_eq(&entry.state, &self.state))
@@ -102,7 +106,12 @@ struct Inner<T, const N: usize> {
 impl<T, const N: usize> Drop for Inner<T, N> {
     fn drop(&mut self) {
         self.closed.cancel();
-        for entry in self.routes.get_mut().unwrap().values() {
+        for entry in self
+            .routes
+            .get_mut()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+        {
             if let Some(owner) = entry.owner.upgrade() {
                 owner.close();
             }
@@ -142,7 +151,11 @@ impl<T, const N: usize> Route<T, N> {
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let mut receiver = self.owner.receiver.lock().unwrap();
+                let mut receiver = self
+                    .owner
+                    .receiver
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if self.closed.is_cancelled() || self.owner.state.closed.is_cancelled() {
                     return Err(stopped());
                 }
@@ -212,7 +225,11 @@ impl<T, const N: usize> Router<T, N> {
         Ok((router, default))
     }
     fn register_key(&self, key: Option<[u8; N]>) -> io::Result<Route<T, N>> {
-        let mut routes = self.inner.routes.lock().unwrap();
+        let mut routes = self
+            .inner
+            .routes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         if self.inner.closed.is_cancelled() {
             return Err(closed());
         }
@@ -263,7 +280,7 @@ impl<T, const N: usize> Router<T, N> {
             .inner
             .routes
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .values()
             .filter_map(|entry| entry.owner.upgrade())
             .collect();
@@ -287,7 +304,11 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
             let prefix = *probe.read_prefix().await?;
             drop(reading);
             let (state, matched) = {
-                let routes = self.inner.routes.lock().unwrap();
+                let routes = self
+                    .inner
+                    .routes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
                 if let Some(entry) = routes.get(&Some(prefix)) {
                     (entry.state.clone(), true)
                 } else {
@@ -448,6 +469,29 @@ mod tests {
                 .kind(),
             PermissionDenied
         );
+    }
+
+    #[tokio::test]
+    async fn poisoned_route_locks_do_not_stop_delivery_or_close() {
+        use tokio::io::AsyncWriteExt;
+        let (router, route) =
+            Router::<tokio::io::DuplexStream, 1>::new(Options::default()).unwrap();
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _routes = router.inner.routes.lock().unwrap();
+            let _delivery = route.owner.state.delivery.lock().unwrap();
+            let _receiver = route.owner.receiver.lock().unwrap();
+            panic!("poison route locks");
+        }));
+        let (io, mut peer) = tokio::io::duplex(8);
+        peer.write_all(b"x").await.unwrap();
+        router.dispatch(io).await.unwrap();
+        let mut accepted = route.accept().await.unwrap();
+        let mut byte = [0];
+        accepted.read_exact(&mut byte).await.unwrap();
+        assert_eq!(&byte, b"x");
+        router.register(*b"d").unwrap();
+        router.close();
+        assert!(route.accept().await.is_err());
     }
 
     #[tokio::test]

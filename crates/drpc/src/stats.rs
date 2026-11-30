@@ -11,7 +11,7 @@ use bytes::Bytes;
 use std::{
     collections::HashMap,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
     },
 };
@@ -63,7 +63,7 @@ impl Stats {
     pub(crate) fn for_rpc(&self, path: &Bytes) -> Arc<Counters> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .entry(path.clone())
             .or_default()
             .clone()
@@ -72,7 +72,7 @@ impl Stats {
     pub fn get(&self, path: &[u8]) -> Option<Snapshot> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .get(path)
             .map(|counter| counter.snapshot())
     }
@@ -81,7 +81,7 @@ impl Stats {
     pub fn snapshot(&self) -> HashMap<Bytes, Snapshot> {
         self.0
             .lock()
-            .unwrap()
+            .unwrap_or_else(PoisonError::into_inner)
             .iter()
             .map(|(path, counter)| (path.clone(), counter.snapshot()))
             .collect()
@@ -91,6 +91,26 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn poisoned_collection_retains_existing_counters() {
+        let stats = Stats::default();
+        let path = Bytes::from_static(b"/rpc");
+        stats.for_rpc(&path).add_read(7);
+        let _ = std::panic::catch_unwind(|| {
+            let _guard = stats.0.lock().unwrap();
+            panic!("poison the stats lock");
+        });
+        stats.for_rpc(&path).add_written(3);
+        assert_eq!(
+            stats.get(&path),
+            Some(Snapshot {
+                read: 7,
+                written: 3
+            })
+        );
+        assert_eq!(stats.snapshot().len(), 1);
+    }
+
     #[test]
     fn counters_wrap_like_go_and_snapshot_does_not_reset() {
         let counters = Counters::default();
