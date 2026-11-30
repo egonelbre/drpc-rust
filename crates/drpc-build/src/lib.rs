@@ -25,25 +25,16 @@ pub use generate::{generate_service, generate_service_with_http};
 
 /// A Prost service generator. Message generation remains owned by Prost.
 #[derive(Default)]
-pub struct ServiceGenerator(Vec<prost_build::Service>);
+pub struct ServiceGenerator {
+    pending: Vec<prost_build::Service>,
+    http: bool,
+}
 impl prost_build::ServiceGenerator for ServiceGenerator {
     fn generate(&mut self, service: prost_build::Service, _buffer: &mut String) {
-        self.0.push(service);
+        self.pending.push(service);
     }
     fn finalize_package(&mut self, package: &str, buffer: &mut String) {
-        finalize_package(&mut self.0, package, buffer, false);
-    }
-}
-/// Opt-in generator that also emits direct HTTP registration. Generated code
-/// additionally depends on `drpc-http`; the default generator is unchanged.
-#[derive(Default)]
-pub struct HttpServiceGenerator(Vec<prost_build::Service>);
-impl prost_build::ServiceGenerator for HttpServiceGenerator {
-    fn generate(&mut self, service: prost_build::Service, _buffer: &mut String) {
-        self.0.push(service);
-    }
-    fn finalize_package(&mut self, package: &str, buffer: &mut String) {
-        finalize_package(&mut self.0, package, buffer, true);
+        finalize_package(&mut self.pending, package, buffer, self.http);
     }
 }
 // Services are generated once the whole package is known, so their module
@@ -79,7 +70,10 @@ fn finalize_package(
 /// a message-specific JSON codec when calling the generated `register_http`.
 pub fn configure_http() -> prost_build::Config {
     let mut config = prost_build::Config::new();
-    config.service_generator(Box::<HttpServiceGenerator>::default());
+    config.service_generator(Box::new(ServiceGenerator {
+        http: true,
+        ..ServiceGenerator::default()
+    }));
     config
 }
 /// Return a normal Prost Config with DRPC service generation installed.
