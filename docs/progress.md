@@ -775,3 +775,17 @@ runtime changes. Server registration/context docs now explain why a handler
 that stops receiving must not wait only for peer cancellation. Required-Go
 workspace tests, workspace Clippy, formatting and strict core rustdoc pass.
 No changes from this work remain in the Go repository.
+
+
+A TLA+ model now covers the Rust client driver's admission,
+accepted-command ownership, first terminal result, frame integrity, soft/hard
+cancellation and completion after flush or transport teardown. Seven finite
+configurations passed, exploring 673,141 distinct states summed across cases;
+nine deliberate mutations failed their required checks. The stalled cases reach
+partial frames and pending flushes, including a targeted missing Cancel-flush
+timeout. The runner pins and verifies TLC and CI retains logs and counterexamples.
+Required-Go workspace tests, formatting, Clippy and actionlint pass locally.
+`tla-verification.md` records exact hashes, results and the manual source mapping.
+This is a bounded abstraction, not an implementation proof. Receive buffering,
+server handler cleanup, concrete scheduler behavior and Rust trace replay remain
+outside its scope. No runtime changes or Go repository changes were needed.

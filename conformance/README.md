@@ -47,6 +47,14 @@ Go has no public terminal-reason accessor. After receive EOF, send/receive
 outcomes can mask the exact terminal status, so Rust's separate first-terminal
 `finish()` assertions remain required; this oracle does not replace them.
 
+The [Rust driver TLA+ model](tla/README.md) separately checks bounded admission,
+accepted-send ownership, cancellation, frame boundaries and finish/reuse ordering.
+Run `python3 scripts/check-tla.py --download` with Java installed. Its seven
+positive configurations and nine negative checks describe Rust's single driver,
+not Go's goroutines. The source mapping is manual; these results complement the
+executable tests and do not establish implementation refinement. See the
+[recorded verification](../docs/tla-verification.md) for exact scope and results.
+
 The pool oracle runs 100 operations for each of 16 global/per-key limit
 combinations, including disabled and unlimited caching. The pinned Go cache
 chooses connections and evicts them; test connections supply only readiness and
