@@ -23,7 +23,9 @@ RUSTFLAGS='--cfg drpc_loom' cargo test -p drpc --lib --features pool accounting:
 
 Tokio tests separately control time, short I/O, blocked flushes and task cleanup.
 CI runs ordinary tests on Linux, macOS and Windows. Scheduled jobs repeat
-lifecycle tests 20 times and run longer fuzz and stress tests. TLA+ runs locally.
+lifecycle tests 20 times and run stress tests. The separate GitHub fuzzing
+workflow runs only on demand; see [fuzzing](../fuzz/README.md#runs).
+TLA+ runs locally.
 
 ## Recorded platform runs
 
