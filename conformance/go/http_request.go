@@ -41,7 +41,7 @@ func httpRequestVectors() {
 		cases = append(cases, input{"application/grpc-web+proto", body})
 		cases = append(cases, input{"application/grpc-web-text+proto", []byte(base64.StdEncoding.EncodeToString(body))})
 	}
-	for _, text := range []string{"AAAAAA", "AAAAAA=", "AAAA A==", "\tAAAAAA=", "!!!!AAAA", "AA==", "\r\nAAAA\nAAA=\r\n", "AAAAAAB=", "AAAAAAA=tail", "AAAAAAA=!", "AAAAAAA=AAAA", "AAAAAAA=\r\n"} {
+	for _, text := range []string{"AAAAAAc=cGF5bG9hZA==", "AAAAAA", "AAAAAA=", "AAAA A==", "\tAAAAAA=", "!!!!AAAA", "AA==", "\r\nAAAA\nAAA=\r\n", "AAAAAAB=", "AAAAAAA=tail", "AAAAAAA=!", "AAAAAAA=AAAA", "AAAAAAA=\r\n"} {
 		cases = append(cases, input{"application/grpc-web-text+proto", []byte(text)})
 	}
 	for _, c := range cases {

@@ -109,5 +109,5 @@ async fn http_request_matches_pinned_go() {
         }
         count += 1;
     }
-    assert_eq!(count, 260);
+    assert_eq!(count, 265);
 }

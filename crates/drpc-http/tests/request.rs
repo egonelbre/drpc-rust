@@ -37,6 +37,31 @@ async fn partial_header_payload_and_text_quartets_survive_cancellation() {
 }
 
 #[tokio::test]
+async fn text_accepts_separately_padded_header_and_payload() {
+    use base64::{Engine as _, engine::general_purpose::STANDARD};
+    for payload in [b"payload".as_slice(), b"x", b"longer padded payload"] {
+        let frame = Frame::message(payload).unwrap();
+        let wire = format!(
+            "{}{}",
+            STANDARD.encode(frame.header()),
+            STANDARD.encode(payload)
+        );
+        for split in 1..wire.len() {
+            let (mut sender, input) = tokio::io::duplex(128);
+            let mut reader = RequestReader::new(input, grpc(true), Limits::default());
+            sender.write_all(&wire.as_bytes()[..split]).await.unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), reader.read())
+                    .await
+                    .is_err()
+            );
+            sender.write_all(&wire.as_bytes()[split..]).await.unwrap();
+            assert_eq!(reader.read().await.unwrap().unwrap(), payload);
+        }
+    }
+}
+
+#[tokio::test]
 async fn twirp_waits_for_eof_and_rejects_oversize_instead_of_truncating() {
     let (mut sender, input) = tokio::io::duplex(64);
     let mut reader = RequestReader::new(

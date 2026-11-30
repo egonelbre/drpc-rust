@@ -38,6 +38,8 @@ impl Default for Limits {
 /// grpc-web ignores flags and trailing frames, matching Go's unary/server-stream
 /// request contract. This reader is not a client-streaming decoder. Text input
 /// ignores CR/LF and accepts nonzero padding bits like Go's standard decoder.
+/// Padded base64 segments may be concatenated, including a separately encoded
+/// header and payload.
 /// A text buffer may read ahead; `into_inner` does not replay those bytes.
 pub struct RequestReader<R> {
     input: Input<R>,
@@ -203,8 +205,7 @@ impl<R> Text<R> {
             raw: [0; 1024],
             start: 0,
             end: 0,
-            // One byte past the cap tells EOF at the cap apart from overrun.
-            remaining: remaining.saturating_add(1),
+            remaining,
             quartet: [0; 4],
             used: 0,
             decoded: [0; 3],
@@ -238,11 +239,13 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
             if this.ended || out.remaining() == 0 {
                 return Poll::Ready(Ok(()));
             }
+            // Drain decoded bytes before decoding directly into the caller's
+            // buffer; otherwise the fast path could reorder those bytes.
+            debug_assert_eq!(this.decoded_start, this.decoded_end);
             if this.start == this.end {
-                if this.remaining == 0 {
-                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
-                }
-                let n = this.raw.len().min(this.remaining);
+                // At the cap, read one byte only to distinguish EOF from an
+                // overrun. That byte is never passed to the decoder.
+                let n = this.raw.len().min(this.remaining.max(1));
                 let mut buffer = ReadBuf::new(&mut this.raw[..n]);
                 match Pin::new(&mut this.inner).poll_read(cx, &mut buffer) {
                     Poll::Pending if out.filled().len() > filled => return Poll::Ready(Ok(())),
@@ -252,7 +255,6 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                 }
                 this.end = buffer.filled().len();
                 this.start = 0;
-                this.remaining -= this.end;
                 if this.end == 0 {
                     if this.used != 0 {
                         return Poll::Ready(Err(io::ErrorKind::UnexpectedEof.into()));
@@ -261,12 +263,12 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                     return Poll::Ready(Ok(()));
                 }
                 if this.remaining == 0 {
-                    this.end -= 1;
-                    continue;
+                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
                 }
+                this.remaining -= this.end;
             }
-            // Decode whole quartets straight into the caller's buffer. Padding
-            // ends the stream, so stop after the first padded quartet.
+            // Decode whole quartets straight into the caller's buffer. A batch
+            // ends at padding, but the next batch may start another segment.
             let raw = &this.raw[this.start..this.end];
             let run = raw
                 .iter()
@@ -284,7 +286,6 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                 };
                 out.advance(n);
                 this.start += run;
-                this.ended = raw[run - 1] == b'=';
                 continue;
             }
             let byte = raw[0];
@@ -301,7 +302,6 @@ impl<R: AsyncRead + Unpin> AsyncRead for Text<R> {
                 };
                 this.decoded_start = 0;
                 this.used = 0;
-                this.ended = this.quartet[3] == b'=';
             }
         }
         if out.filled().len() > filled {

@@ -107,6 +107,18 @@ fuzz_target!(|data: &[u8]| {
                 .write_to(&mut encoded, true)
                 .unwrap();
             assert_eq!(read(&encoded, text, chunk).await.unwrap().unwrap(), data);
+            // grpc-web-text can concatenate independently padded segments.
+            use base64::{Engine as _, engine::general_purpose::STANDARD};
+            let frame = Frame::message(data).unwrap();
+            let mut segments = STANDARD.encode(frame.header());
+            STANDARD.encode_string(data, &mut segments);
+            assert_eq!(
+                read(segments.as_bytes(), text, chunk)
+                    .await
+                    .unwrap()
+                    .unwrap(),
+                data
+            );
         })
     });
 });

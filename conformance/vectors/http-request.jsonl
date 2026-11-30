@@ -198,6 +198,11 @@
 {"content_type":"application/grpc-web-text+proto","input":"2f7741414141413d","chunk":3,"error":false,"message":""}
 {"content_type":"application/grpc-web-text+proto","input":"2f7741414141413d","chunk":5,"error":false,"message":""}
 {"content_type":"application/grpc-web-text+proto","input":"2f7741414141413d","chunk":1024,"error":false,"message":""}
+{"content_type":"application/grpc-web-text+proto","input":"414141414141633d63474635624739685a413d3d","chunk":1,"error":false,"message":"7061796c6f6164"}
+{"content_type":"application/grpc-web-text+proto","input":"414141414141633d63474635624739685a413d3d","chunk":2,"error":false,"message":"7061796c6f6164"}
+{"content_type":"application/grpc-web-text+proto","input":"414141414141633d63474635624739685a413d3d","chunk":3,"error":false,"message":"7061796c6f6164"}
+{"content_type":"application/grpc-web-text+proto","input":"414141414141633d63474635624739685a413d3d","chunk":5,"error":false,"message":"7061796c6f6164"}
+{"content_type":"application/grpc-web-text+proto","input":"414141414141633d63474635624739685a413d3d","chunk":1024,"error":false,"message":"7061796c6f6164"}
 {"content_type":"application/grpc-web-text+proto","input":"414141414141","chunk":1,"error":true,"message":""}
 {"content_type":"application/grpc-web-text+proto","input":"414141414141","chunk":2,"error":true,"message":""}
 {"content_type":"application/grpc-web-text+proto","input":"414141414141","chunk":3,"error":true,"message":""}
