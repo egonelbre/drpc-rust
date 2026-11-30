@@ -432,11 +432,9 @@ name = "drpc-migrate"
 version = "0.1.0"
 dependencies = [
  "bytes",
- "libc",
  "stats_alloc",
  "tokio",
  "tokio-util",
- "windows-sys 0.61.2",
 ]
 
 [[package]]

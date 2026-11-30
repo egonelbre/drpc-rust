@@ -397,9 +397,9 @@ async fn accept_retry<T, F: Future<Output = io::Result<T>>>(
 
 fn descriptor_exhausted(error: &io::Error) -> bool {
     #[cfg(unix)]
-    let codes = [libc::EMFILE, libc::ENFILE].as_slice();
+    let codes = [24, 23].as_slice(); // EMFILE, ENFILE on Linux, macOS and BSD.
     #[cfg(windows)]
-    let codes = [windows_sys::Win32::Networking::WinSock::WSAEMFILE].as_slice();
+    let codes = [10024].as_slice(); // WSAEMFILE.
     #[cfg(not(any(unix, windows)))]
     let codes: &[i32] = &[];
     error
@@ -421,9 +421,9 @@ mod tests {
     async fn accept_retries_resets_and_backs_off_exhaustion() {
         use io::ErrorKind::*;
         #[cfg(unix)]
-        let codes = [libc::EMFILE, libc::ENFILE];
+        let codes = [24, 23];
         #[cfg(windows)]
-        let codes = [windows_sys::Win32::Networking::WinSock::WSAEMFILE; 2];
+        let codes = [10024; 2];
         let mut results = [
             Err(ConnectionAborted.into()),
             Err(ConnectionReset.into()),
