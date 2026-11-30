@@ -2179,8 +2179,6 @@ async fn oversized_metadata_does_not_write_or_consume_a_stream_id() {
     .await
     .expect("metadata rejection leaked the connection permit");
 }
-
-#[cfg(feature = "pool")]
 #[tokio::test(start_paused = true)]
 async fn idle_waiters_wait_for_cancel_flush_and_release_only_once() {
     tokio::time::timeout(Duration::from_secs(2), async {
@@ -2249,8 +2247,6 @@ async fn idle_waiters_wait_for_cancel_flush_and_release_only_once() {
     .await
     .expect("idle accounting or wakeup leaked");
 }
-
-#[cfg(feature = "pool")]
 #[tokio::test(start_paused = true)]
 async fn rejected_and_abandoned_opens_release_idle_accounting() {
     tokio::time::timeout(Duration::from_secs(1), async {
@@ -2364,7 +2360,6 @@ async fn terminal_results_do_not_release_a_pending_flush() {
                         .await
                         .is_err()
                     );
-                    #[cfg(feature = "pool")]
                     assert!(!client.is_idle());
                     gate.flush
                         .store(if fail_flush { 2 } else { 0 }, Ordering::SeqCst);
@@ -3069,7 +3064,6 @@ async fn rejected_opens_do_not_consume_stream_ids_or_disturb_active_calls() {
                 peer.echo(2),
             );
             assert_eq!(result.unwrap(), "next");
-            #[cfg(feature = "pool")]
             {
                 client.wait_idle().await.unwrap();
                 assert!(client.is_idle());

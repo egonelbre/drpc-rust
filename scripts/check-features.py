@@ -23,12 +23,12 @@ CASES = [
     ("core default", [("drpc", [], True)], {"default", "server"}, set()),
     ("core minimal", [("drpc", [], False)], set(), set()),
     ("core stats", [("drpc", ["stats"], False)], {"stats"}, set()),
-    ("pool", [("drpc-pool", [], True)], {"pool"}, {"drpc-pool"}),
+    ("pool", [("drpc-pool", [], True)], set(), {"drpc-pool"}),
     ("migration", [("drpc-migrate", [], True)], None, {"drpc-migrate"}),
     ("HTTP binary", [("drpc-http", [], True)], set(), HTTP),
     ("HTTP JSON", [("drpc-http", ["json"], True)], set(), HTTP | JSON),
     ("adapters together", [(name, [], True) for name in ["drpc-pool", "drpc-migrate", "drpc-http"]],
-     {"pool"}, HTTP | {"drpc-pool", "drpc-migrate"}),
+     set(), HTTP | {"drpc-pool", "drpc-migrate"}),
 ]
 
 

@@ -8,7 +8,7 @@ license.workspace = true
 
 [dependencies]
 bytes.workspace = true
-drpc = { path = "../drpc", version = "0.1.0", default-features = false, features = ["pool"] }
+drpc = { path = "../drpc", version = "0.1.0", default-features = false }
 tokio.workspace = true
 
 [dev-dependencies]

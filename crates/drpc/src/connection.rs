@@ -142,9 +142,7 @@ pub(crate) struct Control {
     pub finished: CancellationToken,
     pub reason: OnceLock<Error>,
     pub abort: OnceLock<AbortHandle>,
-    #[cfg(feature = "pool")]
     pending: std::sync::atomic::AtomicUsize,
-    #[cfg(feature = "pool")]
     idle: tokio::sync::Notify,
 }
 impl Control {
@@ -154,9 +152,7 @@ impl Control {
             finished: CancellationToken::new(),
             reason: OnceLock::new(),
             abort: OnceLock::new(),
-            #[cfg(feature = "pool")]
             pending: std::sync::atomic::AtomicUsize::new(0),
-            #[cfg(feature = "pool")]
             idle: tokio::sync::Notify::new(),
         })
     }
@@ -182,9 +178,7 @@ pub(crate) struct CallState {
     pub cancel: CancellationToken,
     pub context: Cancellation,
     pub send_closed: std::sync::atomic::AtomicBool,
-    #[cfg(feature = "pool")]
     connection: Option<Arc<Control>>,
-    #[cfg(feature = "pool")]
     released: std::sync::atomic::AtomicBool,
 }
 impl CallState {
@@ -196,33 +190,22 @@ impl CallState {
             cancel: CancellationToken::new(),
             context: Cancellation::new(),
             send_closed: std::sync::atomic::AtomicBool::new(false),
-            #[cfg(feature = "pool")]
             connection: None,
-            #[cfg(feature = "pool")]
             released: std::sync::atomic::AtomicBool::new(false),
         }
     }
-    #[cfg(any(feature = "server", not(feature = "pool")))]
+    #[cfg(feature = "server")]
     pub fn new() -> Arc<Self> {
         Arc::new(Self::empty())
     }
     fn for_client(control: &Arc<Control>) -> Arc<Self> {
-        #[cfg(feature = "pool")]
-        {
-            control
-                .pending
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
-            let mut state = Self::empty();
-            state.connection = Some(control.clone());
-            Arc::new(state)
-        }
-        #[cfg(not(feature = "pool"))]
-        {
-            let _ = control;
-            Self::new()
-        }
+        control
+            .pending
+            .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+        let mut state = Self::empty();
+        state.connection = Some(control.clone());
+        Arc::new(state)
     }
-    #[cfg(feature = "pool")]
     fn release(&self) {
         if let Some(control) = &self.connection
             && !self
@@ -244,7 +227,6 @@ impl CallState {
             "finish without terminal status"
         );
         debug_assert!(!self.finished.is_cancelled(), "call finished twice");
-        #[cfg(feature = "pool")]
         self.release();
         self.finished.cancel();
     }
@@ -271,7 +253,6 @@ impl CallState {
         }
     }
 }
-#[cfg(feature = "pool")]
 impl Drop for CallState {
     fn drop(&mut self) {
         // Queued, rejected, or abandoned opens may never reach the driver’s
@@ -319,7 +300,6 @@ impl Client {
     }
     /// Whether no open or active call is pending and the connection remains usable.
     /// This is an observation, not a reservation against other client clones.
-    #[cfg(feature = "pool")]
     pub fn is_idle(&self) -> bool {
         !self.is_closed()
             && self
@@ -332,7 +312,6 @@ impl Client {
     /// Wait until queued/active calls finish, including cancellation I/O cleanup.
     /// Closing the connection returns an error. Dropping the wait changes nothing.
     /// Another client clone can start a call immediately after this returns.
-    #[cfg(feature = "pool")]
     pub async fn wait_idle(&self) -> Result<(), Error> {
         let control = &self.owner.control;
         loop {
