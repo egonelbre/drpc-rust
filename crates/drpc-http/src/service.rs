@@ -240,13 +240,14 @@ impl Mux {
                     let future = handler(ctx, protocol.encoding(), input, sender);
                     match protocol {
                         Protocol::GrpcWeb { text, .. } => {
-                            let stream = crate::stream::StreamBody::new(
-                                future,
+                            let stream = crate::stream::StreamBody {
+                                handler: Some(future),
                                 receiver,
+                                finished: None,
                                 cancel,
                                 text,
-                                self.options.error_bytes,
-                            );
+                                error_limit: self.options.error_bytes,
+                            };
                             return Ok(Dispatch::Streaming(Body::streaming(stream)));
                         }
                         Protocol::Twirp(_) => {

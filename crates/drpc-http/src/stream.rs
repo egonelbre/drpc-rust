@@ -81,30 +81,14 @@ impl Sender {
 }
 
 pub(crate) struct StreamBody {
-    handler: Option<HandlerFuture>,
-    receiver: mpsc::Receiver<Bytes>,
-    finished: Option<Result<(), RpcError>>,
-    cancel: Cancel,
-    text: bool,
-    error_limit: usize,
+    pub(crate) handler: Option<HandlerFuture>,
+    pub(crate) receiver: mpsc::Receiver<Bytes>,
+    pub(crate) finished: Option<Result<(), RpcError>>,
+    pub(crate) cancel: Cancel,
+    pub(crate) text: bool,
+    pub(crate) error_limit: usize,
 }
 impl StreamBody {
-    pub(crate) fn new(
-        handler: HandlerFuture,
-        receiver: mpsc::Receiver<Bytes>,
-        cancel: Cancel,
-        text: bool,
-        error_limit: usize,
-    ) -> Self {
-        Self {
-            handler: Some(handler),
-            receiver,
-            finished: None,
-            cancel,
-            text,
-            error_limit,
-        }
-    }
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Data>>> {
         // One handler poll and one receive per call. A full queue parks send,
         // then receiving one message wakes that handler for the next body poll.
