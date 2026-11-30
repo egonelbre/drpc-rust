@@ -18,5 +18,7 @@ Use observer events for connection I/O byte counts, including headers.
 Counters wrap as Go's `u64` counters do. A snapshot reads the two counters
 independently and does not reset them. `get` and counter updates allocate nothing;
 `snapshot` allocates its returned map. First use of a path allocates, and entries
-stay until the collector is dropped. The map has no path limit, including for
-unknown RPC paths received by a server.
+stay until the collector is dropped. Servers record only registered RPC paths;
+unknown peer-supplied paths do not create entries. This bounds server entries by
+the registered paths across muxes sharing the collector. Clients record paths
+chosen by the application, which must bound their cardinality.
