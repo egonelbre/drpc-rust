@@ -63,6 +63,73 @@ struct Active {
     fatal: bool,
 }
 impl Active {
+    fn new<T>(
+        driver: &mut Driver<T>,
+        id: u64,
+        state: Arc<CallState>,
+        path: &Bytes,
+        role: Role,
+    ) -> Result<(Self, RawStream), Error> {
+        let (commands, receive_commands) = mpsc::channel(1);
+        let (messages, receive_messages) = mpsc::channel(1);
+        let stream = RawStream::new(
+            state.clone(),
+            driver.owner.upgrade().ok_or(Error::Closed)?,
+            commands,
+            receive_messages,
+            driver.options.max_message_size,
+            matches!(role, Role::Client),
+        );
+        #[cfg(feature = "stats")]
+        {
+            driver.transport.as_mut().ok_or(Error::Closed)?.stats = driver
+                .options
+                .stats
+                .as_ref()
+                .map(|stats| stats.for_rpc(path));
+        }
+        let observed_start = driver.options.observer.as_ref().map(|_| Instant::now());
+        emit(
+            &mut driver.options.observer,
+            Event::CallStarted {
+                stream: id,
+                path,
+                role,
+            },
+        );
+        let abandoned = Box::pin(state.cancel.clone().cancelled_owned());
+        Ok((
+            Self {
+                id,
+                observed_start,
+                next_message: 0,
+                state,
+                commands: receive_commands,
+                messages: Some(PollSender::new(messages)),
+                inbound: None,
+                opened: None,
+                setup: None,
+                invoke: None,
+                invoked: matches!(role, Role::Server),
+                pending: None,
+                local_send_closed: false,
+                recv_closed: false,
+                remote_stop: false,
+                abandoned,
+                cancel: None,
+                deadline: None,
+                cancel_deadline: None,
+                cancel_reason: None,
+                cancel_reported: false,
+                #[cfg(feature = "server")]
+                handler: None,
+                #[cfg(feature = "server")]
+                fatal: false,
+            },
+            stream,
+        ))
+    }
+
     fn report_finish(&self, observer: &mut Option<Arc<dyn Observer>>) {
         if observer.is_some()
             && let Some(start) = self.observed_start
@@ -541,70 +608,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .last_stream
                 .checked_add(1)
                 .ok_or(Error::Protocol("stream ID exhausted"))?;
-            let (commands, receive_commands) = mpsc::channel(1);
-            let (messages, receive_messages) = mpsc::channel(1);
-            let stream = RawStream::new(
-                open.state.clone(),
-                self.owner.upgrade().ok_or(Error::Closed)?,
-                commands,
-                receive_messages,
-                self.options.max_message_size,
-                true,
-            );
-            let abandoned = Box::pin(open.state.cancel.clone().cancelled_owned());
-            #[cfg(feature = "stats")]
-            {
-                self.transport.as_mut().ok_or(Error::Closed)?.stats = self
-                    .options
-                    .stats
-                    .as_ref()
-                    .map(|stats| stats.for_rpc(&open.path));
-            }
-            let observed_start = self.options.observer.as_ref().map(|_| Instant::now());
-            emit(
-                &mut self.options.observer,
-                Event::CallStarted {
-                    stream: self.last_stream,
-                    path: &open.path,
-                    role: Role::Client,
-                },
-            );
-            let cancel = Box::pin(open.options.cancellation.0.cancelled_owned());
+            let (mut active, stream) =
+                Active::new(self, self.last_stream, open.state, &open.path, Role::Client)?;
             let (setup, invoke) = if metadata.is_empty() {
                 (Some((Kind::Invoke, open.path)), None)
             } else {
                 (Some((Kind::InvokeMetadata, metadata)), Some(open.path))
             };
-            self.active = Some(Active {
-                id: self.last_stream,
-                observed_start,
-                next_message: 0,
-                state: open.state,
-                commands: receive_commands,
-                messages: Some(PollSender::new(messages)),
-                inbound: None,
-                opened: Some((open.reply, stream)),
-                setup,
-                invoke,
-                invoked: false,
-                pending: None,
-                local_send_closed: false,
-                recv_closed: false,
-                remote_stop: false,
-                abandoned,
-                cancel: Some(cancel),
-                deadline: open
-                    .options
-                    .deadline
-                    .map(|d| Box::pin(tokio::time::sleep_until(d))),
-                cancel_deadline: None,
-                cancel_reason: None,
-                cancel_reported: false,
-                #[cfg(feature = "server")]
-                handler: None,
-                #[cfg(feature = "server")]
-                fatal: false,
-            });
+            active.opened = Some((open.reply, stream));
+            active.setup = setup;
+            active.invoke = invoke;
+            active.cancel = Some(Box::pin(open.options.cancellation.0.cancelled_owned()));
+            active.deadline = open
+                .options
+                .deadline
+                .map(|d| Box::pin(tokio::time::sleep_until(d)));
+            self.active = Some(active);
 
             return Poll::Ready(Ok(()));
         }
@@ -825,42 +844,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .filter(|(id, _)| *id == packet.id.stream)
             .map(|(_, m)| m)
             .unwrap_or_default();
+        let mux = server.mux.clone();
+        server.idle = None;
         let state = CallState::new();
-        let (commands, receive_commands) = mpsc::channel(1);
-        let (messages, receive_messages) = mpsc::channel(1);
-        let stream = RawStream::new(
-            state.clone(),
-            self.owner.upgrade().ok_or(Error::Closed)?,
-            commands,
-            receive_messages,
-            self.options.max_message_size,
-            false,
-        );
         let ctx = crate::server::Ctx {
             metadata,
             cancellation: state.context.clone(),
         };
         // Calling the user's factory is inside the task, so synchronous panics
         // are handled by the same JoinHandle policy as async handler panics.
-        let mux = server.mux.clone();
         let path = packet.data;
-        #[cfg(feature = "stats")]
-        {
-            self.transport.as_mut().ok_or(Error::Closed)?.stats = self
-                .options
-                .stats
-                .as_ref()
-                .map(|stats| stats.for_rpc(&path));
-        }
-        let observed_start = self.options.observer.as_ref().map(|_| Instant::now());
-        emit(
-            &mut self.options.observer,
-            Event::CallStarted {
-                stream: packet.id.stream,
-                path: &path,
-                role: Role::Server,
-            },
-        );
+        let (mut active, stream) = Active::new(self, packet.id.stream, state, &path, Role::Server)?;
         let draining = self.shutdown_deadline.is_some();
         let handler = tokio::spawn(async move {
             if draining {
@@ -870,33 +864,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
         });
         self.last_stream = packet.id.stream;
-        server.idle = None;
-        let abandoned = Box::pin(state.cancel.clone().cancelled_owned());
-        self.active = Some(Active {
-            id: packet.id.stream,
-            observed_start,
-            next_message: 0,
-            state,
-            commands: receive_commands,
-            messages: Some(PollSender::new(messages)),
-            inbound: None,
-            opened: None,
-            setup: None,
-            invoke: None,
-            invoked: true,
-            pending: None,
-            local_send_closed: false,
-            recv_closed: false,
-            remote_stop: false,
-            abandoned,
-            cancel: None,
-            deadline: None,
-            cancel_deadline: None,
-            cancel_reason: None,
-            cancel_reported: false,
-            handler: Some(handler),
-            fatal: false,
-        });
+        active.handler = Some(handler);
+        self.active = Some(active);
 
         Ok(())
     }
