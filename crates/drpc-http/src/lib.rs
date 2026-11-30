@@ -1,5 +1,8 @@
 //! HTTP protocol support for DRPC, separate from the byte transport runtime.
 //!
+//! Memory use is allocation-conscious. Request, metadata, response and error
+//! buffers have explicit limits; the HTTP server bounds concurrent requests.
+//!
 //! Provides metadata headers, exact content-type selection, grpc-web framing,
 //! bounded Twirp/grpc-web status encoding, and Tokio request-body decoding.
 //! `service::Mux` dispatches unary and server-streaming HTTP requests to byte handlers.

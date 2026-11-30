@@ -1,5 +1,9 @@
 //! Prefix adapters for sharing a listener between DRPC and other protocols.
 //!
+//! Memory use is allocation-conscious. Prefix buffers are inline; each registered
+//! route owns a bounded queue, and `run` bounds inspection and delivery waiters.
+//! Applications control the number of registered routes.
+//!
 //! [`Header`] emits the migration preface lazily on the first write. [`Probe`]
 //! reads it without losing partial progress if its future is dropped. Strip a
 //! matched header with [`Probe::into_inner`]; use [`Probe::into_replay`] to give

@@ -1,6 +1,10 @@
 //! Keyed caching of DRPC connections. Limits bound cached connections, not RPC
 //! concurrency. Checked-out connections are owned by the caller until returned.
 //!
+//! Memory use is allocation-conscious. Cache storage is reusable and bounded
+//! when capacity limits are set; callers bound concurrent checked-out calls and
+//! dials. Unlimited cache options retain entries until eviction or pool drop.
+//!
 //! Prefer [`Pool::get`] for a logical client that acquires and returns connections
 //! around calls. [`RpcRecv::finish`](drpc::RpcRecv::finish) also waits for its connection to return
 //! to the cache. The lower-level [`Pool::take`] and [`Pool::put`] methods let the

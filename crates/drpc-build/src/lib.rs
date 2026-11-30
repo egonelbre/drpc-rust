@@ -1,6 +1,9 @@
 //! Generate typed DRPC clients and servers through Prost's descriptor pipeline.
 //! Generated applications depend on `drpc`, `prost`, and `bytes`.
 //!
+//! Memory use is allocation-conscious build-time work: descriptors, tokens and
+//! generated source use heap storage proportional to the supplied schemas.
+//!
 //! Install the generator in a Cargo build script. Message definitions remain
 //! owned by Prost; its extern paths and other configuration stay available.
 //!
