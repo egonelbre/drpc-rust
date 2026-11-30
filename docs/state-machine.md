@@ -85,6 +85,8 @@ returns it.
 Dropping open skips a queued request or cancels the active call. Dropping unary
 cancels its owned stream. Split halves can run in separate tasks; dropping the
 last half cancels. A finish wait owns no call lifetime and can be dropped freely.
+Dropping only the send half does not send CloseSend; call `close_send` explicitly
+when the peer needs request EOF.
 
 The receive queue holds one message. When delivery blocks, later peer terminal
 packets wait too. Sends and local cancellation still progress. A caller waiting

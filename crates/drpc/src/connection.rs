@@ -543,6 +543,7 @@ impl RawStream {
         }
     }
     /// Transfer both owned halves; only dropping the last half cancels the call.
+    /// Dropping the send half alone does not send CloseSend.
     pub fn split(self) -> (SendHalf, RecvHalf) {
         (self.send, self.recv)
     }
@@ -580,6 +581,8 @@ impl RawStream {
     }
 }
 /// Owned sending half. A mutable borrow serializes application writes.
+/// Dropping it does not half-close the stream; call [`Self::close_send`] first
+/// if the peer needs request EOF. Dropping the final half cancels the call.
 pub struct SendHalf {
     commands: mpsc::Sender<Command>,
     lease: Arc<Lease>,
