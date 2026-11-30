@@ -56,6 +56,10 @@ impl Mux {
         );
         Ok(())
     }
+    #[cfg(feature = "stats")]
+    pub(crate) fn contains(&self, path: &[u8]) -> bool {
+        self.handlers.contains_key(path)
+    }
     pub(crate) fn call(&self, path: &[u8], ctx: Ctx, stream: RawStream) -> HandlerFuture {
         match self.handlers.get(path) {
             Some(handler) => handler(ctx, stream),

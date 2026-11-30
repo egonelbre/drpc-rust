@@ -86,6 +86,13 @@ impl Active {
                 .options
                 .stats
                 .as_ref()
+                .filter(|_| {
+                    #[cfg(feature = "server")]
+                    if let Some(server) = &driver.server {
+                        return server.mux.contains(path);
+                    }
+                    true
+                })
                 .map(|stats| stats.for_rpc(path));
         }
         let observed_start = driver.options.observer.as_ref().map(|_| Instant::now());

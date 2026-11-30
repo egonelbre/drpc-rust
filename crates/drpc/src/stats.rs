@@ -54,8 +54,9 @@ impl Counters {
 /// multiple connections, or separate instances to collect them independently.
 /// Entries persist for this collector's lifetime. Each new path allocates a
 /// counter; subsequent calls and counter updates reuse existing storage.
-/// Path cardinality is unbounded, including unknown peer-supplied server paths.
-/// Message-size limits bound individual paths, not this collection's total size.
+/// Servers record only paths registered in their Mux, so unknown peer-supplied
+/// paths cannot grow the collection. Clients record application-selected paths;
+/// the application must bound their cardinality when retaining this collector.
 #[derive(Clone, Debug, Default)]
 pub struct Stats(Arc<Mutex<HashMap<Bytes, Arc<Counters>>>>);
 impl Stats {

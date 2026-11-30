@@ -3951,3 +3951,61 @@ async fn unary_reports_remote_status_when_handler_fails_before_reading() {
     .await
     .expect("early remote status or subsequent connection reuse stalled");
 }
+
+#[cfg(all(feature = "stats", feature = "server"))]
+#[tokio::test]
+async fn unknown_peer_paths_do_not_grow_server_stats() {
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let stats = stats::Stats::default();
+        let mut mux = Mux::new();
+        mux.register("/known", |_, mut stream| async move {
+            while let Some(message) = stream.recv().await.unwrap() {
+                stream.send(message).await.unwrap();
+            }
+            Ok(())
+        })
+        .unwrap();
+        let (io, peer) = tokio::io::duplex(256);
+        let server = tokio::spawn(serve_connection(
+            peer,
+            std::sync::Arc::new(mux),
+            ServerOptions {
+                connection: ConnectionOptions {
+                    stats: Some(stats.clone()),
+                    ..ConnectionOptions::default()
+                },
+                ..ServerOptions::default()
+            },
+        ));
+        let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+        for n in 0..128 {
+            assert!(matches!(
+                client
+                    .unary(
+                        format!("/unknown/{n}"),
+                        CallOptions::default(),
+                        Bytes::new()
+                    )
+                    .await,
+                Err(Error::Remote(_))
+            ));
+        }
+        assert!(stats.snapshot().is_empty());
+        client
+            .unary("/known", CallOptions::default(), Bytes::from_static(b"x"))
+            .await
+            .unwrap();
+        client.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+        assert_eq!(stats.snapshot().len(), 1);
+        assert_eq!(
+            stats.get(b"/known"),
+            Some(stats::Snapshot {
+                read: 1,
+                written: 1
+            })
+        );
+    })
+    .await
+    .expect("stats cardinality test stalled");
+}
