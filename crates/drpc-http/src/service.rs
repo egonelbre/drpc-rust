@@ -145,17 +145,12 @@ impl Mux {
         F: Fn(Context, Encoding, Bytes) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Bytes, RpcError>> + Send + 'static,
     {
-        let path = path.into();
-        if self.handlers.contains_key(&path) {
-            return Err(drpc::Error::Configuration("duplicate RPC path"));
-        }
-        self.handlers.insert(
-            path,
+        self.insert(
+            path.into(),
             Handler::Unary(Box::new(move |ctx, encoding, bytes| {
                 Box::pin(handler(ctx, encoding, bytes))
             })),
-        );
-        Ok(())
+        )
     }
 
     /// Register a server-streaming handler. grpc-web responses own and poll the
@@ -171,17 +166,24 @@ impl Mux {
         F: Fn(Context, Encoding, Bytes, crate::stream::Sender) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), RpcError>> + Send + 'static,
     {
-        let path = path.into();
-        if self.handlers.contains_key(&path) {
-            return Err(drpc::Error::Configuration("duplicate RPC path"));
-        }
-        self.handlers.insert(
-            path,
+        self.insert(
+            path.into(),
             Handler::Streaming(Box::new(move |ctx, encoding, bytes, sender| {
                 Box::pin(handler(ctx, encoding, bytes, sender))
             })),
-        );
-        Ok(())
+        )
+    }
+
+    fn insert(&mut self, path: Bytes, handler: Handler) -> Result<(), drpc::Error> {
+        match self.handlers.entry(path) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                Err(drpc::Error::Configuration("duplicate RPC path"))
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(handler);
+                Ok(())
+            }
+        }
     }
 
     /// Handle a standard HTTP request body. Methods and unknown content types
