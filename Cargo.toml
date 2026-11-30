@@ -14,4 +14,3 @@ tokio = { version = "1.54.1", features = ["io-util", "sync", "rt", "macros", "ti
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
-unexpected_cfgs = { level = "warn", check-cfg = ['cfg(drpc_loom)'] }

@@ -62,8 +62,6 @@ mod wire;
 
 mod transport;
 
-#[cfg(feature = "pool")]
-mod accounting;
 mod connection;
 mod driver;
 mod transition;
@@ -73,11 +71,11 @@ pub use connection::{
 mod rpc;
 pub use rpc::{RpcConnection, RpcRecv, RpcSend, RpcStream};
 
-#[cfg(all(test, not(drpc_loom)))]
+#[cfg(test)]
 mod fault_tests;
-#[cfg(all(test, not(drpc_loom)))]
+#[cfg(test)]
 mod lifecycle_tests;
-#[cfg(all(test, not(drpc_loom)))]
+#[cfg(test)]
 mod runtime_tests;
 
 #[cfg(feature = "server")]

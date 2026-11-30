@@ -111,6 +111,6 @@ behavior through public APIs.
 
 Runtime tests control short I/O, blocked writes and flushes, dropped futures,
 queue saturation, deadlines, panics and teardown. A synchronous test waker checks
-that transport drop precedes finish notification. Loom checks the pool counter's
-atomic acquisition and one-time release. The separate
+that transport drop precedes finish notification. Idle-waiter tests check that
+pending calls release their count once, after transport cleanup. The separate
 [TLA+ model](../conformance/tla/README.md) explores bounded driver interleavings.

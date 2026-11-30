@@ -143,7 +143,7 @@ pub(crate) struct Control {
     pub reason: OnceLock<Error>,
     pub abort: OnceLock<AbortHandle>,
     #[cfg(feature = "pool")]
-    pending: crate::accounting::AtomicUsize,
+    pending: std::sync::atomic::AtomicUsize,
     #[cfg(feature = "pool")]
     idle: tokio::sync::Notify,
 }
@@ -155,7 +155,7 @@ impl Control {
             reason: OnceLock::new(),
             abort: OnceLock::new(),
             #[cfg(feature = "pool")]
-            pending: crate::accounting::AtomicUsize::new(0),
+            pending: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(feature = "pool")]
             idle: tokio::sync::Notify::new(),
         })
@@ -185,7 +185,7 @@ pub(crate) struct CallState {
     #[cfg(feature = "pool")]
     connection: Option<Arc<Control>>,
     #[cfg(feature = "pool")]
-    released: crate::accounting::AtomicBool,
+    released: std::sync::atomic::AtomicBool,
 }
 impl CallState {
     fn empty() -> Self {
@@ -199,7 +199,7 @@ impl CallState {
             #[cfg(feature = "pool")]
             connection: None,
             #[cfg(feature = "pool")]
-            released: crate::accounting::AtomicBool::new(false),
+            released: std::sync::atomic::AtomicBool::new(false),
         }
     }
     #[cfg(any(feature = "server", not(feature = "pool")))]
@@ -209,7 +209,9 @@ impl CallState {
     fn for_client(control: &Arc<Control>) -> Arc<Self> {
         #[cfg(feature = "pool")]
         {
-            crate::accounting::acquire(&control.pending);
+            control
+                .pending
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel);
             let mut state = Self::empty();
             state.connection = Some(control.clone());
             Arc::new(state)
@@ -223,7 +225,13 @@ impl CallState {
     #[cfg(feature = "pool")]
     fn release(&self) {
         if let Some(control) = &self.connection
-            && crate::accounting::release(&control.pending, &self.released)
+            && !self
+                .released
+                .swap(true, std::sync::atomic::Ordering::AcqRel)
+            && control
+                .pending
+                .fetch_sub(1, std::sync::atomic::Ordering::AcqRel)
+                == 1
         {
             control.idle.notify_waiters();
         }

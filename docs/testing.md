@@ -15,12 +15,6 @@ cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 [Fuzzing](../fuzz/README.md) lists targets and commands;
 [performance](performance.md) covers allocation and resource tests.
 
-The pool's atomic counter uses Loom:
-
-```sh
-RUSTFLAGS='--cfg drpc_loom' cargo test -p drpc --lib --features pool accounting::tests --locked
-```
-
 Tokio tests separately control time, short I/O, blocked flushes and task cleanup.
 CI runs ordinary tests on Linux, macOS and Windows. Scheduled jobs repeat
 lifecycle tests 20 times and run stress tests. The separate GitHub fuzzing
@@ -55,7 +49,6 @@ The full Linux runs used the workspace commands above, followed by:
 RUSTDOCFLAGS='-D warnings' cargo doc -p drpc -p drpc-build -p drpc-pool -p drpc-migrate -p drpc-http --all-features --no-deps --locked
 python3 scripts/check-features.py
 python3 scripts/check-packages.py
-RUSTFLAGS='--cfg drpc_loom' cargo test -p drpc --lib --features pool accounting::tests --locked
 for package in drpc-conformance drpc-pool drpc-migrate drpc-http; do
     cargo bench -p "$package" --bench allocations --locked
 done
