@@ -101,7 +101,7 @@ impl StreamBody {
             self.cancel.0.cancel();
         }
         match self.receiver.poll_recv(cx) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Data::message(bytes, self.text))),
+            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Data::framed(bytes, 0, self.text))),
             Poll::Ready(None) => match self.finished.take() {
                 Some(result) => Poll::Ready(Some(grpc_trailer_data(
                     result.as_ref().err(),

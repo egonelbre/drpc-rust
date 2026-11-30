@@ -316,7 +316,7 @@ impl Mux {
                 (
                     200,
                     protocol.content_type(),
-                    Body::new(Data::message(bytes, text)?, Some(trailer)),
+                    Body::new(Data::framed(bytes, 0, text)?, Some(trailer)),
                 )
             }
             (_, Err(error)) => match protocol {
@@ -355,12 +355,12 @@ pub(crate) fn grpc_trailer_data(
     text: bool,
 ) -> io::Result<Data> {
     let Some(error) = error else {
-        return Data::trailer(Bytes::from_static(b"grpc-status: 0\r\n"), text);
+        return Data::framed(Bytes::from_static(b"grpc-status: 0\r\n"), 0x80, text);
     };
     let ((), output) = error_body(error, maximum, |failure, output, maximum| {
         status::grpc_trailer(Some(failure), output, maximum)
     })?;
-    Data::trailer(output, text)
+    Data::framed(output, 0x80, text)
 }
 
 fn error_body<T>(

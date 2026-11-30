@@ -17,10 +17,6 @@ pub struct Data {
     position: usize,
     payload: Bytes,
 }
-enum FrameKind {
-    Message,
-    Trailer,
-}
 impl Data {
     pub(crate) fn plain(payload: Bytes) -> Self {
         Self {
@@ -29,17 +25,8 @@ impl Data {
             payload,
         }
     }
-    pub(crate) fn message(payload: Bytes, text: bool) -> io::Result<Self> {
-        Self::framed(payload, FrameKind::Message, text)
-    }
-    pub(crate) fn trailer(payload: Bytes, text: bool) -> io::Result<Self> {
-        Self::framed(payload, FrameKind::Trailer, text)
-    }
-    fn framed(payload: Bytes, kind: FrameKind, text: bool) -> io::Result<Self> {
-        let frame = match kind {
-            FrameKind::Trailer => crate::grpc_web::Frame::trailer(&payload, usize::MAX)?,
-            FrameKind::Message => crate::grpc_web::Frame::message(&payload)?,
-        };
+    pub(crate) fn framed(payload: Bytes, flags: u8, text: bool) -> io::Result<Self> {
+        let frame = crate::grpc_web::Frame::new(flags, &payload)?;
         if text {
             let size = payload
                 .len()

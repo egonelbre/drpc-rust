@@ -16,9 +16,6 @@ pub struct Frame<'a> {
 impl<'a> Frame<'a> {
     /// Construct an outgoing data frame, enforcing Go's strict outgoing cap.
     pub fn message(payload: &'a [u8]) -> io::Result<Self> {
-        if payload.len() >= MAX_MESSAGE_SIZE {
-            return Err(io::ErrorKind::InvalidInput.into());
-        }
         Self::new(0, payload)
     }
 
@@ -30,7 +27,10 @@ impl<'a> Frame<'a> {
         Self::new(128, payload)
     }
 
-    fn new(flags: u8, payload: &'a [u8]) -> io::Result<Self> {
+    pub(crate) fn new(flags: u8, payload: &'a [u8]) -> io::Result<Self> {
+        if flags == 0 && payload.len() >= MAX_MESSAGE_SIZE {
+            return Err(io::ErrorKind::InvalidInput.into());
+        }
         let len = u32::try_from(payload.len()).map_err(|_| io::ErrorKind::InvalidInput)?;
         let bytes = len.to_be_bytes();
         Ok(Self {
