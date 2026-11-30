@@ -5,6 +5,8 @@ use bytes::Bytes;
 pub const MAX_FRAME_OVERHEAD: usize = 31;
 pub const DEFAULT_SPLIT: usize = 64 * 1024;
 
+/// IDs sort by stream first, then message, using the field order below.
+/// Advancing to a newer stream may restart its message counter.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Id {
     pub stream: u64,
@@ -294,20 +296,19 @@ impl Reader {
             if self.exhausted || frame.id < self.minimum {
                 return Err(Error::Protocol("id monotonicity violation"));
             }
-            if self.partial.as_ref().is_none_or(|p| p.id != frame.id) {
-                self.payload.clear();
-                self.minimum = frame.id;
-                self.partial = Some(Packet {
-                    id: frame.id,
-                    kind: frame.kind,
-                    control: frame.control,
-                    data: Bytes::new(),
-                });
-            }
-            let packet = self
-                .partial
-                .as_mut()
-                .ok_or(Error::Protocol("missing partial packet"))?;
+            let mut packet = match self.partial.take() {
+                Some(packet) if packet.id == frame.id => packet,
+                _ => {
+                    self.payload.clear();
+                    self.minimum = frame.id;
+                    Packet {
+                        id: frame.id,
+                        kind: frame.kind,
+                        control: frame.control,
+                        data: Bytes::new(),
+                    }
+                }
+            };
             if packet.kind != frame.kind {
                 return Err(Error::Protocol("packet kind change"));
             }
@@ -331,13 +332,10 @@ impl Reader {
                 } else {
                     self.exhausted = true;
                 }
-                let mut packet = self
-                    .partial
-                    .take()
-                    .ok_or(Error::Protocol("missing partial packet"))?;
                 packet.data = std::mem::take(&mut self.payload).into();
                 return Ok(Some(packet));
             }
+            self.partial = Some(packet);
         }
         Ok(None)
     }
