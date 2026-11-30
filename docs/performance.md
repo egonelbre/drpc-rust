@@ -119,12 +119,10 @@ handlers parked until a deadline. All server tasks must join and all observed
 drivers, calls and parked handlers must exit.
 
 Relative to warmup, the limits are 256 KiB retained allocation, 32 MiB resident
-memory growth and two extra descriptors or handles. Linux samples `/proc`,
-macOS samples `/dev/fd` and `ps`, and Windows uses PowerShell. Sampler processes
-have a ten-second timeout. Unsupported systems still run allocator and task
-checks without OS sampling.
+memory growth and two extra descriptors. Linux samples `/proc`; other systems
+run allocator and task checks without OS sampling.
 
-Recorded results from 2026-11-26/27:
+Recorded results from 2026-11-26/27, before macOS OS sampling was removed:
 
 | Host | Descriptors | Retained allocation | Resident memory | Million-call time |
 |---|---:|---:|---:|---:|

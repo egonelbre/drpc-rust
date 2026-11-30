@@ -61,79 +61,17 @@ impl Observer for Active {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn handle_count() -> Option<usize> {
-    let path = if cfg!(target_os = "linux") {
-        "/proc/self/fd"
-    } else {
-        "/dev/fd"
-    };
     Some(
-        std::fs::read_dir(path)
+        std::fs::read_dir("/proc/self/fd")
             .expect("handle inventory unavailable")
             .count(),
     )
 }
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "linux"))]
 fn handle_count() -> Option<usize> {
     None
-}
-
-// Samplers emit only a numeric value, so their pipes cannot fill before exit.
-#[cfg(any(target_os = "macos", target_os = "windows"))]
-fn sample_process(command: &mut std::process::Command) -> std::process::Output {
-    use std::process::Stdio;
-    let mut child = command
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("resource sampler could not start");
-    let started = std::time::Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < Duration::from_secs(10) => {
-                std::thread::sleep(Duration::from_millis(10));
-            }
-            result => {
-                let _ = child.kill();
-                let _ = child.wait();
-                panic!("resource sampler failed or exceeded ten seconds: {result:?}");
-            }
-        }
-    }
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "resource sampler failed: {:?}",
-        output.stderr
-    );
-    output
-}
-
-#[cfg(target_os = "windows")]
-fn process_measurement(property: &str) -> usize {
-    let query = format!("(Get-Process -Id {}).{}", std::process::id(), property);
-    let output = sample_process(std::process::Command::new("powershell.exe").args([
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        &query,
-    ]));
-    assert!(output.status.success());
-    std::str::from_utf8(&output.stdout)
-        .unwrap()
-        .trim()
-        .parse()
-        .unwrap()
-}
-#[cfg(target_os = "windows")]
-fn handle_count() -> Option<usize> {
-    Some(process_measurement("HandleCount"))
-}
-#[cfg(target_os = "windows")]
-fn resident_bytes() -> Option<usize> {
-    Some(process_measurement("WorkingSet64"))
 }
 
 #[cfg(target_os = "linux")]
@@ -152,25 +90,7 @@ fn resident_bytes() -> Option<usize> {
             * 1024,
     )
 }
-#[cfg(target_os = "macos")]
-fn resident_bytes() -> Option<usize> {
-    let output = sample_process(std::process::Command::new("/bin/ps").args([
-        "-o",
-        "rss=",
-        "-p",
-        &std::process::id().to_string(),
-    ]));
-    assert!(output.status.success());
-    Some(
-        std::str::from_utf8(&output.stdout)
-            .unwrap()
-            .trim()
-            .parse::<usize>()
-            .unwrap()
-            * 1024,
-    )
-}
-#[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+#[cfg(not(target_os = "linux"))]
 fn resident_bytes() -> Option<usize> {
     None
 }
