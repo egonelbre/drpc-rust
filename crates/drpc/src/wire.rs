@@ -191,6 +191,7 @@ fn grow_bounded(buffer: &mut Vec<u8>, additional: usize, limit: usize) {
 
 /// Incremental packet assembly. All retained bytes belong to the reader, so callers
 /// can abandon a read attempt without losing framing or monotonicity state.
+/// Discard the codec after an error; Transport retains the connection failure.
 pub struct Reader {
     limits: Limits,
     input: Vec<u8>,
@@ -198,7 +199,6 @@ pub struct Reader {
     minimum: Id,
     partial: Option<Packet>,
     payload: Vec<u8>,
-    failed: Option<Error>,
     exhausted: bool,
 }
 impl Reader {
@@ -213,7 +213,6 @@ impl Reader {
             },
             partial: None,
             payload: Vec::new(),
-            failed: None,
             exhausted: false,
         })
     }
@@ -224,13 +223,8 @@ impl Reader {
         self.input.len() != self.consumed || self.partial.is_some()
     }
     pub fn feed(&mut self, input: &[u8]) -> Result<(), Error> {
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
         if input.len() > self.available() {
-            let e = Error::Protocol("read buffer limit exceeded");
-            self.failed = Some(e.clone());
-            return Err(e);
+            return Err(Error::Protocol("read buffer limit exceeded"));
         }
         if self.consumed > 0 {
             self.input.drain(..self.consumed);
@@ -253,16 +247,6 @@ impl Reader {
         (&mut self.input).limit(available)
     }
     pub fn next_packet(&mut self) -> Result<Option<Packet>, Error> {
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
-        let result = self.assemble();
-        if let Err(e) = &result {
-            self.failed = Some(e.clone());
-        }
-        result
-    }
-    fn assemble(&mut self) -> Result<Option<Packet>, Error> {
         loop {
             if let Some(packet) = self.step()? {
                 return Ok(Some(packet));
@@ -277,16 +261,6 @@ impl Reader {
     }
     /// Consume at most one frame, allowing a driver to budget parser work.
     pub fn step(&mut self) -> Result<Option<Packet>, Error> {
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
-        let result = self.step_inner();
-        if let Err(e) = &result {
-            self.failed = Some(e.clone());
-        }
-        result
-    }
-    fn step_inner(&mut self) -> Result<Option<Packet>, Error> {
         {
             let Some((frame, size)) =
                 parse_frame(&self.input[self.consumed..], self.limits.max_frame)?
@@ -344,6 +318,7 @@ impl Reader {
 /// One packet's resumable write progress. Only one bounded frame is encoded at a
 /// time; acknowledgments advance the cursor, never discarding an unwritten suffix.
 /// Headers live inline and payloads are written directly from the owned Bytes.
+/// Discard the codec after an error; Transport retains the connection failure.
 pub struct Writer {
     split: usize,
     packet: Option<Packet>,
@@ -352,7 +327,6 @@ pub struct Writer {
     header_len: usize,
     frame_start: usize,
     position: usize,
-    failed: Option<Error>,
 }
 impl Writer {
     pub fn new(split: usize) -> Self {
@@ -364,13 +338,9 @@ impl Writer {
             header_len: 0,
             frame_start: 0,
             position: 0,
-            failed: None,
         }
     }
     pub fn start(&mut self, packet: Packet) -> Result<(), Error> {
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
         if !self.is_empty() {
             return Err(Error::Configuration("write already in progress"));
         }
@@ -440,13 +410,12 @@ impl Writer {
         Ok(())
     }
     pub fn advance(&mut self, written: usize) -> Result<(), Error> {
-        if let Some(e) = &self.failed {
-            return Err(e.clone());
-        }
         if written == 0 || written > self.remaining().len() {
-            return Err(self.fail(
-                std::io::Error::new(std::io::ErrorKind::WriteZero, "invalid write progress").into(),
-            ));
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "invalid write progress",
+            )
+            .into());
         }
         self.position += written;
         if self.position == self.header_len + self.offset - self.frame_start {
@@ -460,9 +429,6 @@ impl Writer {
             self.prepare()?;
         }
         Ok(())
-    }
-    pub fn fail(&mut self, error: Error) -> Error {
-        self.failed.get_or_insert(error).clone()
     }
 }
 
@@ -524,12 +490,11 @@ mod tests {
             .unwrap();
             reader.feed(bytes).unwrap();
             assert!(reader.next_packet().is_err());
-            assert!(reader.next_packet().is_err());
         }
     }
 
     #[test]
-    fn short_writes_preserve_every_byte_and_errors_are_sticky() {
+    fn short_writes_preserve_every_byte_and_reject_invalid_progress() {
         let mut writer = Writer::new(2);
         let packet = Packet {
             id: Id {
