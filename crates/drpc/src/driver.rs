@@ -373,39 +373,38 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Ok(());
         };
         #[cfg(feature = "server")]
-        if let Some(handler) = &mut active.handler {
-            if let Poll::Ready(result) = Pin::new(handler).poll(cx) {
-                active.handler = None;
-                active.commands.close();
-                use transition::HandlerResult;
-                let outcome = match &result {
-                    Ok(Ok(())) => HandlerResult::Success,
-                    Ok(Err(_)) => HandlerResult::Error,
-                    Err(error) if error.is_panic() => HandlerResult::Panicked,
-                    Err(_) => HandlerResult::Aborted,
+        if let Some(handler) = &mut active.handler
+            && let Poll::Ready(result) = Pin::new(handler).poll(cx)
+        {
+            active.handler = None;
+            active.commands.close();
+            use transition::HandlerResult;
+            let outcome = match &result {
+                Ok(Ok(())) => HandlerResult::Success,
+                Ok(Err(_)) => HandlerResult::Error,
+                Err(error) if error.is_panic() => HandlerResult::Panicked,
+                Err(_) => HandlerResult::Aborted,
+            };
+            let Effect::Handler { send, fatal } = active.decision(StreamEvent::Handler(outcome))
+            else {
+                return Err(Error::Protocol("invalid handler completion decision"));
+            };
+            active.fatal |= fatal;
+            if let Some(kind) = send {
+                let status = match result {
+                    Ok(Ok(())) => None,
+                    Ok(Err(status)) => Some(status),
+                    Err(_) => Some(Status::new(0, "handler panicked")),
                 };
-                let Effect::Handler { send, fatal } =
-                    active.decision(StreamEvent::Handler(outcome))
-                else {
-                    return Err(Error::Protocol("invalid handler completion decision"));
+                let data = if let Some(mut status) = status {
+                    // Validation reserves room for the code. Truncate all
+                    // status messages, including the panic response.
+                    status.message.truncate(self.options.max_message_size - 8);
+                    status.encode()
+                } else {
+                    Bytes::new()
                 };
-                active.fatal |= fatal;
-                if let Some(kind) = send {
-                    let status = match result {
-                        Ok(Ok(())) => None,
-                        Ok(Err(status)) => Some(status),
-                        Err(_) => Some(Status::new(0, "handler panicked")),
-                    };
-                    let data = if let Some(mut status) = status {
-                        // Validation reserves room for the code. Truncate all
-                        // status messages, including the panic response.
-                        status.message.truncate(self.options.max_message_size - 8);
-                        status.encode()
-                    } else {
-                        Bytes::new()
-                    };
-                    active.setup = Some((kind, data));
-                }
+                active.setup = Some((kind, data));
             }
         }
         let expired = active
