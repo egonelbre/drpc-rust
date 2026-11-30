@@ -29,9 +29,15 @@ impl<M: serde::Serialize + serde::de::DeserializeOwned> JsonCodec<M> for SerdeJs
         let maximum = crate::grpc_web::MAX_MESSAGE_SIZE;
         let mut output = Vec::new();
         crate::status::append_bounded(&mut output, maximum, |writer| {
-            serde_json::to_writer(writer, message).map_err(std::io::Error::other)
+            serde_json::to_writer(writer, message).map_err(std::io::Error::from)
         })
-        .map_err(|error| Status::new(0, error.to_string()))?;
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::InvalidInput {
+                Status::new(0, "message too large")
+            } else {
+                Status::new(0, error.to_string())
+            }
+        })?;
         Ok(output.into())
     }
     fn decode(input: &[u8]) -> Result<M, Status> {
