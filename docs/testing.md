@@ -132,34 +132,41 @@ Logs and `summary.json` are in `target/fuzz-soak-2026-11-27/`. The summary hash 
 python3 scripts/check-tla.py --download
 ```
 
-The 2026-11-30 run used model and runner `1a53181` (was `701822c`), mapped to runtime
-`5cc44af` (was `931e33a`), on macOS arm64 with Java 19.0.1. TLC reported
+The 2026-12-01 run used models and runner `01a1525`, mapped to runtime
+`dfef5ee`, on macOS arm64 with Java 19.0.1. TLC reported
 `2026.11.28.004411 (rev: 40a7882)`. It used one worker, seed 1, fingerprint 0,
 a 1 GiB heap and 180 seconds per case, with no state or depth cutoff.
 
-| Configuration | Distinct states |
-|---|---:|
-| `soft-grace` | 254,976 |
-| `soft-immediate` | 177,984 |
-| `hard-cancel` | 107,968 |
-| `stalled-io` | 11,630 |
-| `stalled-partial` | 13,500 |
-| `stalled-flush` | 16,214 |
-| `responsive-no-deadlines` | 90,869 |
+| Model | Configuration | Distinct states |
+|---|---|---:|
+| Driver | `soft-grace` | 254,976 |
+| Driver | `soft-immediate` | 177,984 |
+| Driver | `hard-cancel` | 107,968 |
+| Driver | `stalled-io` | 11,630 |
+| Driver | `stalled-partial` | 13,500 |
+| Driver | `stalled-flush` | 16,214 |
+| Driver | `responsive-no-deadlines` | 90,869 |
+| Server | `server` | 175,318 |
+| Server | `server-shutdown` | 175,318 |
+| Server | `server-stuck-handlers` | 175,318 |
+| Server | `server-silent-peer` | 175,318 |
 
-All seven completed, totaling 673,141 distinct states across configurations
-with overlap. All nine broken variants failed their required property. The
+All eleven completed. The server configurations differ only in fairness, so
+they explore the same states and check different liveness assumptions. All
+sixteen broken variants failed their required property. The driver's
 Cancel-flush variant reached a pending Cancel flush and stuttered forever when
 its timeout was disabled. See the [model README](../conformance/tla/README.md)
-for properties, source mapping and assumptions. This checks the bounded model;
-it does not establish that the Rust implementation refines it.
+for properties, source mapping and assumptions. This checks the bounded models;
+it does not establish that the Rust implementation refines them.
 
 SHA-256 values:
 
 | File | SHA-256 |
 |---|---|
-| Model | `decfec8d4ab9f69b9ade00250ab96da8f6d042cfd133f40713b501d0b1310750` |
-| Base configuration | `1ac05f92c5e2ae285032f6bb851ebc085b83154441e1d94a1fed2f359c126b4d` |
+| Driver model | `decfec8d4ab9f69b9ade00250ab96da8f6d042cfd133f40713b501d0b1310750` |
+| Driver configuration | `1ac05f92c5e2ae285032f6bb851ebc085b83154441e1d94a1fed2f359c126b4d` |
+| Server model | `0f28298439b6daae0cebbfda3510ff4a9d897f6c100463cb50c7ce08203f499c` |
+| Server configuration | `6b27480df190736802bf4f68aa060ffbdbee1e5d20dcd2a887476f6f9add937f` |
 | TLC jar | `df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469` |
 
 Logs are in `target/tla/<case>/tlc.log`; `target/tla/results.json` records
