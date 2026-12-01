@@ -384,6 +384,8 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
                     let router = self.clone();
                     let permit = permit.ok();
                     tasks.spawn(async move {
+                        // A bad prefix, timeout or closed route drops this
+                        // connection; it must not stop unrelated routes.
                         let _ = router.dispatch_with(io, permit).await;
                     });
                 }

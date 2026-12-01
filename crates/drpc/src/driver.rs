@@ -347,6 +347,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && let Some(handler) = active.handler.take()
         {
             handler.abort();
+            // Teardown has already chosen the connection result and dropped
+            // the transport. Join only to wait for the handler's resources.
             let _ = handler.await;
         }
         // Drop still owns cleanup if a supervisor aborts this future.
