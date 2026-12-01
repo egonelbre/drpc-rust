@@ -201,12 +201,14 @@ pub(crate) fn generate(
                     impl<S: ::drpc::RpcStream> #client_send<S> {
                         #[doc = "Enqueue a request; accepted sends survive dropping this future."]
                         pub async fn send(&mut self,input:&#input)->::core::result::Result<(),::drpc::Error>{self.inner.send(encode(input)).await}
-                        #[doc = "Half-close and receive the single response. Dropping cancels the call."]
+                        #[doc = "Half-close, receive the first response and close the stream. Waits for local cleanup without requiring peer EOF. Dropping cancels the call."]
                         pub async fn finish(mut self)->::core::result::Result<#output,::drpc::Error>{
                             self.inner.close_send().await?;
                             let bytes=self.inner.recv().await?.ok_or(::drpc::Error::Protocol("missing response"))?;
-                            if self.inner.recv().await?.is_some(){return Err(::drpc::Error::Protocol("multiple responses"));}
-                            self.inner.finish().await?;decode(bytes)
+                            self.inner.close().await?;
+                            // The response wins over our local Close or a later
+                            // peer status; finish only waits for I/O and pool return.
+                            let _=self.inner.finish().await;decode(bytes)
                         }
                     }
                 });

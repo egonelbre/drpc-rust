@@ -434,7 +434,9 @@ impl Client {
         }
         result
     }
-    /// Send one request and require exactly one response followed by completion.
+    /// Send one request, receive the first response and close the stream, as Go's
+    /// Invoke does. Does not wait for peer EOF or inspect further responses.
+    /// Waits for local I/O cleanup before returning the response.
     /// Dropping the future cancels its stream; accepted sends remain driver-owned.
     pub async fn unary(
         &self,
@@ -459,10 +461,10 @@ impl Client {
             .recv()
             .await?
             .ok_or(Error::Protocol("missing unary response"))?;
-        if stream.recv().await?.is_some() {
-            return Err(Error::Protocol("multiple unary responses"));
-        }
-        stream.finish().await?;
+        stream.close().await?;
+        // Close's write result matters, but the terminal status may be our own
+        // Closed or a later peer error. Neither replaces the received response.
+        let _ = stream.finish().await;
         Ok(message)
     }
     /// Drain the active RPC within the configured grace and await transport drop.

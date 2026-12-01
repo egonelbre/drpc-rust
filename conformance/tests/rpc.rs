@@ -86,6 +86,16 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         response_started.notified().await;
         assert_eq!(upload.finish().await.unwrap(), input);
         assert_eq!(typed.unary(&input).await.unwrap(), input);
+        // The Go handler sends one response, then waits for client Close.
+        // Waiting for another receive or peer completion would deadlock.
+        let mut options = CallOptions::default();
+        options.metadata.insert(Bytes::from_static(b"wait-after-response"), Bytes::from_static(b"true"));
+        let waiting = typed.clone().with_options(options);
+        assert_eq!(waiting.unary(&input).await.unwrap(), input);
+        let mut upload = waiting.client_stream().await.unwrap();
+        upload.send(&input).await.unwrap();
+        assert_eq!(upload.finish().await.unwrap(), input);
+        assert_eq!(typed.unary(&input).await.unwrap(), input);
         for size in [0,5,128*1024,4*1024*1024] {
             let input=Bytes::from(vec![42;size]);
             assert_eq!(client.unary("/echo",CallOptions::default(),input.clone()).await.unwrap(),input);

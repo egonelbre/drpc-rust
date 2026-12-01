@@ -9,6 +9,11 @@ One connection carries one active RPC. Metadata and status messages preserve
 arbitrary bytes. Rust's core uses Tokio and `bytes::Bytes`; protobuf encoding
 belongs to generated bindings.
 
+Unary calls return the first response, as Go's `Invoke` does. Extra response
+messages and later peer status do not replace that response. Unary and generated
+client-streaming `finish()` close their owned stream and wait for local I/O
+cleanup, including pool return, without requiring peer EOF.
+
 ## Cancellation
 
 Soft cancel is off by default. When enabled:

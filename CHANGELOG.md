@@ -30,6 +30,17 @@ and passing release matrix. A Go-main drift result does not change that baseline
 An MSRV increase requires a minor release and a note here. There are no migration
 instructions from a previous published Rust release yet.
 
+## Pre-release correction: response completion
+
+Unary and generated client-streaming calls now return the first response without
+waiting for peer EOF. They close the stream and wait for local I/O cleanup before
+returning it to a pool. This matches Go's first-response behavior and avoids
+deadlocking handlers that wait for client closure after sending a response.
+Regenerate bindings to update client-streaming `finish()`; unary uses the runtime.
+
+Server handlers can now await their stream's `finish()` during cleanup. The
+connection still waits for handler return before admitting the next RPC.
+
 ## Pre-release migration: local error termination
 
 `send_error(status)` now leaves the local stream terminal result as

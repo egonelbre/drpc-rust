@@ -511,7 +511,7 @@ pub mod echo_drpc {
         ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(input)).await
         }
-        ///Half-close and receive the single response. Dropping cancels the call.
+        ///Half-close, receive the first response and close the stream. Waits for local cleanup without requiring peer EOF. Dropping cancels the call.
         pub async fn finish(mut self) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             self.inner.close_send().await?;
             let bytes = self
@@ -519,10 +519,8 @@ pub mod echo_drpc {
                 .recv()
                 .await?
                 .ok_or(::drpc::Error::Protocol("missing response"))?;
-            if self.inner.recv().await?.is_some() {
-                return Err(::drpc::Error::Protocol("multiple responses"));
-            }
-            self.inner.finish().await?;
+            self.inner.close().await?;
+            let _ = self.inner.finish().await;
             decode(bytes)
         }
     }

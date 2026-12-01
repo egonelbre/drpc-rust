@@ -76,6 +76,20 @@ func (typedEcho) Bidi(stream generated.DRPCEcho_BidiStream) error {
 type combinedHandler struct{ mux *drpcmux.Mux }
 
 func (h combinedHandler) HandleRPC(stream drpc.Stream, path string) error {
+	metadata, _ := drpcmetadata.Get(stream.Context())
+	if metadata["wait-after-response"] == "true" {
+		// A unary or client-streaming caller must return the first response
+		// without waiting for this handler to return and send CloseSend.
+		var message []byte
+		if err := stream.MsgRecv(&message, rawEncoding{}); err != nil {
+			return err
+		}
+		if err := stream.MsgSend(&message, rawEncoding{}); err != nil {
+			return err
+		}
+		<-stream.Context().Done()
+		return nil
+	}
 	if len(path) >= 8 && path[:8] == "/matrix." {
 		return h.mux.HandleRPC(stream, path)
 	}

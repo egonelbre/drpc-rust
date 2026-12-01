@@ -214,6 +214,67 @@ async fn unary_calls_reuse_a_connection_with_one_byte_transport_capacity() {
     client.shutdown().await.unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn unary_returns_first_response_and_reuses_without_peer_eof() {
+    for tail in [None, Some(Kind::Message), Some(Kind::Error)] {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (io, peer) = tokio::io::duplex(256);
+            let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+            let server = tokio::spawn(async move {
+                let mut peer = Peer::new(peer);
+                assert_eq!(peer.recv().await.kind, Kind::Invoke);
+                assert_eq!(peer.recv().await.kind, Kind::Message);
+                assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+                peer.send(1, 1, Kind::Message, "first").await;
+                if let Some(kind) = tail {
+                    let data = if kind == Kind::Error {
+                        Status::new(77, "after response").encode()
+                    } else {
+                        Bytes::from_static(b"extra")
+                    };
+                    peer.send(1, 2, kind, data).await;
+                }
+                // A response without a terminal packet needs a client Close.
+                // An error may already have terminated the call before Close.
+                let mut packet = peer.recv().await;
+                if tail != Some(Kind::Error) {
+                    assert_eq!(packet.kind, Kind::Close);
+                }
+                if packet.kind == Kind::Close {
+                    assert_eq!(packet.id.stream, 1);
+                    packet = peer.recv().await;
+                }
+                assert_eq!(packet.kind, Kind::Invoke);
+                assert_eq!(packet.id.stream, 2);
+                assert_eq!(peer.recv().await.kind, Kind::Message);
+                assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+                peer.send(2, 1, Kind::Message, "reused").await;
+                peer.send(2, 2, Kind::CloseSend, Bytes::new()).await;
+                peer
+            });
+            assert_eq!(
+                client
+                    .unary("/first", CallOptions::default(), Bytes::new())
+                    .await
+                    .unwrap(),
+                "first"
+            );
+            assert!(client.is_idle(), "unary returned before local I/O cleanup");
+            assert_eq!(
+                client
+                    .unary("/next", CallOptions::default(), Bytes::new())
+                    .await
+                    .unwrap(),
+                "reused"
+            );
+            let _peer = server.await.unwrap();
+            client.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap_or_else(|_| panic!("unary waited for peer EOF with tail {tail:?}"));
+    }
+}
+
 #[tokio::test]
 async fn cancel_control_packet_preserves_connection_for_next_call() {
     let observer = Arc::new(CancelEvents::default());
@@ -3541,7 +3602,7 @@ async fn repeated_shutdown_waiters_do_not_extend_the_original_grace() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn dropped_unary_receive_wait_cancels_and_reuses_connection() {
+async fn unary_closes_after_response_and_cancels_before_response() {
     for response_started in [false, true] {
         tokio::time::timeout(Duration::from_secs(2), async {
             let (io, peer) = tokio::io::duplex(128);
@@ -3563,13 +3624,20 @@ async fn dropped_unary_receive_wait_cancels_and_reuses_connection() {
                 if response_started {
                     peer.send(1, 1, Kind::Message, "response").await;
                 }
-                // Withhold either the response or its CloseSend. Dropping unary
-                // must cancel even if it has already received one response.
-                let cancel = peer.recv().await;
-                assert_eq!(cancel.kind, Kind::Cancel);
-                assert!(cancel.control);
+                // Without a response, dropping unary sends Cancel. Once a
+                // response arrives, unary sends Close without waiting for EOF.
+                let end = peer.recv().await;
                 assert_eq!(
-                    cancel.id,
+                    end.kind,
+                    if response_started {
+                        Kind::Close
+                    } else {
+                        Kind::Cancel
+                    }
+                );
+                assert_eq!(end.control, !response_started);
+                assert_eq!(
+                    end.id,
                     Id {
                         stream: 1,
                         message: 4
@@ -3578,18 +3646,20 @@ async fn dropped_unary_receive_wait_cancels_and_reuses_connection() {
                 peer.echo(2).await;
                 peer
             });
-            assert!(
-                tokio::time::timeout(
-                    Duration::from_millis(1),
-                    client.unary(
-                        "/unary",
-                        CallOptions::default(),
-                        Bytes::from_static(b"accepted")
-                    )
-                )
-                .await
-                .is_err()
-            );
+            let result = tokio::time::timeout(
+                Duration::from_millis(1),
+                client.unary(
+                    "/unary",
+                    CallOptions::default(),
+                    Bytes::from_static(b"accepted"),
+                ),
+            )
+            .await;
+            if response_started {
+                assert_eq!(result.unwrap().unwrap(), "response");
+            } else {
+                assert!(result.is_err());
+            }
             assert_eq!(
                 client
                     .unary(
