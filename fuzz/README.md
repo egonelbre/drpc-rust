@@ -76,6 +76,3 @@ gh workflow run fuzz.yml
 It runs all ten targets for 20 minutes each, with a ten-second per-input timeout
 and a 40-minute limit per job. Each job uploads its corpus and crash artifacts
 even after failure. Pushes, pull requests and scheduled jobs do not run fuzzing.
-
-The ten local 20-minute runs completed on 2026-11-27. Counts, source revisions,
-limits and log checksums are in the [recorded runs](../docs/testing.md#recorded-fuzz-runs).

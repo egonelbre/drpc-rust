@@ -132,4 +132,4 @@ Recorded results from 2026-11-26/27, before macOS OS sampling was removed:
 
 Every run completed 10,000 measured connections and entered all 101 deadline
 handlers, including warmup. The container and emulated timings are not native
-host comparisons. Source revisions and log hashes are in [testing](testing.md).
+host comparisons.

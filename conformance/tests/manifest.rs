@@ -19,7 +19,6 @@ struct Manifest {
     verification_targets: Vec<String>,
     deviations_document: String,
     generated_source_changes_document: String,
-    verification_document: String,
 }
 
 #[test]
@@ -85,7 +84,6 @@ fn compatibility_manifest_matches_build_and_oracle_metadata() {
     for document in [
         manifest.deviations_document,
         manifest.generated_source_changes_document,
-        manifest.verification_document,
     ] {
         assert!(root.join(document).is_file());
     }

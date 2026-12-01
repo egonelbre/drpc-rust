@@ -13,8 +13,7 @@ Compatibility targets the exact Go revision in `conformance/go-pin`.
 `Error::code()` exposes a remote status code without allocation; local failures
 return zero and remain distinguishable by their error variants.
 
-This version is unreleased. See `docs/testing.md` for recorded test runs and
-`docs/compatibility.md` for differences from Go.
+This version is unreleased. See `docs/compatibility.md` for differences from Go.
 
 ## Compatibility policy
 

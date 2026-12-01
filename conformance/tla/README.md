@@ -17,8 +17,7 @@ python3 scripts/check-tla.py --download
 
 TLA+ is kept out of GitHub CI to avoid the compute cost. The runner downloads
 the pinned TLA+ tools jar, checks its SHA-256 and stores it in `target/tla/`.
-Use `--jar` for an existing copy with the same checksum. Java 19 was used for
-the [recorded run](../../docs/testing.md#tla-model).
+Use `--jar` for an existing copy with the same checksum.
 
 `--case soft-grace` or `--case server` runs one case. Each case has a 1 GiB heap and a 180-second
 timeout, adjustable with `--timeout`. Logs and counterexamples go to
