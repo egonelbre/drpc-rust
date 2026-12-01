@@ -17,7 +17,7 @@ http = "1"
 http-body = "1"
 serde_json = "1"
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
-drpc-http = { path = "../crates/drpc-http", features = ["json"] }
+drpc-http = { path = "../crates/drpc-http", features = ["json", "conformance"] }
 bytes = "1"
 drpc-pool = { path = "../crates/drpc-pool" }
 libfuzzer-sys = "0.4"

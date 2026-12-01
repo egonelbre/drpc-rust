@@ -68,18 +68,16 @@ from Go; tests compare JSON values.
 
 ## Requests and limits
 
-`RequestReader<R>` decodes one request from Tokio `AsyncRead`. It keeps partial
-headers, payloads and base64 input across dropped read futures. After delivery
-it returns `None`; after failure, further reads return the same error kind.
-Twirp waits for EOF. grpc-web reads the first frame and ignores request flags
-and later frames, matching Go's unary and server-streaming request handling.
+`Mux` decodes one request per call. Twirp waits for EOF. grpc-web reads the
+first frame and ignores request flags and later frames, matching Go's unary and
+server-streaming request handling.
 
-Payloads are limited to 4 MiB or a smaller configured cap. Oversized Twirp
-bodies fail instead of being truncated as in Go. Text input has a separate
-8 MiB default cap, including CR/LF. Base64 accepts nonzero unused padding bits,
-as Go does. Read-ahead can consume trailing text; `into_inner()` does not replay
-it. The caller sets deadlines. The reader yields periodically, even when an
-input of endless whitespace is always ready.
+`service::Options::request` holds `service::Limits`. Payloads are limited to
+4 MiB or a smaller configured cap. Oversized Twirp bodies fail instead of being
+truncated as in Go. Text input has a separate 8 MiB default cap, including
+CR/LF. Base64 accepts nonzero unused padding bits, as Go does. The caller sets
+deadlines. The decoder yields periodically, even when an input of endless
+whitespace is always ready.
 
 Outgoing messages must fit the configured cap, up to 4 MiB. grpc-web messages
 must be strictly smaller than 4 MiB. Error caps below 256 bytes are invalid.

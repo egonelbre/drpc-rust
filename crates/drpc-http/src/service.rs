@@ -3,7 +3,7 @@ use crate::{
     body::{Body, Data, Reader},
     metadata,
     protocol::{Encoding, Protocol},
-    request::{Limits, RequestReader},
+    request::RequestReader,
     status::{self, Failure},
 };
 use bytes::Bytes;
@@ -13,6 +13,8 @@ use http::{
     header::{CONTENT_TYPE, HeaderValue},
 };
 use std::{collections::HashMap, future::Future, io, pin::Pin};
+
+pub use crate::request::Limits;
 
 /// Handler-visible request context. Cancellation is signaled on handler completion
 /// or when dispatch/the streaming body is dropped, including panic unwinding.

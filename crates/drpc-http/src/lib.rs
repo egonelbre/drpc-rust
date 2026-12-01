@@ -51,7 +51,13 @@ pub mod encoding;
 pub mod grpc_web;
 pub mod metadata;
 pub mod protocol;
+// Request decoding is internal to `service::Mux`; the conformance feature
+// exposes it to tests, fuzzing and benches without making it public API.
+#[cfg(feature = "conformance")]
+#[doc(hidden)]
 pub mod request;
+#[cfg(not(feature = "conformance"))]
+mod request;
 pub mod service;
 pub mod status;
 pub mod stream;

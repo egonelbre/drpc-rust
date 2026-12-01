@@ -416,6 +416,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "drpc",
+ "drpc-http",
  "http",
  "http-body",
  "serde",

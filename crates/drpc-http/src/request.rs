@@ -96,6 +96,7 @@ impl<R: AsyncRead + Unpin> RequestReader<R> {
     }
 
     /// Return the transport, discarding buffered input and partial message state.
+    #[cfg(feature = "conformance")]
     pub fn into_inner(self) -> R {
         match self.input {
             Input::Binary(input) => input,
