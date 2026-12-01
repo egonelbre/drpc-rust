@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check the bounded Rust driver model and require its mutations to fail."""
+"""Check the bounded Rust driver and server models and require their mutations to fail."""
 import argparse
 import hashlib
 import json
@@ -10,8 +10,7 @@ import time
 import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = ROOT / "conformance/tla/Driver.tla"
-CONFIG = MODEL.with_suffix(".cfg")
+MODELS = ROOT / "conformance/tla"
 URL = "https://github.com/tlaplus/tlaplus/releases/download/v1.8.0/tla2tools.jar"
 SHA256 = "df7cef5d37bcca879817424c001696e07fd094d68a72690449af3045fd972469"
 CASES = {
@@ -22,6 +21,12 @@ CASES = {
     "stalled-partial": {"StallAt": "partial", "Responds": False},
     "stalled-flush": {"StallAt": "flush", "Responds": False},
     "responsive-no-deadlines": {"Timeouts": False},
+}
+SERVER_CASES = {
+    "server": {},
+    "server-shutdown": {"Drains": True},
+    "server-stuck-handlers": {"HandlersReturn": False, "Drains": True},
+    "server-silent-peer": {"Responds": False, "Drains": True},
 }
 # Each negative case must fail the named check, not merely exit unsuccessfully.
 MUTATIONS = {
@@ -38,10 +43,30 @@ MUTATIONS = {
     "unbounded-cancel-flush": ({"BoundCancelFlush": False, "StallAt": "flush", "Responds": False},
                                "Temporal property EventuallyDone was violated"),
 }
+SERVER_MUTATIONS = {
+    "server-abort-on-terminal": ({"AbortOnTerminal": True},
+                                 "Invariant HandlerRunsToCompletion is violated"),
+    "server-release-before-return": ({"WaitForReturn": False, "Calls": 2},
+                                     "Invariant OneHandler is violated"),
+    "server-auto-before-accepted": ({"AcceptedFirst": False},
+                                    "Invariant AcceptedBeforeAuto is violated"),
+    "server-panic-continues": ({"PanicFatal": False, "Calls": 2}, "Invariant PanicStops is violated"),
+    "server-lost-queued-command": ({"EndedReplies": False},
+                                   "Temporal property EventuallyDone was violated"),
+    "server-finish-after-return": ({"FinishBeforeReturn": False},
+                                   "Temporal property EventuallyDone was violated"),
+    "server-no-grace-abort": ({"GraceAbort": False, "HandlersReturn": False, "Drains": True},
+                              "Temporal property EventuallyDone was violated"),
+}
+# name -> (model, overrides, expected failure or None)
+ALL = {**{name: ("Driver", overrides, None) for name, overrides in CASES.items()},
+       **{name: ("Server", overrides, None) for name, overrides in SERVER_CASES.items()},
+       **{name: ("Driver", *case) for name, case in MUTATIONS.items()},
+       **{name: ("Server", *case) for name, case in SERVER_MUTATIONS.items()}}
 
 
-def config(overrides):
-    text = CONFIG.read_text()
+def config(model, overrides):
+    text = (MODELS / f"{model}.cfg").read_text()
     for key, value in overrides.items():
         literal = str(value).upper() if isinstance(value, bool) else json.dumps(value)
         text, count = re.subn(rf"(?m)^(\s*{key}\s*=\s*)\S+$", rf"\g<1>{literal}", text)
@@ -54,7 +79,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--download", action="store_true", help="download the pinned jar if absent")
     parser.add_argument("--jar", type=Path, default=ROOT / "target/tla/tla2tools.jar")
-    parser.add_argument("--case", action="append", choices=list(CASES) + list(MUTATIONS),
+    parser.add_argument("--case", action="append", choices=list(ALL),
                         help="run selected cases; default runs all positive and negative cases")
     parser.add_argument("--timeout", type=int, default=180, help="seconds allowed per case")
     args = parser.parse_args()
@@ -76,21 +101,22 @@ def main():
     report_path = ROOT / "target/tla/results.json"
     report_path.unlink(missing_ok=True)
     results = []
-    for name in args.case or list(CASES) + list(MUTATIONS):
-        negative = name in MUTATIONS
-        overrides, expected = MUTATIONS[name] if negative else (CASES[name], None)
-        # One call suffices to demonstrate each broken safety/liveness rule.
+    for name in args.case or list(ALL):
+        model, overrides, expected = ALL[name]
+        negative = expected is not None
+        # One call suffices to demonstrate most broken rules; a mutation that
+        # needs a second call says so.
         if negative:
-            overrides = {**overrides, "Calls": 1}
+            overrides = {"Calls": 1, **overrides}
         folder = ROOT / "target/tla" / name
         folder.mkdir(parents=True, exist_ok=True)
-        cfg = folder / "Driver.cfg"
-        cfg.write_text(config(overrides))
+        cfg = folder / f"{model}.cfg"
+        cfg.write_text(config(model, overrides))
         log = folder / "tlc.log"
         command = ["java", "-Xmx1g", "-XX:+UseParallelGC", "-cp", str(jar), "tlc2.TLC",
                    "-workers", "1", "-seed", "1", "-fp", "0",
                    "-cleanup", "-noGenerateSpecTE", "-metadir", str(folder / "states"),
-                   "-config", str(cfg), str(MODEL)]
+                   "-config", str(cfg), str(MODELS / f"{model}.tla")]
         print(f"Checking {name}...", flush=True)
         start = time.monotonic()
         with log.open("w") as output:
@@ -115,8 +141,8 @@ def main():
                   "seconds": round(time.monotonic() - start, 2)}
         results.append(result)
         print(f"  passed: {result['distinct']:,} distinct states, {result['seconds']}s", flush=True)
-    report = {"model_sha256": hashlib.sha256(MODEL.read_bytes()).hexdigest(),
-              "config_sha256": hashlib.sha256(CONFIG.read_bytes()).hexdigest(),
+    report = {"sha256": {path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+                         for path in sorted(MODELS.glob("*.tla")) + sorted(MODELS.glob("*.cfg"))},
               "tlc_sha256": SHA256, "results": results}
     report_path.write_text(json.dumps(report, indent=2) + "\n")
     print(f"Results: {report_path}")

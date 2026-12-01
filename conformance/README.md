@@ -110,8 +110,8 @@ soft cancellation and handler deadlines. It checks task completion, allocations,
 resident memory and OS handles. See [performance](../docs/performance.md) for
 limits and recorded results.
 
-The [TLA+ model](tla/README.md) checks the Rust driver's cancellation and
-completion ordering. Run it locally with `python3 scripts/check-tla.py --download`.
+The [TLA+ models](tla/README.md) check the Rust driver's cancellation and
+completion ordering and the server handler lifecycle. Run it locally with `python3 scripts/check-tla.py --download`.
 It is a separate model with a manual source mapping, not an execution of Rust.
 
 `compatibility.json` records fixture versions, the Go pin, crate versions and

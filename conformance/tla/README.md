@@ -1,8 +1,13 @@
-# Rust driver model
+# Rust driver models
 
 `Driver.tla` models two calls sharing one Rust client connection. It covers
 queued opens, dropped send futures, soft and hard cancellation, partial writes,
 flushes and completion before connection reuse.
+
+`Server.tla` models server handlers on one Rust connection. It covers handler
+commands racing with peer terminals, automatic CloseSend or Error on return,
+cleanup that awaits the stream's completion, panics, interrupting Invokes,
+shutdown grace and teardown.
 
 Run locally with Java installed:
 
@@ -15,15 +20,18 @@ the pinned TLA+ tools jar, checks its SHA-256 and stores it in `target/tla/`.
 Use `--jar` for an existing copy with the same checksum. Java 19 was used for
 the [recorded run](../../docs/testing.md#tla-model).
 
-`--case soft-grace` runs one case. Each case has a 1 GiB heap and a 180-second
+`--case soft-grace` or `--case server` runs one case. Each case has a 1 GiB heap and a 180-second
 timeout, adjustable with `--timeout`. Logs and counterexamples go to
 `target/tla/<case>/tlc.log`; `results.json` records counts and source/tool hashes.
 
 ## Checks
 
-The runner checks seven configurations and nine broken variants. Positive cases
-must finish exploration without an error. Each broken variant must fail its
-named property; a timeout, syntax error or unrelated failure does not count.
+The runner checks eleven configurations and sixteen broken variants across both
+models. Positive cases must finish exploration without an error. Each broken
+variant must fail its named property; a timeout, syntax error or unrelated
+failure does not count.
+
+### Client driver
 
 | Property | Requirement |
 |---|---|
@@ -44,6 +52,31 @@ The timeout checks include stalls before a write, midway through a frame and
 at flush. One variant disables the timeout only while flushing Cancel, so its
 counterexample must reach that flush.
 
+### Server handlers
+
+| Property | Requirement |
+|---|---|
+| `HandlerRunsToCompletion` | Abort a handler only after teardown drops the transport |
+| `OneHandler` | Start the next handler only after the previous one returns |
+| `AcceptedBeforeAuto` | Write accepted handler output before the automatic CloseSend or Error |
+| `PanicStops` | Start no handler after an earlier handler's panic was observed |
+| `EventuallyDone` | Eventually return or abort every handler and release or tear down every call |
+
+The configurations vary fairness: a peer that never ends the call, handlers
+that never return, and server shutdown. With handlers that never return, only
+the shutdown grace abort finishes them. Each broken variant reintroduces a
+fault this runtime had or could regress to:
+
+| Variant | Fault | Fails |
+|---|---|---|
+| `server-abort-on-terminal` | Abort the handler once its stream is terminal | `HandlerRunsToCompletion` |
+| `server-release-before-return` | Admit the next call before the handler returns | `OneHandler` |
+| `server-auto-before-accepted` | Send the automatic terminal before accepted output | `AcceptedBeforeAuto` |
+| `server-panic-continues` | Keep the connection after a handler panic | `PanicStops` |
+| `server-lost-queued-command` | Leave a command queued when its stream ends | `EventuallyDone` |
+| `server-finish-after-return` | Publish completion only after handler return | `EventuallyDone` |
+| `server-no-grace-abort` | Never abort handlers when shutdown grace expires | `EventuallyDone` |
+
 ## Model and Rust code
 
 This is a separate model, not an execution of Rust. The mapping below describes
@@ -61,6 +94,18 @@ establishes an implementation bug.
 | `CancelTimeout` | registered `cancel_deadline` in `Driver::tick` | `grace_bounds_a_cancel_write_that_never_wakes`, `soft_cancel_flush_timeout_drops_the_transport` |
 | `TransportError`, `DropTransport`, `FinishStopped` | `Driver::run` and `Driver::drop` teardown ordering | `hard_teardown_drops_transport_before_publishing_call_completion` |
 | `Finish`, `released` | `Driver::tick` completion check; `CallState::mark_finished`; `Lease::release` waits for idle accounting | `idle_waiters_wait_for_cancel_flush_and_release_only_once`, pooled finish/reuse tests |
+
+Server model:
+
+| Model | Rust code | Tests |
+|---|---|---|
+| `PeerInvoke`, `Accept` | `Driver::handle` interrupts the active call and defers the Invoke; `Driver::accept` spawns the handler | `newer_invoke_waits_for_interrupted_handler_cleanup` |
+| `HCommand`, `HReplied`, `HDrop`, `EndedReply` | `SendHalf::command` checks for a terminal stream, enqueues and waits for the reply or `finished` | `commands_queued_before_a_peer_terminal_are_answered` |
+| `StartCommand`, `StartAuto`, `Flushed` | `Driver::poll_command`; accepted commands precede the handler's automatic CloseSend or Error | `handler_completion_does_not_overtake_an_enqueued_send` |
+| `Join`, `Fatal` | `Driver::tick` handler completion; panics and aborts before terminal set `fatal` | `handler_panic_reports_status_and_closes_connection`, `handler_cleanup_panic_after_terminal_still_closes_connection` |
+| `HAwait`, `HAwaitDone`, `Finish`, `Release` | `Driver::tick` marks the call finished after I/O drains and keeps the slot until the handler returns | `handler_finish_waits_for_io_but_not_its_own_return`, `terminal_handler_can_await_cleanup` |
+| `Drain`, `StopIdle`, `GraceExpire` | `shutdown_deadline` in `Driver::tick`; draining Invokes get an immediate error | `draining_server_rejects_new_invoke_without_running_handler`, `server_shutdown_aborts_a_wedged_handler` |
+| `DropTransport`, `AbortHandler`, `FinishStopped` | `Driver::run` drops the transport, then aborts and joins the handler | `aborted_server_future_drops_transport_and_handler` |
 
 The core files are under `crates/drpc/src/`. `Lease::release` is in
 `crates/drpc-pool/src/lease.rs`. Runtime tests are in
@@ -92,7 +137,15 @@ allow setup, then block later I/O at the chosen phase and rely on deadlines
 and cancellation timeouts to finish.
 
 Fairness does not verify Tokio wakeups or the driver's poll budget. Timeouts
-model eventual expiry, not elapsed milliseconds. Server handler cleanup,
-receive backpressure, supervisor abort, graceful shutdown, codecs, ID overflow
-and allocation limits are outside this model. Atomic ordering is not modeled.
+model eventual expiry, not elapsed milliseconds. Receive backpressure,
+supervisor abort, client graceful shutdown, codecs, ID overflow and allocation
+limits are outside the driver model.
+
+The server model has one handler command or one cleanup wait, on the first
+call only; later calls start and return, which covers slot handoff,
+interruption and panics. Peer Error and Cancel are one action, and terminal
+results are reduced to success or failure. Received messages, write stalls
+and partial frames are omitted; the client model covers frame boundaries.
+A handler that awaits completion before its stream is terminal is an
+application deadlock and is not modeled. Atomic ordering is not modeled.
 Rust trace replay is not implemented.

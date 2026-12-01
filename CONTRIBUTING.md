@@ -19,9 +19,9 @@ difference. Do not copy the 2022 prototype implementation.
 Commit conventions are in `AGENTS.md`. Keep each commit buildable and limited
 to one logical change. CI gates missing Go as a failure rather than a skip.
 
-Run `python3 scripts/check-tla.py --download` for the bounded Rust driver TLA+
-model (Java required). It checks seven configurations and nine deliberately
-broken variants. See `conformance/tla/README.md` for the source mapping, fairness
+Run `python3 scripts/check-tla.py --download` for the bounded Rust client
+driver and server handler TLA+ models (Java required). It checks eleven
+configurations and sixteen deliberately broken variants. See `conformance/tla/README.md` for the source mapping, fairness
 assumptions and excluded behavior. This checks an abstraction, not the Rust
 binary; keep the mapping current and turn applicable counterexamples into Rust
 regressions. Run this locally when needed; TLA+ is excluded from GitHub CI to
