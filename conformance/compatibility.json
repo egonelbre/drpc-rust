@@ -16,6 +16,5 @@
   "generated_source_status": "unreleased",
   "release_supported_platforms": [],
   "verification_targets": ["linux", "macos", "windows"],
-  "deviations_document": "docs/compatibility.md",
-  "generated_source_changes_document": "CHANGELOG.md"
+  "deviations_document": "docs/compatibility.md"
 }

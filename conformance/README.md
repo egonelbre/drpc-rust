@@ -108,7 +108,7 @@ The stress test runs one million calls over 100 connections. The resource test
 measures 10,000 TCP connections after warmup, with orderly shutdown, disconnects,
 soft cancellation and handler deadlines. It checks task completion, allocations,
 resident memory and OS handles. See [performance](../docs/performance.md) for
-limits and recorded results.
+limits.
 
 The [TLA+ models](tla/README.md) check the Rust driver's cancellation and
 completion ordering and the server handler lifecycle. Run it locally with `python3 scripts/check-tla.py --download`.

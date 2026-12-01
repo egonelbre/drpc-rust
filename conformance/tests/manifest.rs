@@ -18,7 +18,6 @@ struct Manifest {
     release_supported_platforms: Vec<String>,
     verification_targets: Vec<String>,
     deviations_document: String,
-    generated_source_changes_document: String,
 }
 
 #[test]
@@ -81,10 +80,5 @@ fn compatibility_manifest_matches_build_and_oracle_metadata() {
     assert_eq!(manifest.release_status, "unreleased");
     assert_eq!(manifest.generated_source_status, "unreleased");
     assert!(manifest.release_supported_platforms.is_empty());
-    for document in [
-        manifest.deviations_document,
-        manifest.generated_source_changes_document,
-    ] {
-        assert!(root.join(document).is_file());
-    }
+    assert!(root.join(manifest.deviations_document).is_file());
 }

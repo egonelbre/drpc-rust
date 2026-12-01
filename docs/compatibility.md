@@ -101,5 +101,4 @@ write attempt. Neither count confirms peer receipt. See [statistics](stats.md).
 MSRV, edition, Go revision, fixture version and release status. Tests compare it
 with Cargo metadata and the oracle pin. Fixture version 1 names the current JSON
 schemas; adding rows does not change it, but changing required fields or their
-meaning does. API and generated-source changes are recorded in the
-[changelog](../CHANGELOG.md).
+meaning does.
