@@ -7,10 +7,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [dependencies]
-prost-build = "0.14.6"
+prost-build.workspace = true
 proc-macro2 = "1"
 quote = "1"
-syn = { version = "3", features = ["full"] }
+syn = { workspace = true, features = ["full"] }
 heck = "0.5"
 
 [lints]

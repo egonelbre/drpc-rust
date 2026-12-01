@@ -10,7 +10,13 @@ license = "MIT"
 
 [workspace.dependencies]
 bytes = "1"
+prost = "0.14.6"
+prost-build = "0.14.6"
+prost-types = "0.14.6"
+stats_alloc = "0.1.10"
+syn = "3"
 tokio = { version = "1.54.1", features = ["io-util", "sync", "rt", "macros", "time"] }
+tokio-util = "0.7"
 
 [workspace.lints.rust]
 missing_docs = "deny"

@@ -12,7 +12,7 @@ ignored = ["bytes", "prost"]
 
 [dependencies]
 drpc = { path = "../../crates/drpc", version = "0.1.0" }
-prost = "0.14.6"
+prost.workspace = true
 bytes.workspace = true
 tokio = { workspace = true, features = ["net"] }
 

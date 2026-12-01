@@ -9,10 +9,10 @@ license.workspace = true
 [dependencies]
 bytes.workspace = true
 tokio = { workspace = true, features = ["net"] }
-tokio-util = "0.7"
+tokio-util.workspace = true
 
 [dev-dependencies]
-stats_alloc = "0.1.10"
+stats_alloc.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [lints]
