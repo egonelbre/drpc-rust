@@ -349,6 +349,7 @@ pub(crate) fn generate(
                 #[doc = "Wrap an existing DRPC connection."]
                 pub fn new(conn: C)->Self{Self{conn,options: ::drpc::CallOptions::default()}}
                 #[doc = "Set explicit metadata, cancellation and deadline for subsequent calls."]
+                #[must_use = "use the returned client to apply these call options"]
                 pub fn with_options(mut self,options: ::drpc::CallOptions)->Self{self.options=options;self}
                 #(#client_methods)*
             }
@@ -510,6 +511,7 @@ fn bidi_wrapper(
             #[doc = "Wait for terminal status; dropping this wait consumes nothing."]
             pub async fn finish(&self)->::core::result::Result<(),#error>{#finish}
             #[doc = "Transfer independently spawnable owned halves."]
+            #[must_use = "discarding both halves drops the stream"]
             pub fn split(self)->#halves{let (send,recv)=self.inner.split();(#send{inner:send},#recv{inner:recv})}
         }
     }

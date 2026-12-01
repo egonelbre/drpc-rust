@@ -39,6 +39,7 @@ pub trait RpcStream: RpcSend + RpcRecv {
     /// Owned receiving half, including terminal-result observation.
     type RecvHalf: RpcRecv;
     /// Transfer both independently owned halves.
+    #[must_use = "discarding both halves drops the stream"]
     fn split(self) -> (Self::SendHalf, Self::RecvHalf);
 }
 

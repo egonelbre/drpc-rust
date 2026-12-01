@@ -18,6 +18,7 @@ pub struct Status {
 
 impl Status {
     /// Construct a status without discarding non-UTF-8 message bytes.
+    #[must_use]
     pub fn new(code: u64, message: impl Into<Bytes>) -> Self {
         Self {
             code,

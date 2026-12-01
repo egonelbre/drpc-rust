@@ -44,6 +44,7 @@ pub mod match_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self
@@ -205,6 +206,7 @@ pub mod edge_cases_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self
@@ -621,6 +623,7 @@ pub mod edge_cases_drpc {
             self.inner.finish().await
         }
         ///Transfer independently spawnable owned halves.
+        #[must_use = "discarding both halves drops the stream"]
         pub fn split(self) -> (Foo1ClientSendHalf<S::SendHalf>, Foo1ClientRecv<S::RecvHalf>) {
             let (send, recv) = self.inner.split();
             (
@@ -659,6 +662,7 @@ pub mod edge_cases_drpc {
             self.inner.finish().await.map_err(status)
         }
         ///Transfer independently spawnable owned halves.
+        #[must_use = "discarding both halves drops the stream"]
         pub fn split(self) -> (Foo1ServerSend, Foo1ServerRecv) {
             let (send, recv) = self.inner.split();
             (
@@ -765,6 +769,7 @@ pub mod edge_cases_drpc {
             self.inner.finish().await
         }
         ///Transfer independently spawnable owned halves.
+        #[must_use = "discarding both halves drops the stream"]
         pub fn split(
             self,
         ) -> (
@@ -808,6 +813,7 @@ pub mod edge_cases_drpc {
             self.inner.finish().await.map_err(status)
         }
         ///Transfer independently spawnable owned halves.
+        #[must_use = "discarding both halves drops the stream"]
         pub fn split(self) -> (Foo1RpcServerSend, Foo1RpcServerRecv) {
             let (send, recv) = self.inner.split();
             (
@@ -855,6 +861,7 @@ pub mod rpc_123_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self
@@ -956,6 +963,7 @@ pub mod c_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self
@@ -1057,6 +1065,7 @@ pub mod t_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self

@@ -50,6 +50,7 @@ pub mod echo_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self
@@ -624,6 +625,7 @@ pub mod echo_drpc {
             self.inner.finish().await
         }
         ///Transfer independently spawnable owned halves.
+        #[must_use = "discarding both halves drops the stream"]
         pub fn split(self) -> (BidiClientSendHalf<S::SendHalf>, BidiClientRecv<S::RecvHalf>) {
             let (send, recv) = self.inner.split();
             (
@@ -663,6 +665,7 @@ pub mod echo_drpc {
             self.inner.finish().await.map_err(status)
         }
         ///Transfer independently spawnable owned halves.
+        #[must_use = "discarding both halves drops the stream"]
         pub fn split(self) -> (BidiServerSend, BidiServerRecv) {
             let (send, recv) = self.inner.split();
             (
@@ -714,6 +717,7 @@ pub mod other_drpc {
             }
         }
         ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self

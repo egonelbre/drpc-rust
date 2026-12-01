@@ -37,6 +37,7 @@ pub struct RpcError {
 }
 impl RpcError {
     /// Create an error without a named Twirp code.
+    #[must_use]
     pub fn new(code: u64, message: impl Into<Bytes>) -> Self {
         Self {
             code,

@@ -184,6 +184,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// Remove the oldest reusable connection for a key. Connections still
     /// cleaning up a canceled call are skipped. This does not reserve against
     /// other `Client` clones; callers must not use clones after returning a client.
+    #[must_use = "use or return the checked-out connection"]
     pub fn take(&self, key: &K) -> Option<Client> {
         let mut entries = self.inner.entries();
         let now = Instant::now();

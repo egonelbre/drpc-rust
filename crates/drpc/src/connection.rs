@@ -526,6 +526,7 @@ impl RawStream {
     }
     /// Transfer both owned halves; only dropping the last half cancels the call.
     /// Dropping the send half alone does not send CloseSend.
+    #[must_use = "discarding both halves drops the stream"]
     pub fn split(self) -> (SendHalf, RecvHalf) {
         (self.send, self.recv)
     }
