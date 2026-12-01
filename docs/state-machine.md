@@ -14,8 +14,9 @@ without boxing a future for every operation.
 
 A call tracks send-closed, receive-closed, write-stopped, Invoke completion,
 terminal result and finished state. The first terminal result wins. Finished
-means the call has a result and no pending I/O, message delivery or handler
-cleanup. Only then can the connection run another call.
+means the call has a result and no pending I/O or message delivery. Server
+handlers can await this during cleanup. The connection waits for the handler
+to return before running another call.
 
 A terminal stream signals the handler's context cancellation but lets the
 handler finish. It can still process buffered requests or await cleanup. The

@@ -1214,6 +1214,115 @@ async fn terminal_handler_can_await_cleanup() {
 
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
+async fn handler_finish_waits_for_io_but_not_its_own_return() {
+    for shutdown_during_cleanup in [false, true] {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let finished = Cancellation::new();
+            let release = Cancellation::new();
+            let next_started = Cancellation::new();
+            let events = Arc::new(TimedEvents::default());
+            let mut mux = Mux::new();
+            mux.register("/finish", {
+                let finished = finished.clone();
+                let release = release.clone();
+                move |ctx, stream| {
+                    let finished = finished.clone();
+                    let release = release.clone();
+                    async move {
+                        let (mut send, recv) = stream.split();
+                        let closing = tokio::spawn(async move { send.close_send().await });
+                        ctx.cancellation.cancelled().await;
+                        recv.finish().await.unwrap();
+                        closing.await.unwrap().unwrap();
+                        finished.cancel();
+                        release.cancelled().await;
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+            mux.register("/next", {
+                let next_started = next_started.clone();
+                move |_, mut stream| {
+                    next_started.cancel();
+                    async move {
+                        stream.send(Bytes::from_static(b"next")).await.unwrap();
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+            let shutdown = Cancellation::new();
+            let gate = Gate::new();
+            gate.flush.store(1, Ordering::SeqCst);
+            let (io, peer) = tokio::io::duplex(256);
+            let server = tokio::spawn(serve_connection(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                Arc::new(mux),
+                ServerOptions {
+                    connection: ConnectionOptions {
+                        observer: Some(events.clone()),
+                        shutdown_grace: Duration::from_millis(5),
+                        ..Default::default()
+                    },
+                    shutdown: shutdown.clone(),
+                },
+            ));
+            let client = Client::attach(peer, ConnectionOptions::default()).unwrap();
+            let mut stream = client
+                .open("/finish", CallOptions::default())
+                .await
+                .unwrap();
+            stream.close_send().await.unwrap();
+            gate.blocked.notified().await;
+            assert!(
+                tokio::time::timeout(Duration::from_millis(1), finished.cancelled())
+                    .await
+                    .is_err()
+            );
+            assert!(events.finishes.lock().unwrap().is_empty());
+            gate.flush.store(0, Ordering::SeqCst);
+            gate.allow(usize::MAX);
+            finished.cancelled().await;
+            stream.finish().await.unwrap();
+            // The lifecycle event still includes handler cleanup; stream I/O
+            // completion is independently available to the handler itself.
+            assert!(events.finishes.lock().unwrap().is_empty());
+
+            if shutdown_during_cleanup {
+                shutdown.cancel();
+                server.await.unwrap().unwrap();
+                assert!(gate.dropped.load(Ordering::SeqCst));
+                assert_eq!(events.finishes.lock().unwrap().len(), 1);
+                stream.finish().await.unwrap();
+                let _ = client.shutdown().await;
+            } else {
+                let mut next = client.open("/next", CallOptions::default()).await.unwrap();
+                next.close_send().await.unwrap();
+                assert!(
+                    tokio::time::timeout(Duration::from_millis(1), next_started.cancelled())
+                        .await
+                        .is_err()
+                );
+                release.cancel();
+                assert_eq!(next.recv().await.unwrap().unwrap(), "next");
+                assert!(next.recv().await.unwrap().is_none());
+                next.finish().await.unwrap();
+                client.shutdown().await.unwrap();
+                server.await.unwrap().unwrap();
+                assert_eq!(events.finishes.lock().unwrap().len(), 2);
+            }
+        })
+        .await
+        .expect("handler finish blocked cleanup or admitted the next RPC too early");
+    }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
 async fn draining_server_rejects_new_invoke_without_running_handler() {
     let started = Arc::new(tokio::sync::Notify::new());
     let called = Arc::new(AtomicBool::new(false));

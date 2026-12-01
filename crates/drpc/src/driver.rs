@@ -552,10 +552,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.remote_stop = false;
             }
         }
-        #[cfg(feature = "server")]
-        if active.handler.is_some() {
-            return Ok(());
-        }
         if active.state.terminal.get().is_some()
             && active.pending.is_none()
             && active.inbound.is_none()
@@ -564,8 +560,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if active.fatal {
                 return Err(Error::Protocol("handler panicked"));
             }
+            if !active.state.finished.is_cancelled() {
+                active.state.mark_finished();
+            }
+            // A handler may await stream completion during cleanup. Publish
+            // it after I/O finishes, but keep the handler's slot until return.
+            #[cfg(feature = "server")]
+            if active.handler.is_some() {
+                return Ok(());
+            }
             active.report_finish(&mut self.options.observer);
-            active.state.mark_finished();
             self.active = None;
             #[cfg(feature = "server")]
             if let Some(server) = &mut self.server {
@@ -894,7 +898,9 @@ impl<T> Drop for Driver<T> {
             if let Some(handler) = active.handler.take() {
                 handler.abort();
             }
-            active.state.finish(reason.clone());
+            if !active.state.finished.is_cancelled() {
+                active.state.finish(reason.clone());
+            }
             active.report_finish(&mut self.options.observer);
             if let Some((reply, _)) = active.opened.take() {
                 let _ = reply.send(Err(reason.clone()));
