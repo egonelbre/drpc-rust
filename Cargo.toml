@@ -7,6 +7,8 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.100"
 license = "MIT"
+keywords = ["rpc", "drpc", "async", "tokio"]
+categories = ["asynchronous", "network-programming"]
 
 [workspace.dependencies]
 bytes = "1"
