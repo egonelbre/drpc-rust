@@ -1,3 +1,5 @@
+//! Run a generated greeting service and client over TCP.
+
 use drpc::{Client, ConnectionOptions, Ctx, Mux, ServerOptions, Status, serve_connection};
 use std::{error::Error, sync::Arc, time::Duration};
 use tokio::net::{TcpListener, TcpStream};

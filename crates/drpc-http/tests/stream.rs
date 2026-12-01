@@ -1,3 +1,5 @@
+//! HTTP streaming messages, cancellation and trailers.
+
 use bytes::{Buf, Bytes};
 use drpc_http::{
     body::Body,

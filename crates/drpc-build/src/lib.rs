@@ -22,7 +22,6 @@
 //! server-streaming HTTP; that generated code also requires `drpc-http` and a
 //! message-specific JSON codec. The default generator adds no HTTP dependency.
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 use std::path::Path;
 mod generate;
 pub use generate::{generate_service, generate_service_with_http};

@@ -46,7 +46,6 @@
 //! # fn main() {}
 //! ```
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 
 mod error;
 mod go_printable;

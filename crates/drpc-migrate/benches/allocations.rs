@@ -1,3 +1,5 @@
+//! Allocation counts for prefix detection and emission.
+
 use drpc_migrate::{DRPC_HEADER, Header, Probe};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, hint::black_box};

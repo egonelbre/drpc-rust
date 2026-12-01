@@ -1,3 +1,5 @@
+//! Validate the conformance manifest and coverage references.
+
 use serde::Deserialize;
 use std::collections::BTreeMap;
 

@@ -1,3 +1,5 @@
+//! HTTP error codes and messages against Go fixtures.
+
 use std::collections::BTreeMap;
 use support::unhex;
 mod support;

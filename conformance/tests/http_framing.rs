@@ -1,3 +1,5 @@
+//! HTTP framing compatibility with the pinned Go implementation.
+
 use support::unhex;
 mod support;
 use drpc_http::{grpc_web::Frame, protocol::Protocol};

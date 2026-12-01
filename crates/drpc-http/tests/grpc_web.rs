@@ -1,3 +1,5 @@
+//! Binary and text grpc-web frame encoding.
+
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use drpc_http::grpc_web::{self, Frame, MAX_MESSAGE_SIZE};
 use std::io::{self, Write};

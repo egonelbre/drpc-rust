@@ -1,3 +1,5 @@
+//! RPC interoperability with Go clients and servers.
+
 mod support;
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Error, Status};

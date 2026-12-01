@@ -1,3 +1,5 @@
+//! Generate Rust bindings for the conformance proto fixtures.
+
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=proto");
     let protoc = protoc_bin_vendored::protoc_bin_path().expect("vendored protoc unavailable");

@@ -1,3 +1,5 @@
+//! Allocation counts for wire encoding and RPC calls.
+
 use bytes::Bytes;
 use drpc::{
     CallOptions, Client, ConnectionOptions, ServerOptions, serve_connection,

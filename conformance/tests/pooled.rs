@@ -1,3 +1,5 @@
+//! Pooled RPC streams, cancellation and shutdown.
+
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Error, ServerOptions};
 use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _, RpcStream as _};

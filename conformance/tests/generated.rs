@@ -1,3 +1,5 @@
+//! Generated RPC bindings, snapshots and connection adapters.
+
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Mux, ServerOptions, serve_connection};
 use drpc_conformance::generated::matrix::{Payload, echo_drpc::*};

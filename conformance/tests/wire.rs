@@ -1,3 +1,5 @@
+//! Wire encoding and parsing against Go fixtures.
+
 use support::{hex, unhex};
 mod support;
 use bytes::Bytes;

@@ -1,3 +1,5 @@
+//! Allocation counts for connection cache operations.
+
 use drpc::{Client, ConnectionOptions};
 use drpc_pool::{Options, Pool};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};

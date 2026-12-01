@@ -1,5 +1,5 @@
-// Failing accept needs an exhausted descriptor table. The test reruns itself
-// under `ulimit -n` so only that child process runs out of descriptors.
+//! Failing accept needs an exhausted descriptor table. The test reruns itself
+//! under `ulimit -n` so only that child process runs out of descriptors.
 #![cfg(unix)]
 
 use drpc_migrate::{DRPC_HEADER, Options, Router};

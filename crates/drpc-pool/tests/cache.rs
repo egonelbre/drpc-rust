@@ -1,3 +1,5 @@
+//! Connection cache limits, expiry and shutdown.
+
 use drpc::{Client, ConnectionOptions};
 use drpc_pool::{Options, Pool};
 use std::time::Duration;

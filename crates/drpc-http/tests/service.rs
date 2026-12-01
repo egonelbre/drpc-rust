@@ -1,3 +1,5 @@
+//! HTTP service routing and response handling.
+
 use bytes::{Buf, Bytes};
 use drpc_http::{
     grpc_web::Frame as WireFrame,

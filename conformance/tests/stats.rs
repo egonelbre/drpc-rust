@@ -1,3 +1,5 @@
+//! Per-RPC statistics against Go fixtures.
+
 mod support;
 use bytes::Bytes;
 use drpc::{

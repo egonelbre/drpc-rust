@@ -1,3 +1,5 @@
+//! Connection pool behavior against Go fixtures.
+
 use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _};
 mod support;
 use bytes::Bytes;

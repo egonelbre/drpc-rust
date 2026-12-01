@@ -1,3 +1,5 @@
+//! Seeded pool lifecycles and transport cleanup.
+
 #[path = "support/lifecycle.rs"]
 mod lifecycle;
 

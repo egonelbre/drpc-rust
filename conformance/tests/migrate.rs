@@ -1,3 +1,5 @@
+//! Protocol migration compatibility with Go.
+
 use support::unhex;
 mod support;
 use bytes::Bytes;

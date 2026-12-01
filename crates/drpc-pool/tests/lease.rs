@@ -1,3 +1,5 @@
+//! Lease return, cancellation and cleanup.
+
 use drpc::{CallOptions, Client, ConnectionOptions, Error};
 use drpc_pool::{Options, Pool};
 use std::{

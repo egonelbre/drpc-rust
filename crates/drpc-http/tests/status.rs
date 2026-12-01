@@ -1,3 +1,5 @@
+//! HTTP status codes and error serialization.
+
 use drpc_http::status::{self, Failure};
 
 #[test]

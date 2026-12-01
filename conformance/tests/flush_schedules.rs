@@ -1,3 +1,5 @@
+//! Deterministic flush schedules with injected transport faults.
+
 #[path = "support/flush.rs"]
 mod flush;
 

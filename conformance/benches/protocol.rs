@@ -1,3 +1,5 @@
+//! Wire codec and RPC throughput benchmarks.
+
 use bytes::Bytes;
 use criterion::{BenchmarkId, Criterion, Throughput, criterion_group, criterion_main};
 use drpc::{

@@ -1,3 +1,5 @@
+//! Allocation counts for HTTP metadata encoding.
+
 use drpc_http::metadata;
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{alloc::System, hint::black_box};

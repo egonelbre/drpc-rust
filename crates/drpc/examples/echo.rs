@@ -1,3 +1,5 @@
+//! Run a byte echo RPC over an in-memory connection.
+
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, Mux, ServerOptions, Status, serve_connection};
 use std::sync::Arc;

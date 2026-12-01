@@ -1,3 +1,5 @@
+//! TCP routing with stalled prefixes and full route queues.
+
 use drpc_migrate::{DRPC_HEADER, Options, Router};
 use std::time::Duration;
 use tokio::{

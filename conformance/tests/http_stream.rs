@@ -1,3 +1,5 @@
+//! HTTP streaming responses against Go fixtures.
+
 use support::http::collect;
 use support::unhex;
 mod support;

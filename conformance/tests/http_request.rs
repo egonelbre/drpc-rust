@@ -1,3 +1,5 @@
+//! HTTP request decoding against Go fixtures.
+
 use support::unhex;
 mod support;
 use drpc_http::{

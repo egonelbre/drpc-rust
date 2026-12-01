@@ -1,3 +1,5 @@
+//! Generate the greeting service bindings.
+
 fn main() -> std::io::Result<()> {
     println!("cargo:rerun-if-changed=hello.proto");
     drpc_build::configure()

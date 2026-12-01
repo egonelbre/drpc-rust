@@ -1,3 +1,5 @@
+//! HTTP metadata encoding, parsing and validation.
+
 use bytes::Bytes;
 use drpc_http::metadata::{self, Error};
 use std::borrow::Cow;

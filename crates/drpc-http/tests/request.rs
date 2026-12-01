@@ -1,3 +1,5 @@
+//! Request framing, truncation and size limits.
+
 use drpc_http::{
     grpc_web::Frame,
     protocol::{Encoding, Protocol},

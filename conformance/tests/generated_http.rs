@@ -1,3 +1,5 @@
+//! Generated HTTP bindings and Go response fixtures.
+
 use support::http::{Input, collect};
 use support::unhex;
 mod support;

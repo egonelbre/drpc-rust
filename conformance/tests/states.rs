@@ -1,3 +1,5 @@
+//! Stream lifecycle behavior against Go fixtures.
+
 mod support;
 use bytes::Bytes;
 use drpc::{

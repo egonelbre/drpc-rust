@@ -1,3 +1,5 @@
+//! Prefix probing and replay under partial reads and writes.
+
 use drpc_migrate::{DRPC_HEADER, Header, Probe};
 use std::{
     io,

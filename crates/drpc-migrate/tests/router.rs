@@ -1,3 +1,5 @@
+//! Prefix routing, queue limits and route shutdown.
+
 use drpc_migrate::{DRPC_HEADER, Options, Router};
 use std::{io, time::Duration};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};

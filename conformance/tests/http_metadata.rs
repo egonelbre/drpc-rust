@@ -1,3 +1,5 @@
+//! HTTP metadata compatibility with the pinned Go implementation.
+
 use support::unhex;
 mod support;
 use std::collections::BTreeMap;

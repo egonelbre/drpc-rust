@@ -1,3 +1,5 @@
+//! Pooled RPC calls, cancellation and connection reuse.
+
 use bytes::Bytes;
 use drpc::{CallOptions, Cancellation, Client, ConnectionOptions, Error, Mux, ServerOptions};
 use drpc::{RpcConnection as _, RpcRecv as _, RpcSend as _};

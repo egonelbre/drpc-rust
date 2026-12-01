@@ -46,7 +46,6 @@
 //! # }
 //! ```
 #![forbid(unsafe_code)]
-#![deny(missing_docs)]
 pub mod body;
 pub mod encoding;
 pub mod grpc_web;

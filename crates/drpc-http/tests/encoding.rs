@@ -1,3 +1,5 @@
+//! JSON codec round trips and message size limits.
+
 #![cfg(feature = "json")]
 use drpc_http::encoding::{JsonCodec, SerdeJson};
 

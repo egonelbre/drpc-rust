@@ -1,3 +1,5 @@
+//! HTTP service responses against Go fixtures.
+
 use bytes::Bytes;
 use support::http::{Input, collect};
 use support::{hex, unhex};
