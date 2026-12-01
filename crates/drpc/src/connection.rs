@@ -253,6 +253,15 @@ impl CallState {
             self.error()
         }
     }
+    /// The reply to a command that meets an ended stream, whether it was issued
+    /// afterwards or was still queued when the stream ended.
+    pub fn ended_reply(&self, kind: Kind) -> Result<(), Error> {
+        if kind == Kind::Message {
+            Err(self.send_error())
+        } else {
+            Ok(())
+        }
+    }
 }
 impl Drop for CallState {
     fn drop(&mut self) {
@@ -582,20 +591,24 @@ impl SendHalf {
         }
         let state = &self.lease.state;
         if state.terminal.get().is_some() {
-            return if kind == Kind::Message {
-                Err(state.send_error())
-            } else {
-                Ok(())
-            };
+            return state.ended_reply(kind);
         }
-        let (reply, receive) = oneshot::channel();
-        let permit = self
-            .commands
-            .reserve()
-            .await
-            .map_err(|_| state.send_error())?;
+        let (reply, mut receive) = oneshot::channel();
+        let Ok(permit) = self.commands.reserve().await else {
+            return state.ended_reply(kind);
+        };
         permit.send(Command { kind, data, reply });
-        receive.await.map_err(|_| state.send_error())?
+        // A command racing with the end of its call may never be read: the
+        // driver stops taking commands once the call is terminal, and a send
+        // that lands after it drops the queue stays there unread. The driver
+        // replies before it publishes finish, so check the reply once more.
+        tokio::select! {
+            biased;
+            result = &mut receive => result.unwrap_or_else(|_| state.ended_reply(kind)),
+            () = state.finished.cancelled() => {
+                receive.try_recv().unwrap_or_else(|_| state.ended_reply(kind))
+            }
+        }
     }
     /// Linearizes at enqueue. Dropping after enqueue cannot interrupt the write.
     pub async fn send(&mut self, data: Bytes) -> Result<(), Error> {

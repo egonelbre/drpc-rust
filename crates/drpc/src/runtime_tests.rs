@@ -1275,6 +1275,69 @@ async fn terminal_handler_can_await_cleanup() {
 
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
+async fn commands_queued_before_a_peer_terminal_are_answered() {
+    for kind in [Kind::Close, Kind::Error, Kind::Cancel] {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let queued = Cancellation::new();
+            let returned = Cancellation::new();
+            let mut mux = Mux::new();
+            mux.register("/queued", {
+                let queued = queued.clone();
+                let returned = returned.clone();
+                move |_, mut stream| {
+                    let queued = queued.clone();
+                    let returned = returned.clone();
+                    async move {
+                        // The first message becomes the pending write behind
+                        // the closed gate; dropping its future keeps it.
+                        let first = Bytes::from_static(b"first");
+                        let sending = stream.send(first);
+                        assert!(
+                            tokio::time::timeout(Duration::from_millis(1), sending)
+                                .await
+                                .is_err()
+                        );
+                        queued.cancel();
+                        // Accepted into the queue before the peer's terminal
+                        // packet is read, so the driver must still answer it.
+                        let second = stream.send(Bytes::from_static(b"second")).await;
+                        assert!(second.is_err());
+                        returned.cancel();
+                        Ok(())
+                    }
+                }
+            })
+            .unwrap();
+            let gate = Gate::new();
+            gate.allow(0);
+            let (io, peer) = tokio::io::duplex(256);
+            let server = tokio::spawn(serve_connection(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                Arc::new(mux),
+                ServerOptions::default(),
+            ));
+            let mut peer = Peer::new(peer);
+            peer.send(1, 1, Kind::Invoke, Bytes::from_static(b"/queued"))
+                .await;
+            queued.cancelled().await;
+            peer.send(1, 2, kind, Bytes::new()).await;
+            gate.allow(usize::MAX);
+            assert_eq!(peer.recv().await.data, Bytes::from_static(b"first"));
+            // Closing the peer would abort the handler, hiding a stuck send.
+            returned.cancelled().await;
+            drop(peer);
+            server.await.unwrap().unwrap();
+        })
+        .await
+        .unwrap_or_else(|_| panic!("{kind:?} left a queued handler command unanswered"));
+    }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
 async fn handler_finish_waits_for_io_but_not_its_own_return() {
     for shutdown_during_cleanup in [false, true] {
         tokio::time::timeout(Duration::from_secs(2), async {
