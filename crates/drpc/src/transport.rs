@@ -128,7 +128,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
                 std::io::IoSlice::new(header),
                 std::io::IoSlice::new(payload),
             ];
-            Pin::new(&mut self.io).poll_write_vectored(cx, &parts)
+            // Pass no empty slices: a transport may write only the first.
+            let parts = match (header.is_empty(), payload.is_empty()) {
+                (true, _) => &parts[1..],
+                (_, true) => &parts[..1],
+                _ => &parts[..],
+            };
+            Pin::new(&mut self.io).poll_write_vectored(cx, parts)
         } else {
             Pin::new(&mut self.io).poll_write(cx, self.writer.remaining())
         };

@@ -102,6 +102,8 @@ impl AsyncWrite for InspectWrites {
         parts: &[io::IoSlice<'_>],
     ) -> Poll<io::Result<usize>> {
         assert!(self.vectored);
+        // A transport may write only the first slice; an empty one stalls it.
+        assert!(parts.iter().all(|part| !part.is_empty()), "empty IoSlice");
         if self.delayed(cx) {
             return Poll::Pending;
         }
