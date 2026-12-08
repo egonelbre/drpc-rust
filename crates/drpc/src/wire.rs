@@ -107,7 +107,9 @@ pub fn read_varint(input: &[u8]) -> Result<Option<(u64, usize)>, Error> {
     Ok(None)
 }
 
-pub fn parse_frame(input: &[u8], max_frame: usize) -> Result<Option<(Frame<'_>, usize)>, Error> {
+/// Parse a frame header whose payload may not have arrived yet, returning the
+/// stream and message IDs, the header length and the payload length.
+fn parse_header(input: &[u8], max_frame: usize) -> Result<Option<([u64; 2], usize, usize)>, Error> {
     if input.len() < 4 {
         return Ok(None);
     }
@@ -124,15 +126,19 @@ pub fn parse_frame(input: &[u8], max_frame: usize) -> Result<Option<(Frame<'_>, 
     if size > max_frame {
         return Err(Error::Protocol("frame limit exceeded"));
     }
+    Ok(Some(([fields[0], fields[1]], pos, size)))
+}
+
+pub fn parse_frame(input: &[u8], max_frame: usize) -> Result<Option<(Frame<'_>, usize)>, Error> {
+    let Some(([stream, message], pos, size)) = parse_header(input, max_frame)? else {
+        return Ok(None);
+    };
     if size > input.len() - pos {
         return Ok(None);
     }
     Ok(Some((
         Frame {
-            id: Id {
-                stream: fields[0],
-                message: fields[1],
-            },
+            id: Id { stream, message },
             kind: Kind::from_number((input[0] >> 1) & 63),
             control: input[0] & 128 != 0,
             done: input[0] & 1 != 0,
@@ -251,7 +257,17 @@ impl Reader {
             self.input.drain(..self.consumed);
             self.consumed = 0;
         }
-        grow_bounded(&mut self.input, available.min(4096), self.limits.max_buffer);
+        // Once a header has arrived, reserve the rest of its frame at once, so
+        // reads fill whole frames instead of stopping at a few spare KiB.
+        let frame = match parse_header(&self.input, self.limits.max_frame) {
+            Ok(Some((_, header, size))) => (header + size).saturating_sub(self.input.len()),
+            _ => 0,
+        };
+        grow_bounded(
+            &mut self.input,
+            frame.max(4096).min(available),
+            self.limits.max_buffer,
+        );
         (&mut self.input).limit(available)
     }
     pub fn next_packet(&mut self) -> Result<Option<Packet>, Error> {
