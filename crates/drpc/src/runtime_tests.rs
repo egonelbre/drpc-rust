@@ -2132,9 +2132,9 @@ async fn idle_transport_shutdown_is_attempted_and_bounded() {
 #[cfg(feature = "server")]
 #[tokio::test]
 async fn peer_reset_reads_as_closed_like_go() {
-    // Yields `data`, then a connection reset, like a peer that closed TCP with
-    // our last packet unread.
-    struct ResetAfter(&'static [u8]);
+    // Yields `data`, then a connection reset (or EOF when `.1` is false), like
+    // a peer that closed TCP with our last packet unread.
+    struct ResetAfter(&'static [u8], bool);
     impl AsyncRead for ResetAfter {
         fn poll_read(
             mut self: Pin<&mut Self>,
@@ -2142,7 +2142,10 @@ async fn peer_reset_reads_as_closed_like_go() {
             buf: &mut ReadBuf<'_>,
         ) -> Poll<std::io::Result<()>> {
             if self.0.is_empty() {
-                return Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+                return Poll::Ready(match self.1 {
+                    true => Err(std::io::ErrorKind::ConnectionReset.into()),
+                    false => Ok(()),
+                });
             }
             let n = self.0.len().min(buf.remaining());
             buf.put_slice(&self.0[..n]);
@@ -2165,18 +2168,41 @@ async fn peer_reset_reads_as_closed_like_go() {
             Poll::Ready(Ok(()))
         }
     }
-    let serve = |data| {
+    let serve = |data, reset| {
         serve_connection(
-            ResetAfter(data),
+            ResetAfter(data, reset),
             Arc::new(Mux::new()),
             ServerOptions::default(),
         )
     };
     // An idle reset is a close, as Go's manager reports it.
-    serve(b"").await.unwrap();
-    // A reset inside a packet still truncates it, as EOF there does.
+    serve(b"", true).await.unwrap();
+    // So is a reset inside a packet, unlike EOF there.
+    serve(b"\x05", true).await.unwrap();
     assert!(matches!(
-        serve(b"\x05").await,
+        serve(b"\x05", false).await,
+        Err(Error::Protocol("truncated packet"))
+    ));
+    // The same holds while a large payload is read straight into its packet.
+    let mut large = Vec::new();
+    let payload = vec![0; 100_000];
+    let id = Id {
+        stream: 1,
+        message: 1,
+    };
+    let frame = crate::wire::Frame {
+        id,
+        kind: Kind::Invoke,
+        control: false,
+        done: true,
+        data: &payload,
+    };
+    crate::wire::append_frame(&mut large, frame).unwrap();
+    large.truncate(large.len() - 90_000);
+    let large: &'static [u8] = Box::leak(large.into_boxed_slice());
+    serve(large, true).await.unwrap();
+    assert!(matches!(
+        serve(large, false).await,
         Err(Error::Protocol("truncated packet"))
     ));
 }

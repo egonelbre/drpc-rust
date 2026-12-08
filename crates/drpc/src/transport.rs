@@ -19,6 +19,17 @@ pub(crate) enum WriteProgress {
     Flushed,
 }
 
+/// A peer that closes TCP with our data unread resets the connection instead
+/// of sending EOF. Go reports a reset as closed whether a read or a write hits
+/// it, including inside a packet, and so does this.
+fn io_failure(e: std::io::Error) -> Error {
+    if e.kind() == std::io::ErrorKind::ConnectionReset {
+        Error::Closed
+    } else {
+        e.into()
+    }
+}
+
 pub(crate) struct Transport<T> {
     io: T,
     reader: Reader,
@@ -95,7 +106,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         if self.writer.is_empty() {
             return match Pin::new(&mut self.io).poll_flush(cx) {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
+                Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
                 Poll::Ready(Ok(())) => {
                     self.writing = false;
                     Poll::Ready(Ok(WriteProgress::Flushed))
@@ -123,7 +134,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         };
         match written {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
+            Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
             Poll::Ready(Ok(n)) => match self.writer.advance(n) {
                 Ok(()) => {
                     #[cfg(feature = "stats")]
@@ -158,10 +169,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             let mut spare = self.reader.direct_spare();
             return match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
                 Poll::Pending => Poll::Pending,
-                Poll::Ready(Err(e)) if e.kind() != std::io::ErrorKind::ConnectionReset => {
-                    Poll::Ready(Err(self.fail(e.into())))
-                }
-                Poll::Ready(Ok(0) | Err(_)) => {
+                Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
+                Poll::Ready(Ok(0)) => {
                     Poll::Ready(Err(self.fail(Error::Protocol("truncated packet"))))
                 }
                 Poll::Ready(Ok(n)) => {
@@ -178,12 +187,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         let mut spare = self.reader.spare();
         match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
             Poll::Pending => Poll::Pending,
-            // A peer that closes TCP with our last packet unread resets the
-            // connection instead of sending EOF. Go reports both as closed.
-            Poll::Ready(Err(e)) if e.kind() != std::io::ErrorKind::ConnectionReset => {
-                Poll::Ready(Err(self.fail(e.into())))
-            }
-            Poll::Ready(Ok(0) | Err(_)) => {
+            Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
+            Poll::Ready(Ok(0)) => {
                 if self.reader.is_partial() {
                     Poll::Ready(Err(self.fail(Error::Protocol("truncated packet"))))
                 } else {
