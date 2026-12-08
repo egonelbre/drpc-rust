@@ -22,6 +22,10 @@ runs; a larger value, such as 1000, removes most of that cost but delays
 noticing socket readiness while other tasks keep running. The protocol
 benchmarks use Tokio's default.
 
+Protocol benchmarks run on a current-thread runtime and again, with an `_mt`
+suffix, on a two-worker multi-thread runtime. Go runs client and server
+goroutines on separate cores, so the `_mt` results are its closer match.
+
 ## Allocation checks
 
 The benchmarks assert these limits:

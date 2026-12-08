@@ -12,7 +12,7 @@ use std::{
     hint::black_box,
     time::{Duration, Instant},
 };
-use tokio::runtime::Runtime;
+use tokio::{runtime::Runtime, task::JoinHandle};
 static PAYLOAD: [u8; 65536] = [42; 65536];
 
 fn packet() -> Packet {
@@ -93,72 +93,65 @@ fn benchmarks(c: &mut Criterion) {
             black_box(reader.next_packet().unwrap().unwrap());
         })
     });
-    let runtime = tokio::runtime::Builder::new_current_thread()
+    let current = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .unwrap();
-    let (client, server) = runtime.block_on(async {
+    rpc_benchmarks(c, &current, "");
+    // Go runs client and server goroutines on separate cores; compare with
+    // these when the question is drpc rather than one-thread scheduling.
+    let multi = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    rpc_benchmarks(c, &multi, "_mt");
+}
+/// Connect a client to an echo server over an in-memory duplex or TCP.
+async fn connect(tcp: bool) -> (Client, JoinHandle<Result<(), drpc::Error>>) {
+    let options = {
+        let mut options = ConnectionOptions::default();
+        options.soft_cancel = true;
+        options
+    };
+    if !tcp {
         let (a, b) = tokio::io::duplex(8192);
         let server = tokio::spawn(serve_connection(b, raw_router(), ServerOptions::default()));
-        (
-            Client::attach(a, {
-                let mut options = ConnectionOptions::default();
-                options.soft_cancel = true;
-                options
-            })
-            .unwrap(),
-            server,
-        )
-    });
-    let input = Bytes::from_static(&PAYLOAD[..1024]);
-    assert_eq!(
-        runtime
-            .block_on(client.unary("/echo", CallOptions::default(), input.clone()))
-            .unwrap(),
-        input
-    );
-    c.bench_function("unary_duplex_1k", |b| {
-        b.iter_custom(|iters| time_unary(&runtime, &client, &input, iters))
-    });
-    stream_benchmarks(c, &runtime, &client, "duplex");
-    runtime.block_on(async {
-        client.shutdown().await.unwrap();
-        server.await.unwrap().unwrap();
-    });
-    let (client, server) = runtime.block_on(async {
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let server = tokio::spawn(async move {
-            let (io, _) = listener.accept().await.unwrap();
-            io.set_nodelay(true).unwrap();
-            serve_connection(io, raw_router(), ServerOptions::default()).await
-        });
-        let io = tokio::net::TcpStream::connect(address).await.unwrap();
+        return (Client::attach(a, options).unwrap(), server);
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let (io, _) = listener.accept().await.unwrap();
         io.set_nodelay(true).unwrap();
-        (
-            Client::attach(io, {
-                let mut options = ConnectionOptions::default();
-                options.soft_cancel = true;
-                options
-            })
-            .unwrap(),
-            server,
-        )
+        serve_connection(io, raw_router(), ServerOptions::default()).await
     });
-    assert_eq!(
-        runtime
-            .block_on(client.unary("/echo", CallOptions::default(), input.clone()))
-            .unwrap(),
-        input
-    );
-    c.bench_function("unary_tcp_1k", |b| {
-        b.iter_custom(|iters| time_unary(&runtime, &client, &input, iters))
-    });
-    stream_benchmarks(c, &runtime, &client, "tcp");
-    runtime.block_on(async {
-        client.shutdown().await.unwrap();
-        server.await.unwrap().unwrap();
-    });
+    let io = tokio::net::TcpStream::connect(address).await.unwrap();
+    io.set_nodelay(true).unwrap();
+    (Client::attach(io, options).unwrap(), server)
+}
+/// Unary, streaming and cancellation benchmarks over both transports, named
+/// with `suffix` after the transport.
+fn rpc_benchmarks(c: &mut Criterion, runtime: &Runtime, suffix: &str) {
+    let input = Bytes::from_static(&PAYLOAD[..1024]);
+    for (tcp, transport) in [(false, "duplex"), (true, "tcp")] {
+        let transport = format!("{transport}{suffix}");
+        let (client, server) = runtime.block_on(connect(tcp));
+        assert_eq!(
+            runtime
+                .block_on(client.unary("/echo", CallOptions::default(), input.clone()))
+                .unwrap(),
+            input
+        );
+        c.bench_function(&format!("unary_{transport}_1k"), |b| {
+            b.iter_custom(|iters| time_unary(runtime, &client, &input, iters))
+        });
+        stream_benchmarks(c, runtime, &client, &transport);
+        runtime.block_on(async {
+            client.shutdown().await.unwrap();
+            server.await.unwrap().unwrap();
+        });
+    }
 }
 async fn exchange_stream(client: &Client, input: &Bytes, verify: bool) {
     let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
