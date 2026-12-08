@@ -109,7 +109,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             }
             self.counted_frame = true;
         }
-        match Pin::new(&mut self.io).poll_write(cx, self.writer.remaining()) {
+        // Send a frame's header and payload in one call where the transport
+        // supports it, halving the system calls for small messages over TCP.
+        let written = if self.io.is_write_vectored() {
+            let [header, payload] = self.writer.remaining_frame();
+            let parts = [
+                std::io::IoSlice::new(header),
+                std::io::IoSlice::new(payload),
+            ];
+            Pin::new(&mut self.io).poll_write_vectored(cx, &parts)
+        } else {
+            Pin::new(&mut self.io).poll_write(cx, self.writer.remaining())
+        };
+        match written {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
             Poll::Ready(Ok(n)) => match self.writer.advance(n) {

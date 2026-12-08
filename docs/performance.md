@@ -38,9 +38,9 @@ counting encoded bytes; a custom serializer may allocate more.
 cargo test -p drpc-conformance --test copies
 ```
 
-The 48 raw-send cases compare each payload slice passed to `AsyncWrite` with
+The 96 raw-send cases compare each payload slice passed to `AsyncWrite` with
 its original `Bytes` allocation, including sliced buffers, frame splits, short
-writes and Pending polls. Headers are separate. Copying the payload during
+writes, vectored writes and Pending polls. Headers are separate. Copying the payload during
 packet construction makes the test fail.
 
 The transport reads directly into the frame reader's buffer. Once a frame's

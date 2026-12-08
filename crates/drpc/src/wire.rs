@@ -479,13 +479,20 @@ impl Writer {
     }
     /// Header storage is inline; payload slices borrow the owned Bytes directly.
     pub fn remaining(&self) -> &[u8] {
-        if self.position < self.header_len {
-            &self.header[self.position..self.header_len]
-        } else if let Some(packet) = &self.packet {
-            &packet.data[self.frame_start + self.position - self.header_len..self.offset]
-        } else {
-            &[]
-        }
+        let [header, payload] = self.remaining_frame();
+        if header.is_empty() { payload } else { header }
+    }
+    /// The current frame's unwritten header and payload, for one vectored write.
+    pub fn remaining_frame(&self) -> [&[u8]; 2] {
+        let header = &self.header[self.position.min(self.header_len)..self.header_len];
+        let payload = match &self.packet {
+            Some(packet) => {
+                let start = self.frame_start + self.position.saturating_sub(self.header_len);
+                &packet.data[start..self.offset]
+            }
+            None => &[],
+        };
+        [header, payload]
     }
     pub fn is_empty(&self) -> bool {
         self.packet.is_none()
@@ -508,7 +515,8 @@ impl Writer {
         Ok(())
     }
     pub fn advance(&mut self, written: usize) -> Result<(), Error> {
-        if written == 0 || written > self.remaining().len() {
+        let [header, payload] = self.remaining_frame();
+        if written == 0 || written > header.len() + payload.len() {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::WriteZero,
                 "invalid write progress",
@@ -729,6 +737,23 @@ mod tests {
                 if let Some(p) = reader.next_packet().unwrap() { prop_assert!(result.is_none()); result = Some(p); }
             }
             prop_assert_eq!(result, Some(packet));
+        }
+        #[test]
+        fn vectored_writes_cross_header_and_payload(data in proptest::collection::vec(any::<u8>(), 0..2048),
+            split in 1usize..128, writes in proptest::collection::vec(1usize..200, 1..64)) {
+            let packet = Packet { id: Id { stream: 1, message: 1 }, kind: Kind::Message, control: false, data: data.into() };
+            let mut writer = Writer::new(split);
+            writer.start(packet.clone()).unwrap();
+            let mut reader = Reader::new(Limits::default()).unwrap();
+            let mut wanted = writes.iter().cycle();
+            while !writer.is_empty() {
+                let [header, payload] = writer.remaining_frame();
+                let frame = [header, payload].concat();
+                let n = (*wanted.next().unwrap()).min(frame.len());
+                reader.feed(&frame[..n]).unwrap();
+                writer.advance(n).unwrap();
+            }
+            prop_assert_eq!(reader.next_packet().unwrap(), Some(packet));
         }
         #[test]
         fn arbitrary_input_is_bounded(data in proptest::collection::vec(any::<u8>(), 0..8192)) {
