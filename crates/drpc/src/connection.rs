@@ -507,11 +507,9 @@ impl Client {
             .recv()
             .await?
             .ok_or(Error::Protocol("missing unary response"))?;
-        // The response decides the call, even if Close then fails; Go fails
-        // the call unless the peer had already ended the stream. See
-        // docs/compatibility.md. A transport failure here still marks the
-        // connection broken, so a pool will not reuse it.
-        let _ = stream.close().await;
+        // As in Go, Close is a no-op once the peer has ended the stream, but
+        // a failed Close of a live stream fails the call.
+        stream.close().await?;
         let _ = stream.finish().await;
         Ok(message)
     }

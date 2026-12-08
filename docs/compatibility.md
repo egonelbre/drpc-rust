@@ -10,10 +10,9 @@ arbitrary bytes. Rust's core uses Tokio and `bytes::Bytes`; protobuf encoding
 belongs to generated bindings.
 
 Unary calls return the first response, as Go's `Invoke` does. Extra response
-messages and later peer status do not replace that response. Unlike Go, a
-failed Close after the response, from a write error, cancellation or a
-deadline, does not fail the call either; Go fails it unless the peer had
-already ended the stream. Unary and generated
+messages and later peer status do not replace that response. Closing the
+stream after the response does nothing once the peer has ended it; otherwise
+a failed Close fails the call, as in Go. Unary and generated
 client-streaming `finish()` close their owned stream and wait for local I/O
 cleanup, including pool return, without requiring peer EOF.
 

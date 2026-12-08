@@ -32,7 +32,7 @@ accounting or replying to pending commands. Driver abort follows the same order.
 |---|---|---|
 | Send | Reject if sending is closed or stopped; otherwise queue the message | Reject |
 | CloseSend | Close sending, emit CloseSend; terminate if receiving is closed | Successful no-op |
-| Close | Set closed result and emit Close | Successful no-op |
+| Close | First read packets that already arrived; if the stream is still live, set closed result and emit Close | Successful no-op |
 | SendError | Set ErrorSent and emit the peer status | Successful no-op |
 | Peer Message | Deliver unless receiving is closed | Discard |
 | Peer CloseSend | Close receiving; terminate if sending is closed | No-op |

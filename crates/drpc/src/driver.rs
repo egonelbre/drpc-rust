@@ -713,6 +713,26 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(Some(c)) => c,
             }
         };
+        // Go's reader runs alongside its writer, so a stream end that already
+        // arrived has usually been seen by the time Close is called, and Close
+        // then writes nothing. Read what has arrived first to keep that order.
+        if command.kind == Kind::Close {
+            for _ in 0..64 {
+                match self.poll_read(cx) {
+                    Poll::Ready(Ok(())) => {}
+                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                    Poll::Pending => break,
+                }
+            }
+        }
+        let Some(active) = self.active.as_mut() else {
+            let _ = command.reply.send(Ok(()));
+            return Poll::Ready(Ok(()));
+        };
+        if active.state.terminal.get().is_some() {
+            let _ = command.reply.send(Ok(()));
+            return Poll::Ready(Ok(()));
+        }
         match active.transition(StreamEvent::Local(command.kind), &command.data)? {
             Effect::SendClosed => {
                 let _ = command.reply.send(Err(Error::SendClosed));

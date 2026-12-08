@@ -4383,3 +4383,75 @@ async fn cancellation_is_seen_while_the_driver_never_idles() {
     .await
     .expect("cancellation was not observed during continuous writes");
 }
+
+#[tokio::test]
+async fn unary_reports_a_failed_close_of_a_live_stream_like_go() {
+    // Fails every write once `.1` is set, while reads keep working.
+    struct FailWrites(DuplexStream, Arc<std::sync::atomic::AtomicBool>);
+    impl AsyncRead for FailWrites {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_read(cx, buf)
+        }
+    }
+    impl AsyncWrite for FailWrites {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if self.1.load(std::sync::atomic::Ordering::SeqCst) {
+                return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+            Pin::new(&mut self.0).poll_write(cx, bytes)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.0).poll_shutdown(cx)
+        }
+    }
+    for ended in [false, true] {
+        tokio::time::timeout(Duration::from_secs(2), async {
+        let (io, peer) = tokio::io::duplex(4096);
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let client = Client::attach(FailWrites(io, fail.clone()), ConnectionOptions::default())
+            .unwrap();
+        let server = tokio::spawn(async move {
+            let mut peer = Peer::new(peer);
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            assert_eq!(peer.recv().await.kind, Kind::Message);
+            assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+            fail.store(true, std::sync::atomic::Ordering::SeqCst);
+            peer.send(1, 1, Kind::Message, "response").await;
+            // Ending the stream makes Close a no-op that writes nothing.
+            if ended {
+                peer.send(1, 2, Kind::CloseSend, "").await;
+            }
+            peer
+        });
+        let result = client
+            .unary("/live", CallOptions::default(), Bytes::from_static(b"request"))
+            .await;
+        if ended {
+            assert_eq!(result.unwrap(), "response");
+        } else {
+            // Go's Invoke combines the failed Close into its result.
+            assert!(
+                matches!(&result, Err(Error::Transport(e)) if e.kind() == std::io::ErrorKind::BrokenPipe),
+                "{result:?}"
+            );
+        }
+        drop(server.await.unwrap());
+    })
+    .await
+    .expect("unary with a failing Close stalled");
+    }
+}
