@@ -9,9 +9,15 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 /// Abort the test binary, naming the test, if it is still running after a
 /// minute of real time. A lost driver wakeup otherwise hangs the whole run
 /// without saying which test stalled, including under paused Tokio time.
+/// Aborting also ends tests running alongside, which is acceptable for a
+/// failure that would otherwise only surface as a CI timeout. The caller's
+/// location names the test even when it runs on the "main" thread.
+#[track_caller]
 pub(super) fn hang_guard() -> std::sync::mpsc::Sender<()> {
     let (done, wait) = std::sync::mpsc::channel::<()>();
-    let name = std::thread::current().name().unwrap_or("test").to_owned();
+    let caller = std::panic::Location::caller();
+    let thread = std::thread::current();
+    let name = format!("{} ({caller})", thread.name().unwrap_or("test"));
     std::thread::spawn(move || {
         if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
             wait.recv_timeout(Duration::from_secs(60))
