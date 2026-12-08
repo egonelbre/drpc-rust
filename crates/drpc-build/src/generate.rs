@@ -205,9 +205,10 @@ pub(crate) fn generate(
                         pub async fn finish(mut self)->::core::result::Result<#output,::drpc::Error>{
                             self.inner.close_send().await?;
                             let bytes=self.inner.recv().await?.ok_or(::drpc::Error::Protocol("missing response"))?;
-                            self.inner.close().await?;
-                            // The response wins over our local Close or a later
-                            // peer status; finish only waits for I/O and pool return.
+                            // The response wins over a failed Close, our local
+                            // result or a later peer status; finish only waits
+                            // for I/O and pool return.
+                            let _=self.inner.close().await;
                             let _=self.inner.finish().await;decode(bytes)
                         }
                     }

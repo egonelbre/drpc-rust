@@ -470,9 +470,10 @@ impl Client {
             .recv()
             .await?
             .ok_or(Error::Protocol("missing unary response"))?;
-        stream.close().await?;
-        // Close's write result matters, but the terminal status may be our own
-        // Closed or a later peer error. Neither replaces the received response.
+        // The response decides the call. A peer that already ended the stream
+        // may close the connection before this Close is written; that failure
+        // still marks the connection broken, so a pool will not reuse it.
+        let _ = stream.close().await;
         let _ = stream.finish().await;
         Ok(message)
     }

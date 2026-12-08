@@ -519,7 +519,7 @@ pub mod echo_drpc {
                 .recv()
                 .await?
                 .ok_or(::drpc::Error::Protocol("missing response"))?;
-            self.inner.close().await?;
+            let _ = self.inner.close().await;
             let _ = self.inner.finish().await;
             decode(bytes)
         }
