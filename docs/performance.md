@@ -43,10 +43,12 @@ its original `Bytes` allocation, including sliced buffers, frame splits, short
 writes and Pending polls. Headers are separate. Copying the payload during
 packet construction makes the test fail.
 
-The transport now reads directly into the frame reader's spare capacity.
-Packet assembly still copies frame payloads into packet storage, and buffer
-growth or compaction may move bytes. Typed encoding, TLS and kernel I/O add
-other copies. End-to-end copy counts have not been measured.
+The transport reads directly into the frame reader's buffer. Once a frame's
+header has arrived with at least 16 KiB of its payload still to come, the rest
+of that payload is read straight into the packet's storage. Smaller frames,
+and payload bytes that arrived with the header, are copied there from the
+reader's buffer. Buffer growth or compaction may move bytes. Typed encoding,
+TLS and kernel I/O add other copies.
 
 `parse_frame_64k` reads a header and returns a borrowed slice; it does not scan
 64 KiB of payload. `writer_prepare_64k` prepares headers and slices without

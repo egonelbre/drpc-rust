@@ -4,6 +4,9 @@ use bytes::Bytes;
 
 pub const MAX_FRAME_OVERHEAD: usize = 31;
 pub const DEFAULT_SPLIT: usize = 64 * 1024;
+/// Smallest remaining frame payload worth an extra read straight into the
+/// packet buffer; below it, copying from the input buffer is cheaper.
+const DIRECT_MIN: usize = 16 * 1024;
 
 /// IDs sort by stream first, then message, using the field order below.
 /// Advancing to a newer stream may restart its message counter.
@@ -214,6 +217,9 @@ pub struct Reader {
     partial: Option<Packet>,
     payload: Vec<u8>,
     exhausted: bool,
+    /// A frame being read straight into `payload`: the payload bytes still to
+    /// come and whether the frame ends its packet.
+    direct: Option<(usize, bool)>,
 }
 impl Reader {
     pub fn new(limits: Limits) -> Result<Self, Error> {
@@ -228,6 +234,7 @@ impl Reader {
             partial: None,
             payload: Vec::new(),
             exhausted: false,
+            direct: None,
         })
     }
     pub fn available(&self) -> usize {
@@ -235,6 +242,49 @@ impl Reader {
     }
     pub fn is_partial(&self) -> bool {
         self.input.len() != self.consumed || self.partial.is_some()
+    }
+    /// Payload bytes the transport should read into [`Self::direct_spare`].
+    pub fn direct(&self) -> usize {
+        self.direct.map_or(0, |(remaining, _)| remaining)
+    }
+    /// Once a large frame's header has arrived, read the rest of its payload
+    /// straight into the packet buffer instead of copying it there from the
+    /// input buffer. Returns whether the reader switched to that mode.
+    pub fn begin_direct(&mut self) -> Result<bool, Error> {
+        let input = &self.input[self.consumed..];
+        let Some(([stream, message], header, size)) = parse_header(input, self.limits.max_frame)?
+        else {
+            return Ok(false);
+        };
+        let buffered = input.len() - header;
+        if size < buffered + DIRECT_MIN {
+            return Ok(false);
+        }
+        let flags = input[0];
+        let id = Id { stream, message };
+        let kind = Kind::from_number((flags >> 1) & 63);
+        let mut packet = self.admit(id, kind, size)?;
+        packet.control |= flags & 128 != 0;
+        let start = self.consumed + header;
+        grow_bounded(&mut self.payload, size, self.limits.max_packet);
+        self.payload.extend_from_slice(&self.input[start..]);
+        self.consumed = self.input.len();
+        self.direct = Some((size - buffered, flags & 1 != 0));
+        self.partial = Some(packet);
+        Ok(true)
+    }
+    /// The packet buffer's room for the current frame's remaining payload.
+    pub fn direct_spare(&mut self) -> bytes::buf::Limit<&mut Vec<u8>> {
+        use bytes::BufMut;
+        let remaining = self.direct();
+        (&mut self.payload).limit(remaining)
+    }
+    /// Account for `read` bytes received into [`Self::direct_spare`]. The next
+    /// [`Self::step`] finishes the frame once all of it has arrived.
+    pub fn direct_read(&mut self, read: usize) {
+        if let Some((remaining, _)) = &mut self.direct {
+            *remaining -= read;
+        }
     }
     pub fn feed(&mut self, input: &[u8]) -> Result<(), Error> {
         if input.len() > self.available() {
@@ -281,61 +331,89 @@ impl Reader {
         }
     }
     pub fn has_frame(&self) -> Result<bool, Error> {
+        if let Some((remaining, _)) = self.direct {
+            return Ok(remaining == 0);
+        }
         Ok(parse_frame(&self.input[self.consumed..], self.limits.max_frame)?.is_some())
     }
     /// Consume at most one frame, allowing a driver to budget parser work.
     pub fn step(&mut self) -> Result<Option<Packet>, Error> {
-        {
-            let Some((frame, size)) =
-                parse_frame(&self.input[self.consumed..], self.limits.max_frame)?
-            else {
+        if let Some((remaining, done)) = self.direct {
+            if remaining > 0 {
+                return Ok(None);
+            }
+            self.direct = None;
+            let Some(packet) = self.partial.take() else {
                 return Ok(None);
             };
-            if self.exhausted || frame.id < self.minimum {
-                return Err(Error::Protocol("id monotonicity violation"));
-            }
-            let mut packet = match self.partial.take() {
-                Some(packet) if packet.id == frame.id => packet,
-                _ => {
-                    self.payload.clear();
-                    self.minimum = frame.id;
-                    Packet {
-                        id: frame.id,
-                        kind: frame.kind,
-                        control: frame.control,
-                        data: Bytes::new(),
-                    }
-                }
-            };
-            if packet.kind != frame.kind {
-                return Err(Error::Protocol("packet kind change"));
-            }
-            if frame.data.len() > self.limits.max_packet - self.payload.len() {
-                return Err(Error::Protocol("packet limit exceeded"));
-            }
-            packet.control |= frame.control;
-            grow_bounded(&mut self.payload, frame.data.len(), self.limits.max_packet);
-            self.payload.extend_from_slice(frame.data);
-            let done = frame.done;
-            self.consumed += size;
-            if done {
-                // Never wrap and admit replay after message u64::MAX, unlike Go.
-                if let Some(next) = self.minimum.message.checked_add(1) {
-                    self.minimum.message = next;
-                } else if let Some(next) = self.minimum.stream.checked_add(1) {
-                    self.minimum = Id {
-                        stream: next,
-                        message: 0,
-                    };
-                } else {
-                    self.exhausted = true;
-                }
-                packet.data = std::mem::take(&mut self.payload).into();
-                return Ok(Some(packet));
-            }
-            self.partial = Some(packet);
+            return Ok(self.complete(packet, done));
         }
-        Ok(None)
+        let Some((frame, size)) = parse_frame(&self.input[self.consumed..], self.limits.max_frame)?
+        else {
+            return Ok(None);
+        };
+        let (id, kind, control, done, len) = (
+            frame.id,
+            frame.kind,
+            frame.control,
+            frame.done,
+            frame.data.len(),
+        );
+        let mut packet = self.admit(id, kind, len)?;
+        packet.control |= control;
+        let start = self.consumed + size - len;
+        grow_bounded(&mut self.payload, len, self.limits.max_packet);
+        self.payload
+            .extend_from_slice(&self.input[start..self.consumed + size]);
+        self.consumed += size;
+        Ok(self.complete(packet, done))
+    }
+    /// Check a frame header against the reader's state and return the packet
+    /// it belongs to: the partial packet it continues or a new one.
+    fn admit(&mut self, id: Id, kind: Kind, len: usize) -> Result<Packet, Error> {
+        if self.exhausted || id < self.minimum {
+            return Err(Error::Protocol("id monotonicity violation"));
+        }
+        let packet = match self.partial.take() {
+            Some(packet) if packet.id == id => packet,
+            _ => {
+                self.payload.clear();
+                self.minimum = id;
+                Packet {
+                    id,
+                    kind,
+                    control: false,
+                    data: Bytes::new(),
+                }
+            }
+        };
+        if packet.kind != kind {
+            return Err(Error::Protocol("packet kind change"));
+        }
+        if len > self.limits.max_packet - self.payload.len() {
+            return Err(Error::Protocol("packet limit exceeded"));
+        }
+        Ok(packet)
+    }
+    /// Finish a frame whose payload is in the packet buffer.
+    fn complete(&mut self, mut packet: Packet, done: bool) -> Option<Packet> {
+        if !done {
+            self.partial = Some(packet);
+            return None;
+        }
+        // Never wrap and admit replay after message u64::MAX, unlike Go.
+        if let Some(next) = self.minimum.message.checked_add(1) {
+            self.minimum.message = next;
+        } else if let Some(next) = self.minimum.stream.checked_add(1) {
+            self.minimum = Id {
+                stream: next,
+                message: 0,
+            };
+        } else {
+            self.exhausted = true;
+        }
+        packet.data = std::mem::take(&mut self.payload).into();
+        Some(packet)
     }
 }
 
@@ -472,6 +550,78 @@ mod tests {
         reader.feed(&[5, 1, 1, 1, 42, 5, 1, 1, 0]).unwrap();
         assert_eq!(reader.next_packet().unwrap().unwrap().data.as_ref(), &[42]);
         assert!(reader.next_packet().is_err());
+    }
+
+    /// Drive a reader the way Transport::poll_read does, delivering `wire` in
+    /// reads of at most `chunk` bytes. Returns the packets and direct reads.
+    fn read_like_transport(wire: &[u8], chunk: usize) -> (Vec<Packet>, usize) {
+        use bytes::BufMut;
+        let mut reader = Reader::new(Limits::default()).unwrap();
+        let (mut packets, mut offset, mut direct_reads) = (Vec::new(), 0, 0);
+        loop {
+            if reader.has_frame().unwrap() {
+                packets.extend(reader.step().unwrap());
+                continue;
+            }
+            reader.begin_direct().unwrap();
+            let direct = reader.direct() > 0;
+            let mut spare = if direct {
+                reader.direct_spare()
+            } else {
+                reader.spare()
+            };
+            // A transport read fills the allocated room, as poll_read_buf does.
+            let n = chunk.min(wire.len() - offset).min(spare.chunk_mut().len());
+            if n == 0 {
+                assert!(!reader.is_partial(), "input ended inside a packet");
+                return (packets, direct_reads);
+            }
+            spare.put_slice(&wire[offset..offset + n]);
+            offset += n;
+            if direct {
+                reader.direct_read(n);
+                direct_reads += 1;
+            }
+        }
+    }
+
+    #[test]
+    fn direct_payload_reads_match_buffered_reads() {
+        let frame = |message, kind, done, data: &[u8]| {
+            let mut out = Vec::new();
+            let id = Id { stream: 1, message };
+            let frame = Frame {
+                id,
+                kind,
+                control: false,
+                done,
+                data,
+            };
+            append_frame(&mut out, frame).unwrap();
+            out
+        };
+        let large: Vec<u8> = (0..300_000u32).map(|i| i as u8).collect();
+        let mut wire = frame(1, Kind::Message, true, b"small");
+        wire.extend(frame(2, Kind::Message, true, &large[..100_000]));
+        // One packet split into frames below and above the direct threshold.
+        let mut offset = 0;
+        for size in [10, 20_000, 1_000, 200_000, 78_990] {
+            let done = offset + size == large.len();
+            wire.extend(frame(3, Kind::Message, done, &large[offset..offset + size]));
+            offset += size;
+        }
+        wire.extend(frame(4, Kind::CloseSend, true, b""));
+        for chunk in [1, 7, 1000, 70_000, wire.len()] {
+            let (packets, direct_reads) = read_like_transport(&wire, chunk);
+            assert!(direct_reads > 0, "chunk {chunk} never read directly");
+            let data: Vec<&[u8]> = packets.iter().map(|p| p.data.as_ref()).collect();
+            assert_eq!(
+                data,
+                [&b"small"[..], &large[..100_000], &large[..], b""],
+                "chunk {chunk}"
+            );
+            assert_eq!(packets[3].kind, Kind::CloseSend);
+        }
     }
 
     #[test]

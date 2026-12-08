@@ -139,6 +139,25 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             }
             Ok(false) => {}
         }
+        if let Err(e) = self.reader.begin_direct() {
+            return Poll::Ready(Err(self.fail(e)));
+        }
+        if self.reader.direct() > 0 {
+            let mut spare = self.reader.direct_spare();
+            return match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
+                Poll::Pending => Poll::Pending,
+                Poll::Ready(Err(e)) if e.kind() != std::io::ErrorKind::ConnectionReset => {
+                    Poll::Ready(Err(self.fail(e.into())))
+                }
+                Poll::Ready(Ok(0) | Err(_)) => {
+                    Poll::Ready(Err(self.fail(Error::Protocol("truncated packet"))))
+                }
+                Poll::Ready(Ok(n)) => {
+                    self.reader.direct_read(n);
+                    Poll::Ready(Ok(ReadProgress::Progress(n)))
+                }
+            };
+        }
         if self.reader.available() == 0 {
             return Poll::Ready(Err(self.fail(Error::Protocol("read buffer full"))));
         }
