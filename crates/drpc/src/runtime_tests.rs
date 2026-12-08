@@ -2131,6 +2131,58 @@ async fn idle_transport_shutdown_is_attempted_and_bounded() {
 
 #[cfg(feature = "server")]
 #[tokio::test]
+async fn peer_reset_reads_as_closed_like_go() {
+    // Yields `data`, then a connection reset, like a peer that closed TCP with
+    // our last packet unread.
+    struct ResetAfter(&'static [u8]);
+    impl AsyncRead for ResetAfter {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.0.is_empty() {
+                return Poll::Ready(Err(std::io::ErrorKind::ConnectionReset.into()));
+            }
+            let n = self.0.len().min(buf.remaining());
+            buf.put_slice(&self.0[..n]);
+            self.0 = &self.0[n..];
+            Poll::Ready(Ok(()))
+        }
+    }
+    impl AsyncWrite for ResetAfter {
+        fn poll_write(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Poll::Ready(Ok(bytes.len()))
+        }
+        fn poll_flush(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+        fn poll_shutdown(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+    let serve = |data| {
+        serve_connection(
+            ResetAfter(data),
+            Arc::new(Mux::new()),
+            ServerOptions::default(),
+        )
+    };
+    // An idle reset is a close, as Go's manager reports it.
+    serve(b"").await.unwrap();
+    // A reset inside a packet still truncates it, as EOF there does.
+    assert!(matches!(
+        serve(b"\x05").await,
+        Err(Error::Protocol("truncated packet"))
+    ));
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
 async fn aborted_server_future_drops_transport_and_handler() {
     struct HandlerGuard(Cancellation);
     impl Drop for HandlerGuard {

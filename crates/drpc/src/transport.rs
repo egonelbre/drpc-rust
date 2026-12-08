@@ -147,8 +147,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         let mut spare = self.reader.spare();
         match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
             Poll::Pending => Poll::Pending,
-            Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(e.into()))),
-            Poll::Ready(Ok(0)) => {
+            // A peer that closes TCP with our last packet unread resets the
+            // connection instead of sending EOF. Go reports both as closed.
+            Poll::Ready(Err(e)) if e.kind() != std::io::ErrorKind::ConnectionReset => {
+                Poll::Ready(Err(self.fail(e.into())))
+            }
+            Poll::Ready(Ok(0) | Err(_)) => {
                 if self.reader.is_partial() {
                     Poll::Ready(Err(self.fail(Error::Protocol("truncated packet"))))
                 } else {

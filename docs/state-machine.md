@@ -43,6 +43,7 @@ accounting or replying to pending commands. Driver abort follows the same order.
 | Unknown control packet | Ignore | Ignore |
 | Unknown non-control packet | Protocol error | Discard |
 | Transport failure | Set failure and close connection | Keep first result; close connection |
+| Peer EOF or read reset | Fail as closed, or as truncated inside a packet | Keep first result; close connection |
 | Handler success | Queue CloseSend after accepted output | No-op |
 | Handler error | Queue Error after accepted output | No-op |
 | Handler panic | Fail and close connection | Close connection |

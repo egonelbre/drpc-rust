@@ -26,9 +26,11 @@ impl Fault {
     }
     fn check(self, offset: usize, error: &Error) {
         match (self, error) {
-            (Self::ReadEof, Error::Closed) if offset == 0 => {}
-            (Self::ReadEof, Error::Protocol("truncated packet")) if offset != 0 => {}
-            (Self::ReadReset | Self::WriteReset, Error::Transport(error)) => {
+            // A read reset is a peer close, as EOF is.
+            (Self::ReadEof | Self::ReadReset, Error::Closed) if offset == 0 => {}
+            (Self::ReadEof | Self::ReadReset, Error::Protocol("truncated packet"))
+                if offset != 0 => {}
+            (Self::WriteReset, Error::Transport(error)) => {
                 assert_eq!(error.kind(), io::ErrorKind::ConnectionReset)
             }
             (Self::WriteZero, Error::Transport(error)) => {
