@@ -4503,3 +4503,70 @@ async fn unary_reports_a_failed_close_of_a_live_stream_like_go() {
     .expect("unary with a failing Close stalled");
     }
 }
+
+#[tokio::test]
+async fn teardown_replies_to_a_pending_close_before_publishing_finish() {
+    let _hang = hang_guard();
+    // Polls the Close future from inside its own waker, so it sees the
+    // driver's state at each wakeup during teardown rather than afterwards.
+    type Closing = Pin<Box<dyn std::future::Future<Output = Result<(), Error>> + Send>>;
+    struct Inline {
+        future: Mutex<Option<Closing>>,
+        result: Mutex<Option<Result<(), Error>>>,
+    }
+    impl Inline {
+        fn poll(self: &Arc<Self>) {
+            let waker = std::task::Waker::from(self.clone());
+            let Ok(mut slot) = self.future.try_lock() else {
+                return;
+            };
+            if let Some(future) = slot.as_mut()
+                && let Poll::Ready(result) = future.as_mut().poll(&mut Context::from_waker(&waker))
+            {
+                *self.result.lock().unwrap() = Some(result);
+                *slot = None;
+            }
+        }
+    }
+    impl std::task::Wake for Inline {
+        fn wake(self: Arc<Self>) {
+            self.poll();
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let gate = Gate::new();
+        let (io, peer) = tokio::io::duplex(4096);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let mut stream = client.open("/close", CallOptions::default()).await.unwrap();
+        assert_eq!(peer.recv().await.kind, Kind::Invoke);
+        // Hold the Close write so the driver is torn down with it pending.
+        gate.allow(0);
+        let closing: Closing = Box::pin(tokio::task::unconstrained(
+            async move { stream.close().await },
+        ));
+        let inline = Arc::new(Inline {
+            future: Mutex::new(Some(closing)),
+            result: Mutex::new(None),
+        });
+        inline.poll();
+        gate.blocked.notified().await;
+        client.abort();
+        while inline.result.lock().unwrap().is_none() {
+            tokio::task::yield_now().await;
+        }
+        let result = inline.result.lock().unwrap().take().unwrap();
+        // The write never finished, so Close must not report success.
+        assert!(result.is_err(), "{result:?}");
+        drop(peer);
+    })
+    .await
+    .expect("teardown with a pending Close stalled");
+}

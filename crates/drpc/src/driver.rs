@@ -1032,10 +1032,12 @@ impl<T> Drop for Driver<T> {
             if let Some(handler) = active.handler.take() {
                 handler.future.abort();
             }
-            if !active.state.finished.is_set() {
-                active.state.finish(reason.clone());
+            // Reply before publishing finish: a command waiter woken by finish
+            // reads an empty reply channel as a call that ended without it.
+            let finishing = !active.state.finished.is_set();
+            if finishing {
+                active.state.terminate(Err(reason.clone()));
             }
-            active.report_finish(&mut self.options.observer);
             if let Some((reply, _)) = active.opened.take() {
                 let _ = reply.send(Err(reason.clone()));
             }
@@ -1044,6 +1046,10 @@ impl<T> Drop for Driver<T> {
             {
                 let _ = reply.send(active.send_result(pending.interrupted, Some(&reason)));
             }
+            if finishing {
+                active.state.mark_finished();
+            }
+            active.report_finish(&mut self.options.observer);
         }
         self.opens.close();
         while let Ok(open) = self.opens.try_recv() {

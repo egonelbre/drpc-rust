@@ -272,10 +272,6 @@ impl CallState {
             context.cancel();
         }
     }
-    pub fn finish(&self, error: Error) {
-        self.terminate(Err(error));
-        self.mark_finished();
-    }
     pub fn error(&self) -> Error {
         self.terminal
             .get()
