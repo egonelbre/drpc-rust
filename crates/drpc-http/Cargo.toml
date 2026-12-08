@@ -18,7 +18,7 @@ drpc = { path = "../drpc", version = "0.1.0", default-features = false }
 http = "1"
 http-body = "1"
 serde = { version = "1", optional = true }
-serde_json = { version = "1", optional = true, features = ["float_roundtrip"] }
+serde_json = { version = "1.0.157", optional = true, features = ["float_roundtrip"] }
 
 [dev-dependencies]
 drpc-http = { path = ".", features = ["conformance"] }
