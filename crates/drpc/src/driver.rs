@@ -51,7 +51,7 @@ struct Active {
     local_send_closed: bool,
     recv_closed: bool,
     remote_stop: bool,
-    abandoned: CancelWait,
+    abandoned: Pin<Box<dyn Future<Output = ()> + Send>>,
     cancel: Option<CancelWait>,
     deadline: Option<Pin<Box<Sleep>>>,
     cancel_deadline: Option<Pin<Box<Sleep>>>,
@@ -104,7 +104,10 @@ impl Active {
                 role,
             },
         );
-        let abandoned = Box::pin(state.cancel.clone().cancelled_owned());
+        let abandoned = {
+            let state = state.clone();
+            Box::pin(async move { state.cancel.wait().await })
+        };
         Ok((
             Self {
                 id,
@@ -586,7 +589,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if active.fatal {
                 return Err(Error::Protocol("handler panicked"));
             }
-            if !active.state.finished.is_cancelled() {
+            if !active.state.finished.is_set() {
                 active.state.mark_finished();
             }
             // A handler may await stream completion during cleanup. Publish
@@ -622,7 +625,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(None) => return Poll::Ready(Err(Error::Closed)),
                 Poll::Ready(Some(open)) => open,
             };
-            if open.reply.is_closed() || open.state.cancel.is_cancelled() {
+            if open.reply.is_closed() || open.state.cancel.is_set() {
                 return Poll::Ready(Ok(()));
             }
             if open.options.cancellation.is_cancelled() {
@@ -885,10 +888,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .unwrap_or_default();
         let mux = server.mux.clone();
         server.idle = None;
-        let state = CallState::new();
+        let cancellation = crate::Cancellation::new();
+        let state = CallState::new(cancellation.clone());
         let ctx = crate::server::Ctx {
             metadata,
-            cancellation: state.context.clone(),
+            cancellation,
         };
         // Calling the user's factory is inside the task, so synchronous panics
         // are handled by the same JoinHandle policy as async handler panics.
@@ -924,7 +928,7 @@ impl<T> Drop for Driver<T> {
             if let Some(handler) = active.handler.take() {
                 handler.abort();
             }
-            if !active.state.finished.is_cancelled() {
+            if !active.state.finished.is_set() {
                 active.state.finish(reason.clone());
             }
             active.report_finish(&mut self.options.observer);

@@ -38,6 +38,38 @@ impl Cancellation {
     }
 }
 
+/// A one-way signal stored inside its owner. Unlike CancellationToken it needs
+/// no allocation of its own and checks without locking.
+pub(crate) struct Flag {
+    set: std::sync::atomic::AtomicBool,
+    waiters: tokio::sync::Notify,
+}
+impl Flag {
+    fn new() -> Self {
+        Self {
+            set: std::sync::atomic::AtomicBool::new(false),
+            waiters: tokio::sync::Notify::new(),
+        }
+    }
+    pub fn is_set(&self) -> bool {
+        self.set.load(std::sync::atomic::Ordering::Acquire)
+    }
+    pub fn set(&self) {
+        if !self.set.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            self.waiters.notify_waiters();
+        }
+    }
+    pub async fn wait(&self) {
+        let notified = self.waiters.notified();
+        tokio::pin!(notified);
+        // Register before checking, so a concurrent set cannot be missed.
+        notified.as_mut().enable();
+        if !self.is_set() {
+            notified.await;
+        }
+    }
+}
+
 /// Bounds and lifecycle policies for a single transport.
 #[derive(Clone, Debug)]
 #[non_exhaustive]
@@ -175,9 +207,10 @@ impl Drop for Owner {
 pub(crate) struct CallState {
     pub terminal: OnceLock<Result<(), Error>>,
     pub receive_end: OnceLock<Result<(), Error>>,
-    pub finished: CancellationToken,
-    pub cancel: CancellationToken,
-    pub context: Cancellation,
+    pub finished: Flag,
+    pub cancel: Flag,
+    /// The handler's cancellation; client calls have no handler.
+    pub context: Option<Cancellation>,
     pub send_closed: std::sync::atomic::AtomicBool,
     connection: Option<Arc<Control>>,
     released: std::sync::atomic::AtomicBool,
@@ -187,17 +220,19 @@ impl CallState {
         Self {
             terminal: OnceLock::new(),
             receive_end: OnceLock::new(),
-            finished: CancellationToken::new(),
-            cancel: CancellationToken::new(),
-            context: Cancellation::new(),
+            finished: Flag::new(),
+            cancel: Flag::new(),
+            context: None,
             send_closed: std::sync::atomic::AtomicBool::new(false),
             connection: None,
             released: std::sync::atomic::AtomicBool::new(false),
         }
     }
     #[cfg(feature = "server")]
-    pub fn new() -> Arc<Self> {
-        Arc::new(Self::empty())
+    pub fn new(context: Cancellation) -> Arc<Self> {
+        let mut state = Self::empty();
+        state.context = Some(context);
+        Arc::new(state)
     }
     fn for_client(control: &Arc<Control>) -> Arc<Self> {
         control
@@ -227,13 +262,15 @@ impl CallState {
             self.terminal.get().is_some(),
             "finish without terminal status"
         );
-        debug_assert!(!self.finished.is_cancelled(), "call finished twice");
+        debug_assert!(!self.finished.is_set(), "call finished twice");
         self.release();
-        self.finished.cancel();
+        self.finished.set();
     }
     pub fn terminate(&self, result: Result<(), Error>) {
         let _ = self.terminal.set(result);
-        self.context.cancel();
+        if let Some(context) = &self.context {
+            context.cancel();
+        }
     }
     pub fn finish(&self, error: Error) {
         self.terminate(Err(error));
@@ -277,8 +314,8 @@ struct Lease {
 }
 impl Drop for Lease {
     fn drop(&mut self) {
-        if self.cancel_on_drop && !self.state.finished.is_cancelled() {
-            self.state.cancel.cancel();
+        if self.cancel_on_drop && !self.state.finished.is_set() {
+            self.state.cancel.set();
         }
     }
 }
@@ -503,7 +540,7 @@ struct OpenGuard {
 impl Drop for OpenGuard {
     fn drop(&mut self) {
         if self.armed {
-            self.state.cancel.cancel();
+            self.state.cancel.set();
         }
     }
 }
@@ -606,7 +643,7 @@ impl SendHalf {
         tokio::select! {
             biased;
             result = &mut receive => result.unwrap_or_else(|_| state.ended_reply(kind)),
-            () = state.finished.cancelled() => {
+            () = state.finished.wait() => {
                 receive.try_recv().unwrap_or_else(|_| state.ended_reply(kind))
             }
         }
@@ -643,7 +680,7 @@ impl SendHalf {
     }
     /// Request explicit cancellation through an out-of-band signal.
     pub fn cancel(&self) {
-        self.lease.state.cancel.cancel();
+        self.lease.state.cancel.set();
     }
 }
 /// Owned receiving half, with capacity-one backpressure.
@@ -668,7 +705,7 @@ impl RecvHalf {
     /// Does not wait for a server handler to return.
     /// Dropping this wait consumes nothing and does not cancel the call.
     pub async fn finish(&self) -> Result<(), Error> {
-        self.lease.state.finished.cancelled().await;
+        self.lease.state.finished.wait().await;
         self.lease
             .state
             .terminal
