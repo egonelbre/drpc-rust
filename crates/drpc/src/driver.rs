@@ -361,8 +361,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             self.started = true;
             emit(&mut self.options.observer, Event::Connected);
         }
+        // Timers and cancellation signals keep their wakers once polled, so
+        // check them on the first pass and again before sleeping rather than
+        // on every pass. The final check also registers anything created
+        // during this wakeup, such as a newly admitted call's signals.
+        let mut signals = true;
         for _ in 0..64 {
-            if let Err(e) = self.tick(cx) {
+            if let Err(e) = self.tick(cx, signals) {
                 return Poll::Ready(Err(e));
             }
             let mut progressed = false;
@@ -383,8 +388,18 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     Poll::Pending => {}
                 }
             }
-            if !progressed {
+            if progressed {
+                signals = false;
+                continue;
+            }
+            if signals {
                 return Poll::Pending;
+            }
+            match self.tick(cx, true) {
+                Err(e) => return Poll::Ready(Err(e)),
+                Ok(false) => return Poll::Pending,
+                // A signal changed call state; act on it before sleeping.
+                Ok(true) => {}
             }
         }
         cx.waker().wake_by_ref();
@@ -397,11 +412,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             reason
         }
     }
-    fn tick(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
+    /// Advance call state. With `signals`, also poll timers, cancellation and
+    /// handler completion, and report whether any of them changed state.
+    fn tick(&mut self, cx: &mut Context<'_>, signals: bool) -> Result<bool, Error> {
+        let mut fired = false;
         if let Some(reason) = self.control.reason.get() {
             return Err(reason.clone());
         }
-        if self.shutdown_deadline.is_none() && self.draining.as_mut().poll(cx).is_ready() {
+        if signals && self.shutdown_deadline.is_none() && self.draining.as_mut().poll(cx).is_ready()
+        {
+            fired = true;
             self.shutdown_deadline =
                 Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
             self.opens.close();
@@ -410,12 +430,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
         }
         if let Some(timer) = &mut self.shutdown_deadline
-            && (self.active.is_none() || timer.as_mut().poll(cx).is_ready())
+            && (self.active.is_none() || (signals && timer.as_mut().poll(cx).is_ready()))
         {
             return Err(Error::Shutdown);
         }
         #[cfg(feature = "server")]
-        if self.active.is_none()
+        if signals
+            && self.active.is_none()
             && let Some(server) = &mut self.server
             && let Some(idle) = &mut server.idle
             && idle.as_mut().poll(cx).is_ready()
@@ -423,12 +444,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Err(Error::Deadline);
         }
         let Some(active) = self.active.as_mut() else {
-            return Ok(());
+            return Ok(fired);
         };
         #[cfg(feature = "server")]
-        if let Some(handler) = &mut active.handler
+        if signals
+            && let Some(handler) = &mut active.handler
             && let Poll::Ready(result) = Pin::new(handler).poll(cx)
         {
+            fired = true;
             active.handler = None;
             active.commands.close();
             let terminal = active.state.terminal.get().is_some();
@@ -452,16 +475,18 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.setup = Some((kind, data));
             }
         }
-        let expired = active
-            .cancel_deadline
-            .as_mut()
-            .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
+        let expired = signals
+            && active
+                .cancel_deadline
+                .as_mut()
+                .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
         if expired {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
             let reason = active.cancel_reason.clone().unwrap_or(Error::Cancelled);
             return Err(self.stop_reason(reason));
         }
-        if active.cancel_reason.is_none()
+        if signals
+            && active.cancel_reason.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
         {
             let reason = if active.abandoned.as_mut().poll(cx).is_ready()
@@ -481,6 +506,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 None
             };
             if let Some(reason) = reason {
+                fired = true;
                 if !self.options.soft_cancel
                     || !active.invoked
                     || active.state.terminal.get().is_some()
@@ -567,7 +593,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             // it after I/O finishes, but keep the handler's slot until return.
             #[cfg(feature = "server")]
             if active.handler.is_some() {
-                return Ok(());
+                return Ok(fired);
             }
             active.report_finish(&mut self.options.observer);
             self.active = None;
@@ -580,7 +606,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
             cx.waker().wake_by_ref();
         }
-        Ok(())
+        Ok(fired)
     }
     fn poll_command(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         if self.active.is_none() {
