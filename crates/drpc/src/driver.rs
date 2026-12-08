@@ -11,8 +11,11 @@ use bytes::Bytes;
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
-    sync::{Arc, Weak, atomic::Ordering},
-    task::{Context, Poll},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
+    task::{Context, Poll, Wake, Waker},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite},
@@ -22,6 +25,78 @@ use tokio::{
 use tokio_util::sync::{PollSender, WaitForCancellationFutureOwned};
 
 type CancelWait = Pin<Box<WaitForCancellationFutureOwned>>;
+type Timer = Signal<Pin<Box<Sleep>>>;
+
+/// Wakes the driver task and counts the wakeups, so the driver can tell
+/// whether any timer, cancellation or handler has fired since it last looked.
+struct SignalWake {
+    fired: AtomicU64,
+    task: std::sync::Mutex<Option<Waker>>,
+}
+impl Wake for SignalWake {
+    fn wake(self: Arc<Self>) {
+        self.wake_by_ref();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.fired.fetch_add(1, Ordering::AcqRel);
+        let task = self.task.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(task) = &*task {
+            task.wake_by_ref();
+        }
+    }
+}
+/// The waker every signal future registers with, and the task it forwards to.
+struct Signals {
+    shared: Arc<SignalWake>,
+    waker: Waker,
+    task: Option<Waker>,
+}
+impl Signals {
+    fn new() -> Self {
+        let shared = Arc::new(SignalWake {
+            fired: AtomicU64::new(1),
+            task: std::sync::Mutex::new(None),
+        });
+        let waker = Waker::from(shared.clone());
+        Self {
+            shared,
+            waker,
+            task: None,
+        }
+    }
+    /// Forward signal wakeups to the task polling the driver now.
+    fn register(&mut self, cx: &Context<'_>) {
+        if !self.task.as_ref().is_some_and(|t| t.will_wake(cx.waker())) {
+            let task = cx.waker().clone();
+            *self.shared.task.lock().unwrap_or_else(|e| e.into_inner()) = Some(task.clone());
+            self.task = Some(task);
+        }
+    }
+}
+/// A timer, cancellation or handler future. Polling one takes locks, so it is
+/// polled only when new or after some signal has woken the driver; until
+/// then it stays registered with the signal waker and must still be pending.
+struct Signal<F> {
+    future: F,
+    /// The wakeup count when this last returned Pending; zero if never polled.
+    polled: u64,
+}
+impl<F: Future + Unpin> Signal<F> {
+    fn new(future: F) -> Self {
+        Self { future, polled: 0 }
+    }
+    fn poll(&mut self, signals: &Signals) -> Poll<F::Output> {
+        let fired = signals.shared.fired.load(Ordering::Acquire);
+        if self.polled == fired {
+            return Poll::Pending;
+        }
+        let poll = Pin::new(&mut self.future).poll(&mut Context::from_waker(&signals.waker));
+        if poll.is_pending() {
+            self.polled = fired;
+        }
+        poll
+    }
+}
 struct Pending {
     kind: Kind,
     // True only when a remote terminal event discarded an unsent suffix.
@@ -32,7 +107,7 @@ struct Pending {
 struct Server {
     mux: Arc<crate::server::Mux>,
     metadata: Option<(u64, crate::metadata::Metadata)>,
-    idle: Option<Pin<Box<Sleep>>>,
+    idle: Option<Timer>,
     deferred: Option<Packet>,
 }
 struct Active {
@@ -51,14 +126,14 @@ struct Active {
     local_send_closed: bool,
     recv_closed: bool,
     remote_stop: bool,
-    abandoned: Pin<Box<dyn Future<Output = ()> + Send>>,
-    cancel: Option<CancelWait>,
-    deadline: Option<Pin<Box<Sleep>>>,
-    cancel_deadline: Option<Pin<Box<Sleep>>>,
+    abandoned: Signal<Pin<Box<dyn Future<Output = ()> + Send>>>,
+    cancel: Option<Signal<CancelWait>>,
+    deadline: Option<Timer>,
+    cancel_deadline: Option<Timer>,
     cancel_reason: Option<Error>,
     cancel_reported: bool,
     #[cfg(feature = "server")]
-    handler: Option<tokio::task::JoinHandle<Result<(), Status>>>,
+    handler: Option<Signal<tokio::task::JoinHandle<Result<(), Status>>>>,
     #[cfg(feature = "server")]
     fatal: bool,
 }
@@ -106,7 +181,7 @@ impl Active {
         );
         let abandoned = {
             let state = state.clone();
-            Box::pin(async move { state.cancel.wait().await })
+            Signal::new(Box::pin(async move { state.cancel.wait().await }) as Pin<Box<_>>)
         };
         Ok((
             Self {
@@ -270,8 +345,9 @@ pub(crate) struct Driver<T> {
     last_stream: u64,
     turn: usize,
     started: bool,
-    draining: CancelWait,
-    shutdown_deadline: Option<Pin<Box<Sleep>>>,
+    draining: Signal<CancelWait>,
+    shutdown_deadline: Option<Timer>,
+    signals: Signals,
     #[cfg(feature = "server")]
     server: Option<Server>,
 }
@@ -284,7 +360,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         opens: mpsc::Receiver<Open>,
     ) -> Result<Self, Error> {
         let transport = Transport::new(io, options.limits()?, options.split_size)?;
-        let draining = Box::pin(control.draining.clone().cancelled_owned());
+        let draining = Signal::new(Box::pin(control.draining.clone().cancelled_owned()));
         Ok(Self {
             transport: Some(transport),
             options,
@@ -297,6 +373,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             started: false,
             draining,
             shutdown_deadline: None,
+            signals: Signals::new(),
             #[cfg(feature = "server")]
             server: None,
         })
@@ -314,7 +391,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let idle = driver
             .options
             .inactivity_timeout
-            .map(|d| Box::pin(tokio::time::sleep(d)));
+            .map(|d| Signal::new(Box::pin(tokio::time::sleep(d))));
         driver.server = Some(Server {
             mux,
             metadata: None,
@@ -339,7 +416,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             let deadline = self.shutdown_deadline.as_ref().map_or_else(
                 || Instant::now() + self.options.shutdown_grace,
-                |timer| timer.deadline(),
+                |timer| timer.future.deadline(),
             );
             let _ =
                 tokio::time::timeout_at(deadline, poll_fn(|cx| transport.poll_shutdown(cx))).await;
@@ -349,10 +426,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if let Some(active) = &mut self.active
             && let Some(handler) = active.handler.take()
         {
-            handler.abort();
+            handler.future.abort();
             // Teardown has already chosen the connection result and dropped
             // the transport. Join only to wait for the handler's resources.
-            let _ = handler.await;
+            let _ = handler.future.await;
         }
         // Drop still owns cleanup if a supervisor aborts this future.
     }
@@ -360,6 +437,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         self.transport.as_mut().ok_or(Error::Closed)
     }
     fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        self.signals.register(cx);
         if !self.started {
             self.started = true;
             emit(&mut self.options.observer, Event::Connected);
@@ -367,7 +445,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         // Timers and cancellation signals keep their wakers once polled, so
         // check them on the first pass and again before sleeping rather than
         // on every pass. The final check also registers anything created
-        // during this wakeup, such as a newly admitted call's signals.
+        // during this wakeup, such as a newly admitted call's signals. Each
+        // check skips signals that have not fired since they registered.
         let mut signals = true;
         for _ in 0..64 {
             if let Err(e) = self.tick(cx, signals) {
@@ -422,18 +501,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if let Some(reason) = self.control.reason.get() {
             return Err(reason.clone());
         }
-        if signals && self.shutdown_deadline.is_none() && self.draining.as_mut().poll(cx).is_ready()
+        if signals
+            && self.shutdown_deadline.is_none()
+            && self.draining.poll(&self.signals).is_ready()
         {
             fired = true;
-            self.shutdown_deadline =
-                Some(Box::pin(tokio::time::sleep(self.options.shutdown_grace)));
+            self.shutdown_deadline = Some(Signal::new(Box::pin(tokio::time::sleep(
+                self.options.shutdown_grace,
+            ))));
             self.opens.close();
             while let Ok(open) = self.opens.try_recv() {
                 let _ = open.reply.send(Err(Error::Shutdown));
             }
         }
         if let Some(timer) = &mut self.shutdown_deadline
-            && (self.active.is_none() || (signals && timer.as_mut().poll(cx).is_ready()))
+            && (self.active.is_none() || (signals && timer.poll(&self.signals).is_ready()))
         {
             return Err(Error::Shutdown);
         }
@@ -442,7 +524,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && self.active.is_none()
             && let Some(server) = &mut self.server
             && let Some(idle) = &mut server.idle
-            && idle.as_mut().poll(cx).is_ready()
+            && idle.poll(&self.signals).is_ready()
         {
             return Err(Error::Deadline);
         }
@@ -452,7 +534,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         #[cfg(feature = "server")]
         if signals
             && let Some(handler) = &mut active.handler
-            && let Poll::Ready(result) = Pin::new(handler).poll(cx)
+            && let Poll::Ready(result) = handler.poll(&self.signals)
         {
             fired = true;
             active.handler = None;
@@ -482,7 +564,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && active
                 .cancel_deadline
                 .as_mut()
-                .is_some_and(|timer| timer.as_mut().poll(cx).is_ready());
+                .is_some_and(|timer| timer.poll(&self.signals).is_ready());
         if expired {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
             let reason = active.cancel_reason.clone().unwrap_or(Error::Cancelled);
@@ -492,17 +574,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && active.cancel_reason.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
         {
-            let reason = if active.abandoned.as_mut().poll(cx).is_ready()
+            let reason = if active.abandoned.poll(&self.signals).is_ready()
                 || active
                     .cancel
                     .as_mut()
-                    .is_some_and(|cancel| cancel.as_mut().poll(cx).is_ready())
+                    .is_some_and(|cancel| cancel.poll(&self.signals).is_ready())
             {
                 Some(Error::Cancelled)
             } else if active
                 .deadline
                 .as_mut()
-                .is_some_and(|d| d.as_mut().poll(cx).is_ready())
+                .is_some_and(|d| d.poll(&self.signals).is_ready())
             {
                 Some(Error::Deadline)
             } else {
@@ -532,8 +614,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 } else {
                     self.options.soft_cancel_grace
                 };
-                let mut timer = Box::pin(tokio::time::sleep(grace));
-                let _ = timer.as_mut().poll(cx); // Register even if the first Cancel write never wakes.
+                let mut timer = Signal::new(Box::pin(tokio::time::sleep(grace)));
+                let _ = timer.poll(&self.signals); // Register even if the first Cancel write never wakes.
                 active.cancel_deadline = Some(timer);
                 active.cancel_reason = Some(reason);
                 active.setup = None;
@@ -605,7 +687,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 server.idle = self
                     .options
                     .inactivity_timeout
-                    .map(|d| Box::pin(tokio::time::sleep(d)));
+                    .map(|d| Signal::new(Box::pin(tokio::time::sleep(d))));
             }
             cx.waker().wake_by_ref();
         }
@@ -660,11 +742,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             active.opened = Some((open.reply, stream));
             active.setup = setup;
             active.invoke = invoke;
-            active.cancel = Some(Box::pin(open.options.cancellation.0.cancelled_owned()));
+            active.cancel = Some(Signal::new(Box::pin(
+                open.options.cancellation.0.cancelled_owned(),
+            )));
             active.deadline = open
                 .options
                 .deadline
-                .map(|d| Box::pin(tokio::time::sleep_until(d)));
+                .map(|d| Signal::new(Box::pin(tokio::time::sleep_until(d))));
             self.active = Some(active);
 
             return Poll::Ready(Ok(()));
@@ -927,7 +1011,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
         });
         self.last_stream = packet.id.stream;
-        active.handler = Some(handler);
+        active.handler = Some(Signal::new(handler));
         self.active = Some(active);
 
         Ok(())
@@ -946,7 +1030,7 @@ impl<T> Drop for Driver<T> {
             }
             #[cfg(feature = "server")]
             if let Some(handler) = active.handler.take() {
-                handler.abort();
+                handler.future.abort();
             }
             if !active.state.finished.is_set() {
                 active.state.finish(reason.clone());
