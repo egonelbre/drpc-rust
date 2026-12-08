@@ -4329,3 +4329,57 @@ async fn unknown_peer_paths_do_not_grow_server_stats() {
     .await
     .expect("stats cardinality test stalled");
 }
+
+#[tokio::test]
+async fn cancellation_is_seen_while_the_driver_never_idles() {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        // One-byte frames keep the driver writing; the peer drains each burst
+        // before the driver's next wakeup, so it never runs out of work and
+        // only the per-wakeup signal check can observe the cancellation.
+        let (io, mut peer) = tokio::io::duplex(1 << 20);
+        let client = Client::attach(
+            io,
+            ConnectionOptions {
+                split_size: 1,
+                ..ConnectionOptions::default()
+            },
+        )
+        .unwrap();
+        let received = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        tokio::spawn({
+            let received = received.clone();
+            async move {
+                let mut buf = vec![0; 1 << 16];
+                while let Ok(n @ 1..) = peer.read(&mut buf).await {
+                    received.fetch_add(n, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+        });
+        let cancel = Cancellation::new();
+        let mut stream = client
+            .open(
+                "/busy",
+                CallOptions {
+                    cancellation: cancel.clone(),
+                    ..CallOptions::default()
+                },
+            )
+            .await
+            .unwrap();
+        tokio::spawn({
+            let received = received.clone();
+            async move {
+                while received.load(std::sync::atomic::Ordering::SeqCst) < 10_000 {
+                    tokio::task::yield_now().await;
+                }
+                cancel.cancel();
+            }
+        });
+        let payload = Bytes::from(vec![7; 1 << 20]);
+        assert!(matches!(stream.send(payload).await, Err(Error::Cancelled)));
+        // Each one-byte frame takes at least five bytes on the wire.
+        assert!(received.load(std::sync::atomic::Ordering::SeqCst) < 1 << 20);
+    })
+    .await
+    .expect("cancellation was not observed during continuous writes");
+}
