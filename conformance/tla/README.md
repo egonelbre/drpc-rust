@@ -129,7 +129,10 @@ every RPC shape or individual operation replies. `released` means the call is
 ready for pool return; cache lookup, dialing, expiration and eviction are absent.
 
 Driver steps follow `tick` priority: cancellation and finish precede I/O, and
-interruption at a frame boundary precedes further writes. The model assumes
+interruption at a frame boundary precedes further writes. The driver polls
+cancellation and timers at the start of each wakeup and before sleeping, so a
+request made during a busy wakeup takes effect at its end; the model treats
+that as a later request. The model assumes
 enabled driver steps, ready I/O and configured timers are eventually polled.
 Responsive configurations also assume a peer result. Stalled configurations
 allow setup, then block later I/O at the chosen phase and rely on deadlines
