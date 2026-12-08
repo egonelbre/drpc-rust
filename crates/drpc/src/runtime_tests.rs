@@ -6,6 +6,28 @@ use bytes::Bytes;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 
+/// Abort the test binary, naming the test, if it is still running after a
+/// minute of real time. A lost driver wakeup otherwise hangs the whole run
+/// without saying which test stalled, including under paused Tokio time.
+pub(super) fn hang_guard() -> std::sync::mpsc::Sender<()> {
+    let (done, wait) = std::sync::mpsc::channel::<()>();
+    let name = std::thread::current().name().unwrap_or("test").to_owned();
+    std::thread::spawn(move || {
+        if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            wait.recv_timeout(Duration::from_secs(60))
+        {
+            // Test output capture would swallow eprintln! before the abort.
+            use std::io::Write;
+            let _ = writeln!(
+                std::io::stderr(),
+                "{name} is still running after 60s; aborting"
+            );
+            std::process::abort();
+        }
+    });
+    done
+}
+
 #[cfg(feature = "stats")]
 #[tokio::test(start_paused = true)]
 async fn stats_count_attempted_frames_once_and_skip_cancelled_suffix() {
@@ -188,6 +210,7 @@ impl Peer {
 
 #[tokio::test]
 async fn unary_calls_reuse_a_connection_with_one_byte_transport_capacity() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(1);
     let client = Client::attach(io, ConnectionOptions::default()).unwrap();
     let server = tokio::spawn(async move {
@@ -277,6 +300,7 @@ async fn unary_returns_first_response_and_reuses_without_peer_eof() {
 
 #[tokio::test]
 async fn cancel_control_packet_preserves_connection_for_next_call() {
+    let _hang = hang_guard();
     let observer = Arc::new(CancelEvents::default());
     let (io, peer) = tokio::io::duplex(64);
     let options = ConnectionOptions {
@@ -314,6 +338,7 @@ async fn cancel_control_packet_preserves_connection_for_next_call() {
 
 #[tokio::test]
 async fn remote_close_is_eof_but_finish_retains_closed_status() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
     let client = Client::attach(io, ConnectionOptions::default()).unwrap();
     let server = tokio::spawn(async move {
@@ -332,6 +357,7 @@ async fn remote_close_is_eof_but_finish_retains_closed_status() {
 
 #[tokio::test]
 async fn remote_error_closes_send_with_eof_and_preserves_status() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
     let client = Client::attach(io, ConnectionOptions::default()).unwrap();
     let status = Status::new(u64::MAX, "peer error");
@@ -354,6 +380,7 @@ async fn remote_error_closes_send_with_eof_and_preserves_status() {
 
 #[tokio::test(start_paused = true)]
 async fn dropping_a_queued_open_does_not_consume_stream_id() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
     let client = Client::attach(
         io,
@@ -397,6 +424,7 @@ async fn dropping_a_queued_open_does_not_consume_stream_id() {
 
 #[tokio::test(start_paused = true)]
 async fn dropped_receive_does_not_lose_the_next_message() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
     let client = Client::attach(io, ConnectionOptions::default()).unwrap();
     let (go, wait) = tokio::sync::oneshot::channel();
@@ -522,6 +550,7 @@ async fn zero_byte_write_is_a_sticky_transport_failure() {
 }
 #[tokio::test(start_paused = true)]
 async fn shutdown_aborts_wedged_write_and_full_open_queue() {
+    let _hang = hang_guard();
     let dropped = Arc::new(AtomicBool::new(false));
     let client = Client::attach(
         Wedged {
@@ -646,6 +675,7 @@ impl AsyncWrite for Gated {
 
 #[tokio::test(start_paused = true)]
 async fn grace_finishes_only_current_frame_then_sends_cancel_and_reuses() {
+    let _hang = hang_guard();
     let gate = Gate::new();
     let (io, peer) = tokio::io::duplex(128);
     let client = Client::attach(
@@ -706,6 +736,7 @@ async fn grace_finishes_only_current_frame_then_sends_cancel_and_reuses() {
 
 #[tokio::test(start_paused = true)]
 async fn grace_bounds_a_cancel_write_that_never_wakes() {
+    let _hang = hang_guard();
     let observer = Arc::new(CancelEvents::default());
     let gate = Gate::new();
     let (io, peer) = tokio::io::duplex(128);
@@ -738,6 +769,7 @@ async fn grace_bounds_a_cancel_write_that_never_wakes() {
 
 #[tokio::test(start_paused = true)]
 async fn dropped_send_future_still_delivers_accepted_message() {
+    let _hang = hang_guard();
     let gate = Gate::new();
     let (io, peer) = tokio::io::duplex(128);
     let client = Client::attach(
@@ -783,6 +815,7 @@ async fn dropped_send_future_still_delivers_accepted_message() {
 
 #[tokio::test]
 async fn sending_task_can_drop_its_half_while_receiving_task_continues() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
     let client = Client::attach(io, ConnectionOptions::default()).unwrap();
     let (release, wait) = tokio::sync::oneshot::channel();
@@ -825,6 +858,7 @@ async fn sending_task_can_drop_its_half_while_receiving_task_continues() {
 
 #[tokio::test(start_paused = true)]
 async fn dropped_terminal_futures_complete_on_the_wire() {
+    let _hang = hang_guard();
     for kind in [Kind::CloseSend, Kind::Close, Kind::Error] {
         let gate = Gate::new();
         let (io, peer) = tokio::io::duplex(128);
@@ -957,6 +991,7 @@ async fn cancellation_still_tears_down_a_terminal_write_before_finished() {
 
 #[tokio::test]
 async fn dropping_receive_half_keeps_send_half_usable() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
     let client = Client::attach(io, ConnectionOptions::default()).unwrap();
     let (sent, wait) = tokio::sync::oneshot::channel();
@@ -1006,6 +1041,7 @@ fn echo_mux() -> Arc<Mux> {
 #[cfg(feature = "server")]
 #[tokio::test]
 async fn rust_client_and_server_stream_and_reuse() {
+    let _hang = hang_guard();
     let (a, b) = tokio::io::duplex(1);
     let server = tokio::spawn(serve_connection(b, echo_mux(), ServerOptions::default()));
     let client = Client::attach(a, ConnectionOptions::default()).unwrap();
@@ -1047,6 +1083,7 @@ async fn rust_client_and_server_stream_and_reuse() {
 #[cfg(feature = "server")]
 #[tokio::test]
 async fn server_metadata_is_paired_and_handler_errors_allow_reuse() {
+    let _hang = hang_guard();
     let mut mux = Mux::new();
     mux.register("/metadata", |ctx, mut stream| async move {
         let value = ctx
@@ -1101,6 +1138,7 @@ async fn server_metadata_is_paired_and_handler_errors_allow_reuse() {
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
 async fn server_shutdown_aborts_a_wedged_handler() {
+    let _hang = hang_guard();
     let dropped = Arc::new(AtomicBool::new(false));
     let started = Arc::new(tokio::sync::Notify::new());
     let mut mux = Mux::new();
@@ -1148,6 +1186,7 @@ async fn server_shutdown_aborts_a_wedged_handler() {
 #[cfg(feature = "server")]
 #[tokio::test]
 async fn handler_completion_does_not_overtake_an_enqueued_send() {
+    let _hang = hang_guard();
     use std::future::{Future, poll_fn};
     let mut mux = Mux::new();
     mux.register("/accepted", |_, mut stream| async move {
@@ -1448,6 +1487,7 @@ async fn handler_finish_waits_for_io_but_not_its_own_return() {
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
 async fn draining_server_rejects_new_invoke_without_running_handler() {
+    let _hang = hang_guard();
     let started = Arc::new(tokio::sync::Notify::new());
     let called = Arc::new(AtomicBool::new(false));
     let mut mux = Mux::new();
@@ -1496,6 +1536,7 @@ async fn draining_server_rejects_new_invoke_without_running_handler() {
 #[cfg(feature = "server")]
 #[tokio::test]
 async fn handler_panic_reports_status_and_closes_connection() {
+    let _hang = hang_guard();
     let mut mux = Mux::new();
     mux.register("/panic", |_, _| async {
         panic!("test handler panic");
@@ -1601,6 +1642,7 @@ impl AsyncWrite for AlwaysReady {
 }
 #[tokio::test(start_paused = true)]
 async fn always_ready_io_cannot_starve_reads_or_termination() {
+    let _hang = hang_guard();
     for cause in ["deadline", "cancel", "shutdown"] {
         let dropped = Arc::new(AtomicBool::new(false));
         let reads = Arc::new(AtomicUsize::new(0));
@@ -1673,6 +1715,7 @@ async fn always_ready_io_cannot_starve_reads_or_termination() {
 
 #[tokio::test]
 async fn observer_reports_balanced_lifecycle_and_exact_wire_counts() {
+    let _hang = hang_guard();
     use crate::observe::{Event, Observer};
     use std::sync::{Arc, Mutex};
     #[derive(Debug, Default)]
@@ -1778,6 +1821,7 @@ impl crate::observe::Observer for TimedEvents {
 
 #[tokio::test(start_paused = true)]
 async fn observer_duration_includes_pending_flush_and_hard_teardown() {
+    let _hang = hang_guard();
     for hard in [false, true] {
         let events = Arc::new(TimedEvents::default());
         let gate = Gate::new();
@@ -1835,6 +1879,7 @@ async fn observer_duration_includes_pending_flush_and_hard_teardown() {
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
 async fn observer_reports_server_path_role_and_duration() {
+    let _hang = hang_guard();
     let events = Arc::new(TimedEvents::default());
     let entered = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
@@ -1939,6 +1984,7 @@ async fn panicking_observers_cannot_interrupt_cleanup() {
 
 #[tokio::test]
 async fn observer_distinguishes_busy_and_interrupted_soft_cancel() {
+    let _hang = hang_guard();
     use crate::observe::CancelOutcome;
     for busy in [true, false] {
         let observer = Arc::new(CancelEvents::default());
@@ -2003,6 +2049,7 @@ async fn observer_distinguishes_busy_and_interrupted_soft_cancel() {
 
 #[tokio::test(start_paused = true)]
 async fn shutdown_normalizes_cancellation_during_a_busy_write() {
+    let _hang = hang_guard();
     for (soft_cancel, grace) in [(false, 0), (true, 0), (true, 50)] {
         for deadline in [false, true] {
             let gate = Gate::new();
@@ -2258,6 +2305,7 @@ async fn aborted_server_future_drops_transport_and_handler() {
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
 async fn inactivity_timeout_excludes_active_calls_and_restarts_after_finish() {
+    let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(128);
     let idle = Duration::from_millis(10);
     let server = tokio::spawn(serve_connection(
