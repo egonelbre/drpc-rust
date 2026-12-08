@@ -40,8 +40,9 @@ cargo test -p drpc-conformance --test copies
 
 The 96 raw-send cases compare each payload slice passed to `AsyncWrite` with
 its original `Bytes` allocation, including sliced buffers, frame splits, short
-writes, vectored writes and Pending polls. Headers are separate. Copying the payload during
-packet construction makes the test fail.
+writes, vectored writes and Pending polls. Plain writes send each frame's
+header separately; vectored writes pass the header and payload as two slices.
+Copying the payload during packet construction makes the test fail.
 
 The transport reads directly into the frame reader's buffer. Once a frame's
 header has arrived with at least 16 KiB of its payload still to come, the rest

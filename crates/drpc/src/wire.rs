@@ -249,16 +249,16 @@ impl Reader {
     }
     /// Once a large frame's header has arrived, read the rest of its payload
     /// straight into the packet buffer instead of copying it there from the
-    /// input buffer. Returns whether the reader switched to that mode.
-    pub fn begin_direct(&mut self) -> Result<bool, Error> {
+    /// input buffer. [`Self::direct`] reports whether the reader is in that mode.
+    pub fn begin_direct(&mut self) -> Result<(), Error> {
         let input = &self.input[self.consumed..];
         let Some(([stream, message], header, size)) = parse_header(input, self.limits.max_frame)?
         else {
-            return Ok(false);
+            return Ok(());
         };
         let buffered = input.len() - header;
         if size < buffered + DIRECT_MIN {
-            return Ok(false);
+            return Ok(());
         }
         let flags = input[0];
         let id = Id { stream, message };
@@ -271,7 +271,7 @@ impl Reader {
         self.consumed = self.input.len();
         self.direct = Some((size - buffered, flags & 1 != 0));
         self.partial = Some(packet);
-        Ok(true)
+        Ok(())
     }
     /// The packet buffer's room for the current frame's remaining payload.
     pub fn direct_spare(&mut self) -> bytes::buf::Limit<&mut Vec<u8>> {
@@ -307,8 +307,8 @@ impl Reader {
             self.input.drain(..self.consumed);
             self.consumed = 0;
         }
-        // Once a header has arrived, reserve the rest of its frame at once, so
-        // reads fill whole frames instead of stopping at a few spare KiB.
+        // Reserve the rest of a frame whose header has arrived, so it arrives
+        // in one read. Larger remainders bypass this buffer; see begin_direct.
         let frame = match parse_header(&self.input, self.limits.max_frame) {
             Ok(Some((_, header, size))) => (header + size).saturating_sub(self.input.len()),
             _ => 0,
@@ -343,9 +343,8 @@ impl Reader {
                 return Ok(None);
             }
             self.direct = None;
-            let Some(packet) = self.partial.take() else {
-                return Ok(None);
-            };
+            // begin_direct leaves the frame's packet partial until it arrives.
+            let packet = self.partial.take().expect("direct frame without a packet");
             return Ok(self.complete(packet, done));
         }
         let Some((frame, size)) = parse_frame(&self.input[self.consumed..], self.limits.max_frame)?
@@ -591,6 +590,95 @@ mod tests {
                 direct_reads += 1;
             }
         }
+    }
+
+    /// The header of a frame carrying `len` payload bytes.
+    fn header(message: u64, kind: Kind, done: bool, len: usize) -> Vec<u8> {
+        let data = vec![0; len];
+        let mut out = Vec::new();
+        let id = Id { stream: 1, message };
+        let frame = Frame {
+            id,
+            kind,
+            control: false,
+            done,
+            data: &data,
+        };
+        append_frame(&mut out, frame).unwrap();
+        out.truncate(out.len() - len);
+        out
+    }
+    /// Feed a frame header and read its payload directly, as the transport does.
+    fn direct(reader: &mut Reader, header: &[u8]) -> Result<Option<Packet>, Error> {
+        use bytes::BufMut;
+        reader.feed(header).unwrap();
+        reader.begin_direct()?;
+        assert!(reader.direct() > 0, "frame was not read directly");
+        while reader.direct() > 0 {
+            let mut spare = reader.direct_spare();
+            let n = spare.remaining_mut().min(4096);
+            spare.put_bytes(7, n);
+            reader.direct_read(n);
+        }
+        reader.step()
+    }
+
+    #[test]
+    fn direct_frames_are_checked_when_their_header_arrives() {
+        let limits = Limits {
+            max_frame: 100_000,
+            max_packet: 150_000,
+            max_buffer: 100_031,
+        };
+        // Each rejection comes from the header alone, before any payload.
+        let failure = |reader: &mut Reader, header: Vec<u8>| {
+            reader.feed(&header).unwrap();
+            match reader.begin_direct() {
+                Err(Error::Protocol(message)) => message,
+                other => panic!("{other:?}"),
+            }
+        };
+        let mut reader = Reader::new(limits).unwrap();
+        assert_eq!(
+            direct(&mut reader, &header(1, Kind::Message, false, 100_000)).unwrap(),
+            None
+        );
+        assert_eq!(
+            failure(&mut reader, header(1, Kind::Message, true, 60_000)),
+            "packet limit exceeded"
+        );
+
+        let mut reader = Reader::new(limits).unwrap();
+        assert_eq!(
+            direct(&mut reader, &header(1, Kind::Message, false, 20_000)).unwrap(),
+            None
+        );
+        assert_eq!(
+            failure(&mut reader, header(1, Kind::CloseSend, true, 20_000)),
+            "packet kind change"
+        );
+
+        let mut reader = Reader::new(limits).unwrap();
+        assert!(
+            direct(&mut reader, &header(2, Kind::Message, true, 20_000))
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            failure(&mut reader, header(1, Kind::Message, true, 20_000)),
+            "id monotonicity violation"
+        );
+
+        // A newer ID discards the unfinished packet, as in buffered reads.
+        let mut reader = Reader::new(limits).unwrap();
+        assert_eq!(
+            direct(&mut reader, &header(1, Kind::Message, false, 20_000)).unwrap(),
+            None
+        );
+        let packet = direct(&mut reader, &header(2, Kind::Message, true, 30_000))
+            .unwrap()
+            .unwrap();
+        assert_eq!((packet.id.message, packet.data.len()), (2, 30_000));
     }
 
     #[test]
