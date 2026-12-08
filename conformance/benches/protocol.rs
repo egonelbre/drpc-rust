@@ -7,7 +7,12 @@ use drpc::{
     wire::{Frame, Id, Kind, Limits, Packet, Reader, Writer, append_frame, parse_frame},
 };
 use drpc_conformance::fixture::raw_router;
-use std::hint::black_box;
+use std::{
+    future::Future,
+    hint::black_box,
+    time::{Duration, Instant},
+};
+use tokio::runtime::Runtime;
 static PAYLOAD: [u8; 65536] = [42; 65536];
 
 fn packet() -> Packet {
@@ -20,6 +25,32 @@ fn packet() -> Packet {
         control: false,
         data: Bytes::from_static(&PAYLOAD),
     }
+}
+/// Time a batch of calls inside a spawned task, the way applications drive a
+/// client. One `block_on` per call would instead poll Tokio's I/O driver at
+/// every handoff back to the caller; on macOS each of those zero-timeout
+/// polls costs a context switch and outweighs the RPC itself.
+fn time_spawned(runtime: &Runtime, batch: impl Future<Output = ()> + Send + 'static) -> Duration {
+    runtime
+        .block_on(runtime.spawn(async move {
+            let start = Instant::now();
+            batch.await;
+            start.elapsed()
+        }))
+        .unwrap()
+}
+fn time_unary(runtime: &Runtime, client: &Client, input: &Bytes, iters: u64) -> Duration {
+    let (client, input) = (client.clone(), input.clone());
+    time_spawned(runtime, async move {
+        for _ in 0..iters {
+            black_box(
+                client
+                    .unary("/echo", CallOptions::default(), input.clone())
+                    .await
+                    .unwrap(),
+            );
+        }
+    })
 }
 fn drain(writer: &mut Writer) {
     while !writer.is_empty() {
@@ -87,11 +118,7 @@ fn benchmarks(c: &mut Criterion) {
         input
     );
     c.bench_function("unary_duplex_1k", |b| {
-        b.iter(|| {
-            runtime
-                .block_on(client.unary("/echo", CallOptions::default(), input.clone()))
-                .unwrap()
-        })
+        b.iter_custom(|iters| time_unary(&runtime, &client, &input, iters))
     });
     stream_benchmarks(c, &runtime, &client, "duplex");
     runtime.block_on(async {
@@ -125,11 +152,7 @@ fn benchmarks(c: &mut Criterion) {
         input
     );
     c.bench_function("unary_tcp_1k", |b| {
-        b.iter(|| {
-            runtime
-                .block_on(client.unary("/echo", CallOptions::default(), input.clone()))
-                .unwrap()
-        })
+        b.iter_custom(|iters| time_unary(&runtime, &client, &input, iters))
     });
     stream_benchmarks(c, &runtime, &client, "tcp");
     runtime.block_on(async {
@@ -178,12 +201,7 @@ async fn exchange_pipeline(client: &Client, input: &Bytes, verify: bool) {
     tokio::join!(sending, receiving);
 }
 
-fn stream_benchmarks(
-    c: &mut Criterion,
-    runtime: &tokio::runtime::Runtime,
-    client: &Client,
-    transport: &str,
-) {
+fn stream_benchmarks(c: &mut Criterion, runtime: &Runtime, client: &Client, transport: &str) {
     let mut group = c.benchmark_group(format!("stream_{transport}_16_messages"));
     for size in [64, 4096, 65536, 1048576] {
         let input = Bytes::from(vec![42; size]);
@@ -191,7 +209,14 @@ fn stream_benchmarks(
         // Count both request and response application bytes, excluding headers.
         group.throughput(Throughput::Bytes(size as u64 * 16 * 2));
         group.bench_with_input(BenchmarkId::from_parameter(size), &input, |b, input| {
-            b.iter(|| runtime.block_on(exchange_stream(client, input, false)))
+            b.iter_custom(|iters| {
+                let (client, input) = (client.clone(), input.clone());
+                time_spawned(runtime, async move {
+                    for _ in 0..iters {
+                        exchange_stream(&client, &input, false).await;
+                    }
+                })
+            })
         });
     }
     group.finish();
@@ -208,14 +233,28 @@ fn stream_benchmarks(
         });
         group.throughput(Throughput::Bytes(size as u64 * 16 * 2));
         group.bench_with_input(BenchmarkId::from_parameter(size), &input, |b, input| {
-            b.iter(|| runtime.block_on(exchange_pipeline(client, input, false)))
+            b.iter_custom(|iters| {
+                let (client, input) = (client.clone(), input.clone());
+                time_spawned(runtime, async move {
+                    for _ in 0..iters {
+                        exchange_pipeline(&client, &input, false).await;
+                    }
+                })
+            })
         });
     }
     group.finish();
     let input = Bytes::from_static(&PAYLOAD[..1024]);
     assert_eq!(runtime.block_on(cancel_and_reuse(client, &input)), input);
     c.bench_function(&format!("cancel_then_unary_{transport}_1k"), |b| {
-        b.iter(|| black_box(runtime.block_on(cancel_and_reuse(client, &input))))
+        b.iter_custom(|iters| {
+            let (client, input) = (client.clone(), input.clone());
+            time_spawned(runtime, async move {
+                for _ in 0..iters {
+                    black_box(cancel_and_reuse(&client, &input).await);
+                }
+            })
+        })
     });
 }
 
