@@ -12,6 +12,16 @@ cargo bench -p drpc-migrate --bench allocations
 cargo bench -p drpc-http --bench allocations
 ```
 
+## Runtime settings
+
+On macOS, a current-thread Tokio runtime checks its I/O driver every 61
+scheduled tasks with a zero-timeout `kevent`, and the thread often loses the
+CPU there. With an in-memory transport this was about a third of a 1 KiB
+unary call's wall time. `Builder::event_interval` sets how often the check
+runs; a larger value, such as 1000, removes most of that cost but delays
+noticing socket readiness while other tasks keep running. The protocol
+benchmarks use Tokio's default.
+
 ## Allocation checks
 
 The benchmarks assert these limits:
