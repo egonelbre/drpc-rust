@@ -324,7 +324,36 @@ pub(crate) struct Open {
     pub path: Bytes,
     pub options: CallOptions,
     pub state: Arc<CallState>,
-    pub reply: oneshot::Sender<Result<RawStream, Error>>,
+    pub reply: Reply,
+}
+/// How the driver reports an admitted call. A stream call gets its handle once
+/// Invoke flushes; a unary call is run by the driver itself, without per-call
+/// command or message channels.
+pub(crate) enum Reply {
+    Stream(oneshot::Sender<Result<RawStream, Error>>),
+    Unary {
+        invoked: oneshot::Sender<Result<(), Error>>,
+        unary: crate::driver::Unary,
+    },
+}
+impl Reply {
+    pub fn is_closed(&self) -> bool {
+        match self {
+            Self::Stream(reply) => reply.is_closed(),
+            Self::Unary { invoked, .. } => invoked.is_closed(),
+        }
+    }
+    /// Reject the call before it is invoked.
+    pub fn fail(self, error: Error) {
+        match self {
+            Self::Stream(reply) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Unary { invoked, .. } => {
+                let _ = invoked.send(Err(error));
+            }
+        }
+    }
 }
 
 /// A cloneable handle to one connection. Clones queue RPCs; they do not multiplex.
@@ -411,6 +440,22 @@ impl Client {
         options: CallOptions,
     ) -> Result<RawStream, Error> {
         let path = path.into();
+        self.check_open(&path, &options)?;
+        let state = CallState::for_client(&self.owner.control);
+        let mut guard = OpenGuard {
+            state: state.clone(),
+            armed: true,
+        };
+        let (reply, receive) = oneshot::channel();
+        let result = self
+            .submit(path, options, &state, Reply::Stream(reply), receive)
+            .await;
+        if result.is_ok() {
+            guard.armed = false;
+        }
+        result
+    }
+    fn check_open(&self, path: &Bytes, options: &CallOptions) -> Result<(), Error> {
         if path.len() > self.max_message {
             return Err(Error::Configuration("RPC path limit exceeded"));
         }
@@ -428,12 +473,19 @@ impl Client {
         {
             return Err(Error::Deadline);
         }
-        let state = CallState::for_client(&self.owner.control);
-        let mut guard = OpenGuard {
-            state: state.clone(),
-            armed: true,
-        };
-        let (reply, receive) = oneshot::channel();
+        Ok(())
+    }
+    /// Queue a call and wait until the driver has flushed its Invoke. Until
+    /// then the caller's cancellation, deadline and connection drain apply
+    /// here; afterwards the driver enforces them.
+    async fn submit<R>(
+        &self,
+        path: Bytes,
+        options: CallOptions,
+        state: &Arc<CallState>,
+        reply: Reply,
+        receive: oneshot::Receiver<Result<R, Error>>,
+    ) -> Result<R, Error> {
         let deadline = options.deadline;
         let cancel = options.cancellation.clone();
         let wait_deadline = async move {
@@ -464,17 +516,13 @@ impl Client {
             });
             receive.await.map_err(|_| state.error())?
         };
-        let result = tokio::select! {
+        tokio::select! {
             biased;
             _=cancel.cancelled()=>Err(Error::Cancelled),
             _=&mut wait_deadline=>Err(Error::Deadline),
             _=self.owner.control.draining.cancelled()=>Err(Error::Shutdown),
             result=operation=>result,
-        };
-        if result.is_ok() {
-            guard.armed = false;
         }
-        result
     }
     /// Send one request, receive the first response and close the stream, as Go's
     /// Invoke does. Does not wait for peer EOF or inspect further responses.
@@ -486,27 +534,31 @@ impl Client {
         options: CallOptions,
         input: Bytes,
     ) -> Result<Bytes, Error> {
-        let mut stream = self.open(path, options).await?;
-        let sent = match stream.send(input).await {
-            Ok(()) => stream.close_send().await,
-            Err(e) => Err(e),
-        };
-        if let Err(e) = sent {
-            // A handler can fail before reading the request; its status
-            // explains the closed send side better than SendClosed does.
-            return Err(match stream.recv.lease.state.terminal.get() {
-                Some(Err(remote @ Error::Remote(_))) => remote.clone(),
-                _ => e,
-            });
+        let path = path.into();
+        self.check_open(&path, &options)?;
+        if input.len() > self.max_message {
+            return Err(Error::Configuration("message limit exceeded"));
         }
-        let message = stream
-            .recv()
-            .await?
-            .ok_or(Error::Protocol("missing unary response"))?;
-        // As in Go, Close is a no-op once the peer has ended the stream, but
+        let state = CallState::for_client(&self.owner.control);
+        // Dropping the call before the driver reports its result cancels it.
+        let mut guard = OpenGuard {
+            state: state.clone(),
+            armed: true,
+        };
+        let (invoked, receive_invoked) = oneshot::channel();
+        let (response, receive_response) = oneshot::channel();
+        let (close, receive_close) = oneshot::channel();
+        let (done, receive_done) = oneshot::channel();
+        let unary = crate::driver::Unary::new(input, response, receive_close, done);
+        let reply = Reply::Unary { invoked, unary };
+        self.submit(path, options, &state, reply, receive_invoked)
+            .await?;
+        let message = receive_response.await.map_err(|_| state.error())??;
+        // As Go does, Close is a no-op once the peer has ended the stream, but
         // a failed Close of a live stream fails the call.
-        stream.close().await?;
-        let _ = stream.finish().await;
+        let _ = close.send(());
+        receive_done.await.map_err(|_| state.error())??;
+        guard.armed = false;
         Ok(message)
     }
     /// Drain the active RPC within the configured grace and await transport drop.

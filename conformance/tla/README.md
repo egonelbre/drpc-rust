@@ -86,7 +86,7 @@ establishes an implementation bug.
 | Model | Rust code | Tests |
 |---|---|---|
 | `Submit`, `Reject`, `Admit`, `DropOpen` | `connection.rs`: `Client::open`, `OpenGuard::drop`; `driver.rs`: `poll_command` admission | `dropping_a_queued_open_does_not_consume_stream_id`, `dropping_activated_open_during_setup_destroys_transport` |
-| `BeginSend`, `Enqueue`, `DropSend`, `StartCommand` | `SendHalf::command`; `Driver::poll_command`; the oneshot reply does not own the accepted command | `dropped_operations_waiting_for_command_capacity_do_not_reach_the_peer`, `dropped_send_future_still_delivers_accepted_message` |
+| `BeginSend`, `Enqueue`, `DropSend`, `StartCommand` | `SendHalf::command`; `Driver::poll_command`; the oneshot reply does not own the accepted command; unary calls start theirs from `Unary::next` without a queue | `dropped_operations_waiting_for_command_capacity_do_not_reach_the_peer`, `dropped_send_future_still_delivers_accepted_message` |
 | `StartSetup`, `BeginFrame`, `EndFrame`, `Flushed` | `Driver::poll_command`, `Driver::poll_write`; `Transport::poll_write`; wire writer position | `open_waits_for_invoke_flush_after_metadata`, `terminal_results_do_not_release_a_pending_flush` |
 | `PeerTerminal`, `Terminal` | `Active::transition`, `Active::terminate`, `CallState::terminate` | `remote_terminal_during_flush_preserves_the_send_outcome`, terminal state fixtures |
 | `Cancel`, `WriteCancel`, `DiscardRemote` | `Driver::tick`; `Transport::can_discard_packet` | `grace_finishes_only_current_frame_then_sends_cancel_and_reuses`, `interrupted_message_flushes_its_prefix_before_reuse` |

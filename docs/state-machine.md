@@ -86,7 +86,8 @@ the driver keeps the operation. A receive consumes a message only when it
 returns it.
 
 Dropping open skips a queued request or cancels the active call. Dropping unary
-cancels its owned stream. Split halves can run in separate tasks; dropping the
+cancels its call. Unary has no stream or command queue: the driver writes its
+request, CloseSend and, once the caller has the response, Close. Split halves can run in separate tasks; dropping the
 last half cancels. A finish wait owns no call lifetime and can be dropped freely.
 Dropping only the send half does not send CloseSend; call `close_send` explicitly
 when the peer needs request EOF.

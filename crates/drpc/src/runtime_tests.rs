@@ -4570,3 +4570,164 @@ async fn teardown_replies_to_a_pending_close_before_publishing_finish() {
     .await
     .expect("teardown with a pending Close stalled");
 }
+
+#[tokio::test]
+async fn unary_dropped_after_its_response_keeps_the_connection() {
+    let _hang = hang_guard();
+    type Caller = Pin<Box<dyn std::future::Future<Output = Result<Bytes, Error>> + Send>>;
+    // Reads one byte at a time and, once armed, drops the unary caller while
+    // the driver is mid-read, so the driver sees the caller gone before its
+    // next pass rather than through a fresh wakeup.
+    struct DropCallerOnRead {
+        io: DuplexStream,
+        armed: Arc<AtomicBool>,
+        caller: Arc<Mutex<Option<Caller>>>,
+    }
+    impl AsyncRead for DropCallerOnRead {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let mut one = [0; 1];
+            let mut small = ReadBuf::new(&mut one);
+            let result = Pin::new(&mut self.io).poll_read(cx, &mut small);
+            if let Poll::Ready(Ok(())) = result {
+                buf.put_slice(small.filled());
+                if !small.filled().is_empty() && self.armed.load(Ordering::SeqCst) {
+                    drop(self.caller.lock().unwrap().take());
+                }
+            }
+            result
+        }
+    }
+    impl AsyncWrite for DropCallerOnRead {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            Pin::new(&mut self.io).poll_write(cx, bytes)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let (io, peer) = tokio::io::duplex(4096);
+        let armed = Arc::new(AtomicBool::new(false));
+        let caller: Arc<Mutex<Option<Caller>>> = Arc::new(Mutex::new(None));
+        let client = Client::attach(
+            DropCallerOnRead {
+                io,
+                armed: armed.clone(),
+                caller: caller.clone(),
+            },
+            ConnectionOptions {
+                soft_cancel: true,
+                ..ConnectionOptions::default()
+            },
+        )
+        .unwrap();
+        let calling = client.clone();
+        *caller.lock().unwrap() = Some(Box::pin(async move {
+            calling
+                .unary("/drop", CallOptions::default(), Bytes::from_static(b"hi"))
+                .await
+        }));
+        let poll_caller = || {
+            std::future::poll_fn(|cx| {
+                if let Some(call) = caller.lock().unwrap().as_mut() {
+                    let _ = call.as_mut().poll(cx);
+                }
+                Poll::Ready(())
+            })
+        };
+        poll_caller().await;
+        let mut peer = Peer::new(peer);
+        assert_eq!(peer.recv().await.kind, Kind::Invoke);
+        assert_eq!(peer.recv().await.kind, Kind::Message);
+        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        poll_caller().await;
+        armed.store(true, Ordering::SeqCst);
+        // A response and a second message arrive together.
+        peer.send(1, 1, Kind::Message, "first").await;
+        peer.send(1, 2, Kind::Message, "second").await;
+        // The dropped call is cancelled softly; the connection stays usable.
+        let mut io = peer.into_io();
+        tokio::spawn(async move {
+            let mut buf = [0; 256];
+            while io.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+        });
+        client.wait_idle().await.unwrap();
+        assert!(!client.is_closed());
+    })
+    .await
+    .expect("dropped unary caller stalled the connection");
+}
+
+#[tokio::test(start_paused = true)]
+async fn unary_reports_cancellation_that_cuts_its_request_short() {
+    let _hang = hang_guard();
+    for case in ["cancel", "deadline", "peer cancel"] {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            let (io, peer) = tokio::io::duplex(32);
+            let client = Client::attach(
+                io,
+                ConnectionOptions {
+                    soft_cancel: true,
+                    soft_cancel_grace: Duration::from_secs(5),
+                    split_size: 2,
+                    ..ConnectionOptions::default()
+                },
+            )
+            .unwrap();
+            let mut peer = Peer::new(peer);
+            let cancellation = Cancellation::new();
+            let options = CallOptions {
+                cancellation: cancellation.clone(),
+                deadline: (case == "deadline")
+                    .then(|| tokio::time::Instant::now() + Duration::from_millis(100)),
+                ..CallOptions::default()
+            };
+            let calling = client.clone();
+            let call = tokio::spawn(async move {
+                calling
+                    .unary("/cut", options, Bytes::from(vec![7; 1000]))
+                    .await
+            });
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            // The request's two-byte frames fill the pipe and stall.
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            match case {
+                "cancel" => cancellation.cancel(),
+                "deadline" => tokio::time::sleep(Duration::from_millis(100)).await,
+                _ => peer.send(1, 1, Kind::Cancel, Bytes::new()).await,
+            }
+            let mut io = peer.into_io();
+            tokio::spawn(async move {
+                let mut buf = [0; 256];
+                while io.read(&mut buf).await.is_ok_and(|n| n > 0) {}
+            });
+            let result = call.await.unwrap();
+            let expected = if case == "deadline" {
+                Error::Deadline
+            } else {
+                Error::Cancelled
+            };
+            assert_eq!(
+                format!("{result:?}"),
+                format!("{:?}", Err::<Bytes, _>(expected)),
+                "{case}"
+            );
+        })
+        .await
+        .expect("cut-short unary stalled");
+    }
+}

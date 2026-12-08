@@ -1,6 +1,6 @@
 use crate::{
     Error, Status,
-    connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream},
+    connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream, Reply},
     metadata,
     observe::{CancelOutcome, Event, Observer, Role, emit},
     transition::{self, Effect, Event as StreamEvent},
@@ -110,15 +110,143 @@ struct Server {
     idle: Option<Timer>,
     deferred: Option<Packet>,
 }
+/// Who learns that a call's Invoke has flushed.
+enum Opened {
+    Stream(oneshot::Sender<Result<RawStream, Error>>, RawStream),
+    Unary(oneshot::Sender<Result<(), Error>>),
+}
+impl Opened {
+    fn succeed(self) {
+        match self {
+            Self::Stream(reply, stream) => {
+                let _ = reply.send(Ok(stream));
+            }
+            Self::Unary(reply) => {
+                let _ = reply.send(Ok(()));
+            }
+        }
+    }
+    fn fail(self, error: Error) {
+        match self {
+            Self::Stream(reply, _) => {
+                let _ = reply.send(Err(error));
+            }
+            Self::Unary(reply) => {
+                let _ = reply.send(Err(error));
+            }
+        }
+    }
+}
+/// A unary call run by the driver, as Go's Invoke: send the request and
+/// CloseSend, hand the first response to the caller, then Close once the
+/// caller asks, unless the peer has ended the stream by then. The caller's
+/// turn in between keeps Go's timing, where a peer's prompt CloseSend usually
+/// arrives first. It needs no per-call command or message channels.
+pub(crate) struct Unary {
+    request: Option<Bytes>,
+    close_send: bool,
+    /// Taken when the first response is delivered; later ones are ignored.
+    response: Option<oneshot::Sender<Result<Bytes, Error>>>,
+    close: oneshot::Receiver<()>,
+    closing: bool,
+    /// What the request's or CloseSend's command reply would have carried.
+    send_error: Option<Error>,
+    /// What Close's command reply would have carried.
+    close_error: Option<Error>,
+    /// Close's result, sent once the call has finished.
+    done: oneshot::Sender<Result<(), Error>>,
+}
+impl Unary {
+    pub fn new(
+        request: Bytes,
+        response: oneshot::Sender<Result<Bytes, Error>>,
+        close: oneshot::Receiver<()>,
+        done: oneshot::Sender<Result<(), Error>>,
+    ) -> Self {
+        Self {
+            request: Some(request),
+            close_send: true,
+            response: Some(response),
+            close,
+            closing: false,
+            send_error: None,
+            close_error: None,
+            done,
+        }
+    }
+    fn next(&mut self, cx: &mut Context<'_>) -> Option<(Kind, Bytes)> {
+        if let Some(request) = self.request.take() {
+            return Some((Kind::Message, request));
+        }
+        if self.close_send {
+            self.close_send = false;
+            return Some((Kind::CloseSend, Bytes::new()));
+        }
+        if self.response.is_none() && !self.closing {
+            match Pin::new(&mut self.close).poll(cx) {
+                Poll::Pending => {}
+                // A oneshot must not be polled again once it has completed.
+                Poll::Ready(asked) => {
+                    self.closing = true;
+                    // A dropped caller's guard cancels the call instead.
+                    if asked.is_ok() {
+                        return Some((Kind::Close, Bytes::new()));
+                    }
+                }
+            }
+        }
+        None
+    }
+    /// Record the reply a stream caller's command would have received.
+    fn record(&mut self, kind: Kind, result: Result<(), Error>) {
+        if let Err(error) = result {
+            match kind {
+                Kind::Message | Kind::CloseSend => {
+                    self.send_error.get_or_insert(error);
+                }
+                Kind::Close => {
+                    self.close_error.get_or_insert(error);
+                }
+                _ => {}
+            }
+        }
+    }
+    /// Report results the way the stream-based unary did, from the replies
+    /// its commands would have received: a failed send, preferring the peer's
+    /// status; a request the ended stream never took; otherwise the receive
+    /// result. A CloseSend the ended stream never took was not an error.
+    fn finish(self, state: &CallState) {
+        if let Some(reply) = self.response {
+            let remote_or = |error: Error| match state.terminal.get() {
+                Some(Err(remote @ Error::Remote(_))) => remote.clone(),
+                _ => error,
+            };
+            let error = if let Some(error) = self.send_error {
+                remote_or(error)
+            } else if self.request.is_some() {
+                remote_or(state.send_error())
+            } else {
+                match state.receive_end.get() {
+                    Some(Ok(())) => Error::Protocol("missing unary response"),
+                    Some(Err(error)) => error.clone(),
+                    None => state.error(),
+                }
+            };
+            let _ = reply.send(Err(error));
+        }
+        let _ = self.done.send(self.close_error.map_or(Ok(()), Err));
+    }
+}
 struct Active {
     id: u64,
     observed_start: Option<Instant>,
     next_message: u64,
     state: Arc<CallState>,
-    commands: mpsc::Receiver<Command>,
+    commands: Option<mpsc::Receiver<Command>>,
     messages: Option<PollSender<Bytes>>,
     inbound: Option<Bytes>,
-    opened: Option<(oneshot::Sender<Result<RawStream, Error>>, RawStream)>,
+    opened: Option<Opened>,
+    unary: Option<Unary>,
     setup: Option<(Kind, Bytes)>,
     invoke: Option<Bytes>,
     invoked: bool,
@@ -144,17 +272,23 @@ impl Active {
         state: Arc<CallState>,
         path: &Bytes,
         role: Role,
-    ) -> Result<(Self, RawStream), Error> {
-        let (commands, receive_commands) = mpsc::channel(1);
-        let (messages, receive_messages) = mpsc::channel(1);
-        let stream = RawStream::new(
-            state.clone(),
-            driver.owner.upgrade().ok_or(Error::Closed)?,
-            commands,
-            receive_messages,
-            driver.options.max_message_size,
-            matches!(role, Role::Client),
-        );
+        unary: Option<Unary>,
+    ) -> Result<(Self, Option<RawStream>), Error> {
+        let (mut receive_commands, mut messages, mut stream) = (None, None, None);
+        if unary.is_none() {
+            let (commands, receive) = mpsc::channel(1);
+            let (send_messages, receive_messages) = mpsc::channel(1);
+            stream = Some(RawStream::new(
+                state.clone(),
+                driver.owner.upgrade().ok_or(Error::Closed)?,
+                commands,
+                receive_messages,
+                driver.options.max_message_size,
+                matches!(role, Role::Client),
+            ));
+            receive_commands = Some(receive);
+            messages = Some(PollSender::new(send_messages));
+        }
         #[cfg(feature = "stats")]
         {
             driver.transport.as_mut().ok_or(Error::Closed)?.stats = driver
@@ -190,9 +324,10 @@ impl Active {
                 next_message: 0,
                 state,
                 commands: receive_commands,
-                messages: Some(PollSender::new(messages)),
+                messages,
                 inbound: None,
                 opened: None,
+                unary,
                 setup: None,
                 invoke: None,
                 invoked: matches!(role, Role::Server),
@@ -306,6 +441,20 @@ impl Active {
             Effect::Ignore | Effect::Send | Effect::SendClosed | Effect::Deliver => {}
         }
         Ok(effect)
+    }
+    /// Answer a written command: its caller's reply, or for a unary call's
+    /// own commands, the error that reply would have carried.
+    fn reply(&mut self, pending: Pending, result: Result<(), Error>) {
+        match pending.reply {
+            Some(reply) => {
+                let _ = reply.send(result);
+            }
+            None => {
+                if let Some(unary) = &mut self.unary {
+                    unary.record(pending.kind, result);
+                }
+            }
+        }
     }
     fn send_result(&self, interrupted: bool, failure: Option<&Error>) -> Result<(), Error> {
         if self.remote_stop && matches!(self.state.terminal.get(), Some(Err(Error::Cancelled))) {
@@ -511,7 +660,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             ))));
             self.opens.close();
             while let Ok(open) = self.opens.try_recv() {
-                let _ = open.reply.send(Err(Error::Shutdown));
+                open.reply.fail(Error::Shutdown);
             }
         }
         if let Some(timer) = &mut self.shutdown_deadline
@@ -538,7 +687,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             fired = true;
             active.handler = None;
-            active.commands.close();
+            if let Some(commands) = &mut active.commands {
+                commands.close();
+            }
             let terminal = active.state.terminal.get().is_some();
             active.fatal |= result
                 .as_ref()
@@ -643,9 +794,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .discard_at_boundary(cancel.is_none())?;
             if let Some(reason) = cancel.as_ref()
                 && let Some(pending) = active.pending.take()
-                && let Some(reply) = pending.reply
             {
-                let _ = reply.send(Err(reason.clone()));
+                active.reply(pending, Err(reason.clone()));
             }
             if let Some(reason) = cancel {
                 let packet = active.packet(Kind::Cancel, Bytes::new())?;
@@ -673,6 +823,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
             if !active.state.finished.is_set() {
                 active.state.mark_finished();
+            }
+            if let Some(unary) = active.unary.take() {
+                unary.finish(&active.state);
             }
             // A handler may await stream completion during cleanup. Publish
             // it after I/O finishes, but keep the handler's slot until return.
@@ -711,11 +864,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 return Poll::Ready(Ok(()));
             }
             if open.options.cancellation.is_cancelled() {
-                let _ = open.reply.send(Err(Error::Cancelled));
+                open.reply.fail(Error::Cancelled);
                 return Poll::Ready(Ok(()));
             }
             if open.options.deadline.is_some_and(|d| d <= Instant::now()) {
-                let _ = open.reply.send(Err(Error::Deadline));
+                open.reply.fail(Error::Deadline);
                 return Poll::Ready(Ok(()));
             }
             let metadata = match metadata::encode_bounded(
@@ -724,7 +877,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             ) {
                 Ok(metadata) => metadata,
                 Err(error) => {
-                    let _ = open.reply.send(Err(error));
+                    open.reply.fail(error);
                     return Poll::Ready(Ok(()));
                 }
             };
@@ -732,14 +885,28 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .last_stream
                 .checked_add(1)
                 .ok_or(Error::Protocol("stream ID exhausted"))?;
-            let (mut active, stream) =
-                Active::new(self, self.last_stream, open.state, &open.path, Role::Client)?;
+            let (stream_reply, invoked, unary) = match open.reply {
+                Reply::Stream(reply) => (Some(reply), None, None),
+                Reply::Unary { invoked, unary } => (None, Some(invoked), Some(unary)),
+            };
+            let (mut active, stream) = Active::new(
+                self,
+                self.last_stream,
+                open.state,
+                &open.path,
+                Role::Client,
+                unary,
+            )?;
             let (setup, invoke) = if metadata.is_empty() {
                 (Some((Kind::Invoke, open.path)), None)
             } else {
                 (Some((Kind::InvokeMetadata, metadata)), Some(open.path))
             };
-            active.opened = Some((open.reply, stream));
+            active.opened = match (stream_reply, stream, invoked) {
+                (Some(reply), Some(stream), _) => Some(Opened::Stream(reply, stream)),
+                (_, _, Some(invoked)) => Some(Opened::Unary(invoked)),
+                _ => None,
+            };
             active.setup = setup;
             active.invoke = invoke;
             active.cancel = Some(Signal::new(Box::pin(
@@ -767,9 +934,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .as_ref()
             .is_some_and(|(kind, _)| matches!(kind, Kind::CloseSend | Kind::Error))
         {
-            match active.commands.poll_recv(cx) {
-                Poll::Ready(command) => command,
-                Poll::Pending => return Poll::Pending,
+            match active.commands.as_mut().map(|c| c.poll_recv(cx)) {
+                Some(Poll::Ready(command)) => command,
+                _ => return Poll::Pending,
             }
         } else {
             None
@@ -789,18 +956,28 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             self.transport()?.start(packet)?;
             return Poll::Ready(Ok(()));
         }
-        let command = if let Some(command) = queued {
-            command
+        let (kind, data, reply) = if let Some(command) = queued {
+            (command.kind, command.data, Some(command.reply))
+        } else if let Some(unary) = &mut active.unary {
+            match unary.next(cx) {
+                Some((kind, data)) => (kind, data, None),
+                None => return Poll::Pending,
+            }
         } else {
-            match active.commands.poll_recv(cx) {
-                Poll::Pending | Poll::Ready(None) => return Poll::Pending,
-                Poll::Ready(Some(c)) => c,
+            match active.commands.as_mut().map(|c| c.poll_recv(cx)) {
+                Some(Poll::Ready(Some(c))) => (c.kind, c.data, Some(c.reply)),
+                _ => return Poll::Pending,
+            }
+        };
+        let answer = |reply: Option<oneshot::Sender<Result<(), Error>>>, result| {
+            if let Some(reply) = reply {
+                let _ = reply.send(result);
             }
         };
         // Go's reader runs alongside its writer, so a stream end that already
         // arrived has usually been seen by the time Close is called, and Close
         // then writes nothing. Read what has arrived first to keep that order.
-        if command.kind == Kind::Close {
+        if kind == Kind::Close {
             for _ in 0..64 {
                 match self.poll_read(cx) {
                     Poll::Ready(Ok(())) => {}
@@ -810,29 +987,32 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
         }
         let Some(active) = self.active.as_mut() else {
-            let _ = command.reply.send(Ok(()));
+            answer(reply, Ok(()));
             return Poll::Ready(Ok(()));
         };
         if active.state.terminal.get().is_some() {
-            let _ = command.reply.send(Ok(()));
+            answer(reply, Ok(()));
             return Poll::Ready(Ok(()));
         }
-        match active.transition(StreamEvent::Local(command.kind), &command.data)? {
+        match active.transition(StreamEvent::Local(kind), &data)? {
             Effect::SendClosed => {
-                let _ = command.reply.send(Err(Error::SendClosed));
+                if let Some(unary) = &mut active.unary {
+                    unary.record(kind, Err(Error::SendClosed));
+                }
+                answer(reply, Err(Error::SendClosed));
                 return Poll::Ready(Ok(()));
             }
             Effect::Ignore => {
-                let _ = command.reply.send(Ok(()));
+                answer(reply, Ok(()));
                 return Poll::Ready(Ok(()));
             }
             _ => {}
         }
-        let packet = active.packet(command.kind, command.data)?;
+        let packet = active.packet(kind, data)?;
         active.pending = Some(Pending {
-            kind: command.kind,
+            kind,
             interrupted: false,
-            reply: Some(command.reply),
+            reply,
         });
         self.transport()?.start(packet)?;
         Poll::Ready(Ok(()))
@@ -862,15 +1042,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         }
                         Kind::Invoke => {
                             active.invoked = true;
-                            if let Some((reply, stream)) = active.opened.take() {
-                                let _ = reply.send(Ok(stream));
+                            if let Some(opened) = active.opened.take() {
+                                opened.succeed();
                             }
                         }
                         _ => {}
                     }
-                    if let Some(reply) = pending.reply {
-                        let _ = reply.send(active.send_result(pending.interrupted, None));
-                    }
+                    let result = active.send_result(pending.interrupted, None);
+                    active.reply(pending, result);
                 }
                 Poll::Ready(Ok(()))
             }
@@ -966,7 +1145,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             &packet.data,
         )? == Effect::Deliver
         {
-            active.inbound = Some(packet.data);
+            match &mut active.unary {
+                // Go's Invoke keeps the first response and ignores the rest.
+                Some(unary) => {
+                    if let Some(reply) = unary.response.take() {
+                        let _ = reply.send(Ok(packet.data));
+                    }
+                }
+                None => active.inbound = Some(packet.data),
+            }
         }
         Ok(())
     }
@@ -1001,7 +1188,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         // Calling the user's factory is inside the task, so synchronous panics
         // are handled by the same JoinHandle policy as async handler panics.
         let path = packet.data;
-        let (mut active, stream) = Active::new(self, packet.id.stream, state, &path, Role::Server)?;
+        let (mut active, stream) =
+            Active::new(self, packet.id.stream, state, &path, Role::Server, None)?;
+        let stream = stream.expect("server calls are streams");
         let draining = self.shutdown_deadline.is_some();
         let handler = tokio::spawn(async move {
             if draining {
@@ -1038,22 +1227,24 @@ impl<T> Drop for Driver<T> {
             if finishing {
                 active.state.terminate(Err(reason.clone()));
             }
-            if let Some((reply, _)) = active.opened.take() {
-                let _ = reply.send(Err(reason.clone()));
+            if let Some(opened) = active.opened.take() {
+                opened.fail(reason.clone());
             }
-            if let Some(pending) = active.pending.take()
-                && let Some(reply) = pending.reply
-            {
-                let _ = reply.send(active.send_result(pending.interrupted, Some(&reason)));
+            if let Some(pending) = active.pending.take() {
+                let result = active.send_result(pending.interrupted, Some(&reason));
+                active.reply(pending, result);
             }
             if finishing {
                 active.state.mark_finished();
+            }
+            if let Some(unary) = active.unary.take() {
+                unary.finish(&active.state);
             }
             active.report_finish(&mut self.options.observer);
         }
         self.opens.close();
         while let Ok(open) = self.opens.try_recv() {
-            let _ = open.reply.send(Err(reason.clone()));
+            open.reply.fail(reason.clone());
         }
         if self.started {
             emit(
