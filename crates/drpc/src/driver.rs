@@ -944,8 +944,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         if queued.is_none()
             && let Some((kind, data)) = active.setup.take()
         {
-            if matches!(kind, Kind::CloseSend | Kind::Error) {
-                active.transition(StreamEvent::Local(kind), &data)?;
+            if matches!(kind, Kind::CloseSend | Kind::Error)
+                && active.transition(StreamEvent::Local(kind), &data)? == Effect::Ignore
+            {
+                return Poll::Ready(Ok(()));
             }
             let packet = active.packet(kind, data)?;
             active.pending = Some(Pending {

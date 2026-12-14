@@ -1224,6 +1224,28 @@ async fn handler_completion_does_not_overtake_an_enqueued_send() {
 
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
+async fn handler_return_does_not_repeat_close_send() {
+    let mut mux = Mux::new();
+    mux.register("/half", |_, mut stream| async move {
+        stream.close_send().await.unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let (a, b) = tokio::io::duplex(128);
+    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+    let mut peer = Peer::new(a);
+    peer.send(1, 1, Kind::Invoke, "/half").await;
+    assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+    // Keep the request side open until the driver handles the return.
+    let packet = tokio::time::timeout(Duration::from_millis(100), peer.recv()).await;
+    assert!(packet.is_err(), "unexpected second packet: {packet:?}");
+    peer.send(1, 2, Kind::CloseSend, "").await;
+    drop(peer);
+    server.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
 async fn half_closed_handler_drains_requests_before_returning() {
     tokio::time::timeout(Duration::from_secs(1), async {
         let (done, mut completed) = tokio::sync::mpsc::channel(1);
