@@ -27,9 +27,14 @@ async fn shared_connection_races() {
         std::env::var("STRESS_SEED").map_or_else(|_| fastrand::u64(..), |s| s.parse().unwrap());
     let iterations = std::env::var("STRESS_ITERATIONS").map_or(32, |s| s.parse::<u64>().unwrap());
     assert!(iterations > 0);
+    // Check the recorder and observer on a connection that must serve
+    // every request before trying schedules that can end before Invoke.
+    timeout(Duration::from_secs(3), scenario(None))
+        .await
+        .expect("healthy connection stalled");
     for i in 0..iterations {
         let seed = seed.wrapping_add(i);
-        let result = timeout(Duration::from_secs(3), tokio::spawn(scenario(seed))).await;
+        let result = timeout(Duration::from_secs(3), tokio::spawn(scenario(Some(seed)))).await;
         assert!(
             matches!(result, Ok(Ok(()))),
             "STRESS_SEED={seed} STRESS_ITERATIONS=1: {result:?}"
@@ -94,7 +99,7 @@ impl AsyncWrite for Transport {
 
 // Each test packet fits in one frame. Teardown can truncate the last one.
 // Cancellation can skip the ID of an unsent packet.
-fn check_wire(mut bytes: &[u8]) {
+fn check_wire(mut bytes: &[u8]) -> u64 {
     let mut stream = 0;
     let mut message = 0;
     let mut previous = Kind::Reserved;
@@ -130,6 +135,7 @@ fn check_wire(mut bytes: &[u8]) {
         message = frame.id.message;
         bytes = &bytes[size..];
     }
+    stream
 }
 
 #[derive(Debug, Default)]
@@ -168,8 +174,9 @@ fn router() -> Arc<Mux> {
     Arc::new(mux)
 }
 
-async fn scenario(seed: u64) {
-    let mut rng = fastrand::Rng::with_seed(seed);
+async fn scenario(seed: Option<u64>) {
+    let healthy = seed.is_none();
+    let mut rng = fastrand::Rng::with_seed(seed.unwrap_or(0));
     let (io, peer) = tokio::io::duplex(rng.usize(4..=128));
     let calls = Arc::new(Calls::default());
     let mut server_options = ServerOptions::default();
@@ -181,7 +188,7 @@ async fn scenario(seed: u64) {
         io,
         wire: Vec::new(),
         dropped: Some(dropped),
-        limit: if rng.bool() {
+        limit: if !healthy && rng.bool() {
             rng.usize(0..=128)
         } else {
             usize::MAX
@@ -198,10 +205,16 @@ async fn scenario(seed: u64) {
     let mut tasks = JoinSet::new();
     for id in 1..=4 {
         let client = client.clone();
-        let path = PATHS[rng.usize(..PATHS.len())];
+        let (path, deadline, cancel_after) = if healthy {
+            ("/echo", Duration::from_secs(1), None)
+        } else {
+            (
+                PATHS[rng.usize(..PATHS.len())],
+                Duration::from_millis(rng.u64(2..=15)),
+                rng.bool().then(|| Duration::from_millis(rng.u64(0..=4))),
+            )
+        };
         let request = Bytes::from(vec![id; rng.usize(1..=64)]);
-        let deadline = Duration::from_millis(rng.u64(2..=15));
-        let cancel_after = rng.bool().then(|| Duration::from_millis(rng.u64(0..=4)));
         tasks.spawn(async move {
             let mut opts = CallOptions::default();
             opts.deadline = Some(Instant::now() + deadline);
@@ -220,6 +233,7 @@ async fn scenario(seed: u64) {
             .await
             .expect("call outlived its deadline");
             match result {
+                Err(error) if healthy => panic!("healthy call failed: {error:?}"),
                 Ok(reply) => {
                     assert!(matches!(path, "/echo" | "/late"));
                     assert_eq!(reply, request);
@@ -228,12 +242,14 @@ async fn scenario(seed: u64) {
                     assert_eq!(path, "/error");
                     assert_eq!(status, Status::new(77, "early"));
                 }
-                Err(Error::Cancelled | Error::Deadline | Error::Shutdown | Error::Closed) => {}
+                Err(Error::Cancelled) => assert!(cancel.is_cancelled() || client.is_closed()),
+                Err(Error::Closed | Error::Shutdown) => assert!(client.is_closed()),
+                Err(Error::Deadline) => {}
                 Err(error) => panic!("{path}: {error:?}"),
             }
         });
     }
-    if rng.bool() {
+    if !healthy && rng.bool() {
         sleep(Duration::from_millis(rng.u64(0..=6))).await;
     } else {
         while let Some(task) = tasks.join_next().await {
@@ -248,7 +264,7 @@ async fn scenario(seed: u64) {
         ),
         "{result:?}"
     );
-    check_wire(
+    let invokes = check_wire(
         &recording
             .try_recv()
             .expect("transport still live after shutdown"),
@@ -256,7 +272,13 @@ async fn scenario(seed: u64) {
     while let Some(task) = tasks.join_next().await {
         task.unwrap();
     }
-    match server.await.unwrap() {
+    let server_result = server.await.unwrap();
+    if healthy {
+        assert!(result.is_ok() && server_result.is_ok());
+        assert_eq!(invokes, 4);
+        assert_eq!(calls.0.lock().unwrap().len(), 8);
+    }
+    match server_result {
         Ok(()) | Err(Error::Protocol("truncated packet")) => {}
         Err(Error::Transport(e)) if e.kind() == io::ErrorKind::BrokenPipe => {}
         Err(error) => panic!("server: {error:?}"),
