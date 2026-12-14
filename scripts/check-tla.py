@@ -22,7 +22,10 @@ CASES = {
     "stalled-flush": {"StallAt": "flush", "Responds": False},
     "responsive-no-deadlines": {"Timeouts": False},
 }
+STALLED_SERVER = {"Calls": 1, "Backpressure": True, "StallWrites": True,
+                  "HandlersReturn": False, "Drains": True}
 SERVER_CASES = {
+    "server-stalled-io": STALLED_SERVER,
     "server": {},
     "server-shutdown": {"Drains": True},
     "server-stuck-handlers": {"HandlersReturn": False, "Drains": True},
@@ -44,6 +47,9 @@ MUTATIONS = {
                                "Temporal property EventuallyDone was violated"),
 }
 SERVER_MUTATIONS = {
+    "server-repeat-close-send": ({"RepeatCloseSend": True}, "Invariant OneCloseSend is violated"),
+    "server-wait-for-io": ({**STALLED_SERVER, "WaitForIO": True},
+                           "Temporal property EventuallyDone was violated"),
     "server-abort-on-terminal": ({"AbortOnTerminal": True},
                                  "Invariant HandlerRunsToCompletion is violated"),
     "server-release-before-return": ({"WaitForReturn": False, "Calls": 2},

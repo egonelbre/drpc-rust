@@ -1190,6 +1190,57 @@ async fn server_shutdown_aborts_a_wedged_handler() {
 }
 
 #[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn shutdown_interrupts_blocked_delivery_and_write() {
+    let _hang = hang_guard();
+    let mut mux = Mux::new();
+    mux.register("/blocked", |_, mut stream| async move {
+        stream.send(Bytes::from_static(b"reply")).await.unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let shutdown = Cancellation::new();
+    let gate = Gate::new();
+    gate.allow(0);
+    // The pipe holds exactly one empty packet with small IDs.
+    let (io, peer) = tokio::io::duplex(4);
+    let server = tokio::spawn(serve_connection(
+        Gated {
+            io,
+            gate: gate.clone(),
+        },
+        Arc::new(mux),
+        ServerOptions {
+            connection: ConnectionOptions {
+                shutdown_grace: Duration::from_millis(5),
+                ..Default::default()
+            },
+            shutdown: shutdown.clone(),
+        },
+    ));
+    let mut peer = Peer::new(peer);
+    peer.send(1, 1, Kind::Invoke, "/blocked").await;
+    gate.blocked.notified().await;
+    // The first message fills the queue. The second blocks delivery, so
+    // Cancel stays in the pipe even though the handler is still sending.
+    peer.send(1, 2, Kind::Message, "").await;
+    peer.send(1, 3, Kind::Message, "").await;
+    peer.send(1, 4, Kind::Cancel, "").await;
+    assert!(
+        tokio::time::timeout(Duration::from_millis(1), peer.io.write(&[0]))
+            .await
+            .is_err()
+    );
+    shutdown.cancel();
+    tokio::time::timeout(Duration::from_secs(1), server)
+        .await
+        .expect("shutdown waited for peer I/O")
+        .unwrap()
+        .unwrap();
+    assert!(gate.dropped.load(Ordering::SeqCst));
+}
+
+#[cfg(feature = "server")]
 #[tokio::test]
 async fn handler_completion_does_not_overtake_an_enqueued_send() {
     let _hang = hang_guard();

@@ -5,7 +5,8 @@ EXTENDS Naturals, FiniteSets
 \* See README.md for the implementation mapping and excluded behavior.
 CONSTANTS Calls, Responds, HandlersReturn, Drains,
           AbortOnTerminal, WaitForReturn, AcceptedFirst, PanicFatal,
-          EndedReplies, FinishBeforeReturn, GraceAbort
+          EndedReplies, FinishBeforeReturn, GraceAbort, RepeatCloseSend,
+          Backpressure, StallWrites, WaitForIO
 VARIABLE s
 Ids == 1..Calls
 \* Terminal results only matter as success, failure or none here.
@@ -20,7 +21,7 @@ EmptyCall == [status |-> "new", pc |-> "none", used |-> FALSE, cmd |-> "none",
               recvClosed |-> FALSE, auto |-> "none", autoState |-> "none",
               finished |-> FALSE]
 Init == s = [calls |-> [i \in Ids |-> EmptyCall], active |-> 0,
-             pending |-> "none", fatal |-> FALSE, live |-> TRUE,
+             pending |-> "none", delivery |-> "none", fatal |-> FALSE, live |-> TRUE,
              stopped |-> FALSE, draining |-> FALSE]
 
 Terminal(x, i, why) ==
@@ -38,13 +39,13 @@ Running(c) == c.pc \in {"run", "wait", "await"}
 \* Peer. An Invoke for a newer stream interrupts the active call and waits for
 \* its slot. Peer actions are always possible; Responds only adds fairness.
 PeerInvoke(i) ==
-    /\ ~s.stopped /\ s.calls[i].status = "new"
+    /\ ~s.stopped /\ s.delivery /= "blocked" /\ s.calls[i].status = "new"
     /\ \A j \in 1..(i-1): s.calls[j].status /= "new"
     /\ LET x == IF s.active /= 0 THEN Terminal(s, s.active, "ended") ELSE s
        IN s' = [x EXCEPT !.calls[i].status = "invoked"]
 PeerTerminal(k) ==
     LET i == s.active IN
-    /\ ~s.stopped /\ i /= 0 /\ s.calls[i].term = "none"
+    /\ ~s.stopped /\ i /= 0 /\ s.calls[i].term = "none" /\ s.delivery /= "blocked"
     /\ CASE k = "closesend" ->
               /\ ~s.calls[i].recvClosed
               /\ s' = IF s.calls[i].sendClosed
@@ -52,6 +53,16 @@ PeerTerminal(k) ==
                       ELSE [s EXCEPT !.calls[i].recvClosed = TRUE]
          [] k = "close" -> s' = Terminal(s, i, "ended")
          [] k = "cancel" -> s' = Terminal([s EXCEPT !.calls[i].sendClosed = TRUE], i, "ended")
+\* One unread request fills the receive queue and the next blocks delivery.
+\* A peer Cancel or newer Invoke cannot pass it. Local shutdown still can.
+BlockDelivery ==
+    /\ Backpressure /\ ~s.stopped /\ s.active = 1 /\ s.delivery = "none"
+    /\ s.calls[1].term = "none" /\ ~s.calls[1].recvClosed /\ Running(s.calls[1])
+    /\ s' = [s EXCEPT !.delivery = "blocked"]
+DeliveryDone ==
+    /\ ~s.stopped /\ s.delivery = "blocked"
+    /\ s.calls[1].pc \in {"run", "returned", "aborted"}
+    /\ s' = [s EXCEPT !.delivery = "done"]
 TransportError == ~s.stopped /\ s' = Stop(s)
 Drain == ~s.stopped /\ ~s.draining /\ s' = [s EXCEPT !.draining = TRUE]
 
@@ -107,11 +118,13 @@ StartAuto ==
     /\ ~s.stopped /\ i /= 0 /\ s.pending = "none"
     /\ s.calls[i].term = "none" /\ s.calls[i].autoState = "queued"
     /\ s.calls[i].cmdState /= "queued" \/ ~AcceptedFirst
-    /\ s' = CloseLocal([s EXCEPT !.calls[i].autoState = "pending", !.pending = "auto"],
-                       i, s.calls[i].auto)
+    /\ s' = IF ~RepeatCloseSend /\ s.calls[i].auto = "closesend" /\ s.calls[i].sendClosed
+            THEN [s EXCEPT !.calls[i].autoState = "skipped"]
+            ELSE CloseLocal([s EXCEPT !.calls[i].autoState = "pending", !.pending = "auto"],
+                            i, s.calls[i].auto)
 Flushed ==
     LET i == s.active IN
-    /\ ~s.stopped /\ s.pending /= "none"
+    /\ ~StallWrites /\ ~s.stopped /\ s.pending /= "none"
     /\ s' = [s EXCEPT !.pending = "none",
              !.calls[i].cmdState = IF s.pending = "cmd" THEN "done" ELSE @,
              !.calls[i].autoState = IF s.pending = "auto" THEN "done" ELSE @]
@@ -130,13 +143,13 @@ Join ==
 Finish ==
     LET i == s.active IN
     /\ ~s.stopped /\ i /= 0 /\ s.calls[i].term /= "none" /\ s.pending = "none"
-    /\ ~s.calls[i].finished /\ ~(s.fatal /\ PanicFatal)
+    /\ s.delivery /= "blocked" /\ ~s.calls[i].finished /\ ~(s.fatal /\ PanicFatal)
     /\ s.calls[i].joined \/ FinishBeforeReturn
     /\ s' = [s EXCEPT !.calls[i].finished = TRUE]
 Fatal ==
     LET i == s.active IN
     /\ ~s.stopped /\ PanicFatal /\ s.fatal /\ i /= 0
-    /\ s.calls[i].term /= "none" /\ s.pending = "none"
+    /\ s.calls[i].term /= "none" /\ s.pending = "none" /\ s.delivery /= "blocked"
     /\ s' = Stop(s)
 \* The connection admits the next call only after the handler returns.
 Release ==
@@ -148,10 +161,11 @@ Release ==
 StopIdle == ~s.stopped /\ s.draining /\ s.active = 0 /\ s' = Stop(s)
 GraceExpire ==
     /\ GraceAbort /\ ~s.stopped /\ s.draining /\ s.active /= 0
+    /\ ~WaitForIO \/ s.delivery /= "blocked" \/ s.pending = "none"
     /\ s' = Stop(s)
 DropTransport ==
     /\ s.stopped /\ s.live
-    /\ s' = [s EXCEPT !.live = FALSE, !.pending = "none"]
+    /\ s' = [s EXCEPT !.live = FALSE, !.pending = "none", !.delivery = "none"]
 \* Teardown aborts a running handler only after dropping the transport.
 AbortHandler ==
     LET i == s.active IN
@@ -176,7 +190,7 @@ Next ==
         \/ \E k \in Commands: HCommand(i, k)
         \/ \E r \in Returns: HReturn(i, r)
     \/ \E k \in Peer: PeerTerminal(k)
-    \/ TransportError \/ Drain
+    \/ BlockDelivery \/ DeliveryDone \/ TransportError \/ Drain
     \/ StartCommand \/ StartAuto \/ Flushed \/ Join \/ Finish \/ Fatal \/ Release
     \/ StopIdle \/ GraceExpire \/ DropTransport \/ AbortHandler \/ FinishStopped
     \/ (Done /\ UNCHANGED s)
@@ -194,11 +208,12 @@ Fair ==
     /\ Drains => WF_s(Drain)
     /\ WF_s(StartCommand) /\ WF_s(StartAuto) /\ WF_s(Flushed) /\ WF_s(Join)
     /\ WF_s(Finish) /\ WF_s(Fatal) /\ WF_s(Release) /\ WF_s(StopIdle)
-    /\ WF_s(GraceExpire) /\ WF_s(DropTransport) /\ WF_s(AbortHandler)
+    /\ WF_s(DeliveryDone) /\ WF_s(GraceExpire) /\ WF_s(DropTransport) /\ WF_s(AbortHandler)
     /\ WF_s(FinishStopped)
 Spec == Init /\ [][Next]_s /\ Fair
 
 TypeOK ==
+    /\ s.delivery \in {"none", "blocked", "done"}
     /\ s.active \in 0..Calls /\ s.pending \in {"none", "cmd", "auto"}
     /\ \A i \in Ids:
         /\ s.calls[i].status \in {"new", "invoked", "active", "released"}
@@ -208,7 +223,7 @@ TypeOK ==
         /\ s.calls[i].result \in Returns \cup {"none"}
         /\ s.calls[i].term \in Results
         /\ s.calls[i].auto \in {"none", "closesend", "error"}
-        /\ s.calls[i].autoState \in {"none", "queued", "pending", "done"}
+        /\ s.calls[i].autoState \in {"none", "queued", "pending", "done", "skipped"}
 \* Only teardown aborts a handler, and only after the transport is gone.
 HandlerRunsToCompletion == \A i \in Ids: s.calls[i].pc = "aborted" => ~s.live
 \* At most one handler has started and not yet returned.
@@ -218,6 +233,11 @@ OneHandler == \A i, j \in Ids:
 \* The automatic terminal packet never overtakes accepted handler output.
 AcceptedBeforeAuto == \A i \in Ids:
     s.calls[i].autoState \in {"pending", "done"} => s.calls[i].cmdState /= "queued"
+\* A successful return cannot repeat an explicit half-close.
+OneCloseSend == \A i \in Ids:
+    LET c == s.calls[i] IN
+    c.cmd = "closesend" /\ c.cmdState = "done" /\ c.auto = "closesend"
+    => c.autoState \notin {"pending", "done"}
 \* No handler starts after an earlier handler's panic was observed.
 PanicStops == \A i, j \in Ids:
     i < j /\ s.calls[i].result = "panic" /\ s.calls[i].joined => s.calls[j].pc = "none"

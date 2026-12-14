@@ -25,7 +25,7 @@ timeout, adjustable with `--timeout`. Logs and counterexamples go to
 
 ## Checks
 
-The runner checks eleven configurations and sixteen broken variants across both
+The runner checks twelve configurations and eighteen broken variants across both
 models. Positive cases must finish exploration without an error. Each broken
 variant must fail its named property; a timeout, syntax error or unrelated
 failure does not count.
@@ -58,16 +58,21 @@ counterexample must reach that flush.
 | `HandlerRunsToCompletion` | Abort a handler only after teardown drops the transport |
 | `OneHandler` | Start the next handler only after the previous one returns |
 | `AcceptedBeforeAuto` | Write accepted handler output before the automatic CloseSend or Error |
+| `OneCloseSend` | Skip automatic CloseSend after an explicit half-close |
 | `PanicStops` | Start no handler after an earlier handler's panic was observed |
 | `EventuallyDone` | Eventually return or abort every handler and release or tear down every call |
 
 The configurations vary fairness: a peer that never ends the call, handlers
 that never return, and server shutdown. With handlers that never return, only
-the shutdown grace abort finishes them. Each broken variant reintroduces a
-fault this runtime had or could regress to:
+the shutdown grace abort finishes them. In `server-stalled-io`, an unread
+request can block delivery and hide a peer Cancel while the handler waits
+for a write that never flushes. Local shutdown must still finish after grace
+expires. The broken variants check for regressions in these rules.
 
 | Variant | Fault | Fails |
 |---|---|---|
+| `server-repeat-close-send` | Write an automatic CloseSend after an explicit one | `OneCloseSend` |
+| `server-wait-for-io` | Delay grace expiry while both delivery and writing are blocked | `EventuallyDone` |
 | `server-abort-on-terminal` | Abort the handler once its stream is terminal | `HandlerRunsToCompletion` |
 | `server-release-before-return` | Admit the next call before the handler returns | `OneHandler` |
 | `server-auto-before-accepted` | Send the automatic terminal before accepted output | `AcceptedBeforeAuto` |
@@ -100,7 +105,8 @@ Server model:
 |---|---|---|
 | `PeerInvoke`, `Accept` | `Driver::handle` interrupts the active call and defers the Invoke; `Driver::accept` spawns the handler | `newer_invoke_waits_for_interrupted_handler_cleanup` |
 | `HCommand`, `HReplied`, `HDrop`, `EndedReply` | `SendHalf::command` checks for a terminal stream, enqueues and waits for the reply or `finished` | `commands_queued_before_a_peer_terminal_are_answered` |
-| `StartCommand`, `StartAuto`, `Flushed` | `Driver::poll_command`; accepted commands precede the handler's automatic CloseSend or Error | `handler_completion_does_not_overtake_an_enqueued_send` |
+| `StartCommand`, `StartAuto`, `Flushed` | `Driver::poll_command`; accepted commands precede the handler's automatic CloseSend or Error | `handler_completion_does_not_overtake_an_enqueued_send`, `handler_return_does_not_repeat_close_send` |
+| `BlockDelivery`, `DeliveryDone` | `Driver::poll_read` holds a packet until the handler receives or drops its receiver | `shutdown_interrupts_blocked_delivery_and_write` |
 | `Join`, `Fatal` | `Driver::tick` handler completion; panics and aborts before terminal set `fatal` | `handler_panic_reports_status_and_closes_connection`, `handler_cleanup_panic_after_terminal_still_closes_connection` |
 | `HAwait`, `HAwaitDone`, `Finish`, `Release` | `Driver::tick` marks the call finished after I/O drains and keeps the slot until the handler returns | `handler_finish_waits_for_io_but_not_its_own_return`, `terminal_handler_can_await_cleanup` |
 | `Drain`, `StopIdle`, `GraceExpire` | `shutdown_deadline` in `Driver::tick`; draining Invokes get an immediate error | `draining_server_rejects_new_invoke_without_running_handler`, `server_shutdown_aborts_a_wedged_handler` |
@@ -147,8 +153,9 @@ limits are outside the driver model.
 The server model has one handler command or one cleanup wait, on the first
 call only; later calls start and return, which covers slot handoff,
 interruption and panics. Peer Error and Cancel are one action, and terminal
-results are reduced to success or failure. Received messages, write stalls
-and partial frames are omitted; the client model covers frame boundaries.
+results are reduced to success or failure. The stalled case models one blocked
+delivery on the first call and disables flush completion. It omits queue contents,
+payloads and partial frames. The client model covers frame boundaries.
 A handler that awaits completion before its stream is terminal is an
 application deadlock and is not modeled. Atomic ordering is not modeled.
 Rust trace replay is not implemented.
