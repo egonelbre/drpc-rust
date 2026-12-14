@@ -100,11 +100,22 @@ both normal and HTTP bindings with warnings denied and compare source snapshots.
 ## Stress tests and models
 
 ```sh
-cargo test -p drpc-conformance --test stress --release -- --ignored
+STRESS_ITERATIONS=3000 cargo test -p drpc-conformance --test stress --release -- --include-ignored
 cargo bench -p drpc-conformance --bench resources
 ```
 
-The stress test runs one million calls over 100 connections. The resource test
+`shared_connection_races` runs 32 scenarios by default. Each races four
+callers on a single connection with deadlines, cancellation, stalled writes,
+resets and shutdown. It checks reply identity, packet order, server call
+completion and transport drop before shutdown returns. The scheduled job
+runs 3,000 scenarios. Replay the inputs from a failure using its printed seed.
+Task scheduling can still vary.
+
+```sh
+STRESS_SEED=42 STRESS_ITERATIONS=1 cargo test -p drpc-conformance --test stress shared_connection_races
+```
+
+The ignored stress test runs one million calls over 100 connections. The resource test
 measures 10,000 TCP connections after warmup, with orderly shutdown, disconnects,
 soft cancellation and handler deadlines. It checks task completion, allocations,
 resident memory and OS handles. See [performance](../docs/performance.md) for

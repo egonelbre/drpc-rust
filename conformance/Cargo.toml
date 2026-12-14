@@ -11,6 +11,7 @@ publish = false
 ignored = ["prost", "prost-types", "pbjson"]
 
 [dev-dependencies]
+fastrand = "2"
 base64 = "0.23.1"
 http = "1"
 http-body = "1"

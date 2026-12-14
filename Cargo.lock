@@ -380,6 +380,7 @@ dependencies = [
  "drpc-http",
  "drpc-migrate",
  "drpc-pool",
+ "fastrand",
  "http",
  "http-body",
  "hyper",

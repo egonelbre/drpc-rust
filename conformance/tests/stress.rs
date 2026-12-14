@@ -1,5 +1,8 @@
 //! Concurrent RPC, transport and shutdown stress tests.
 
+#[path = "support/shared.rs"]
+mod shared;
+
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, ServerOptions, serve_connection};
 use drpc_conformance::fixture::raw_router;
