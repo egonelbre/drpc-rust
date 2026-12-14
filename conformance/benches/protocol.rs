@@ -39,13 +39,31 @@ fn time_spawned(runtime: &Runtime, batch: impl Future<Output = ()> + Send + 'sta
         }))
         .unwrap()
 }
-fn time_unary(runtime: &Runtime, client: &Client, input: &Bytes, iters: u64) -> Duration {
+
+fn unary_options(metadata: bool) -> CallOptions {
+    let mut options = CallOptions::default();
+    if metadata {
+        options.metadata.insert(
+            Bytes::from_static(b"trace-id"),
+            Bytes::from_static(b"0123456789abcdef"),
+        );
+    }
+    options
+}
+
+fn time_unary(
+    runtime: &Runtime,
+    client: &Client,
+    input: &Bytes,
+    metadata: bool,
+    iters: u64,
+) -> Duration {
     let (client, input) = (client.clone(), input.clone());
     time_spawned(runtime, async move {
         for _ in 0..iters {
             black_box(
                 client
-                    .unary("/echo", CallOptions::default(), input.clone())
+                    .unary("/echo", unary_options(metadata), input.clone())
                     .await
                     .unwrap(),
             );
@@ -133,19 +151,26 @@ async fn connect(tcp: bool) -> (Client, JoinHandle<Result<(), drpc::Error>>) {
 /// Unary, streaming and cancellation benchmarks over both transports, named
 /// with `suffix` after the transport.
 fn rpc_benchmarks(c: &mut Criterion, runtime: &Runtime, suffix: &str) {
-    let input = Bytes::from_static(&PAYLOAD[..1024]);
     for (tcp, transport) in [(false, "duplex"), (true, "tcp")] {
         let transport = format!("{transport}{suffix}");
         let (client, server) = runtime.block_on(connect(tcp));
-        assert_eq!(
-            runtime
-                .block_on(client.unary("/echo", CallOptions::default(), input.clone()))
-                .unwrap(),
-            input
-        );
-        c.bench_function(&format!("unary_{transport}_1k"), |b| {
-            b.iter_custom(|iters| time_unary(runtime, &client, &input, iters))
-        });
+        let small = Bytes::from_static(&PAYLOAD[..1024]);
+        for (case, input, metadata) in [
+            ("1k", small.clone(), false),
+            ("1k_metadata", small, true),
+            ("60k", Bytes::from_static(&PAYLOAD[..60 * 1024]), false),
+            ("1m", Bytes::from(vec![42; 1024 * 1024]), false),
+        ] {
+            assert_eq!(
+                runtime
+                    .block_on(client.unary("/echo", unary_options(metadata), input.clone()))
+                    .unwrap(),
+                input
+            );
+            c.bench_function(&format!("unary_{transport}_{case}"), |b| {
+                b.iter_custom(|iters| time_unary(runtime, &client, &input, metadata, iters))
+            });
+        }
         stream_benchmarks(c, runtime, &client, &transport);
         runtime.block_on(async {
             client.shutdown().await.unwrap();

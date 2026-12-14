@@ -26,6 +26,12 @@ Protocol benchmarks run on a current-thread runtime and again, with an `_mt`
 suffix, on a two-worker multi-thread runtime. Go runs client and server
 goroutines on separate cores, so the `_mt` results are its closer match.
 
+Unary benchmarks echo raw bytes over duplex and loopback TCP. Compare
+`1k` with `1k_metadata` to measure the cost of constructing and sending
+one `trace-id` entry and decoding it on the server. The `60k` case fits
+in one default 64 KiB frame and `1m` spans 16 frames. Each case checks
+the echoed payload before timing.
+
 ## Allocation checks
 
 The benchmarks assert these limits:
