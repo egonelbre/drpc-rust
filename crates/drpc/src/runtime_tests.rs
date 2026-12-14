@@ -4512,7 +4512,7 @@ async fn cancellation_is_seen_while_the_driver_never_idles() {
 }
 
 #[tokio::test]
-async fn unary_reports_a_failed_close_of_a_live_stream_like_go() {
+async fn unary_reports_a_failed_close_of_a_live_stream() {
     // Fails every write once `.1` is set, while reads keep working.
     struct FailWrites(DuplexStream, Arc<std::sync::atomic::AtomicBool>);
     impl AsyncRead for FailWrites {
@@ -4570,7 +4570,7 @@ async fn unary_reports_a_failed_close_of_a_live_stream_like_go() {
         if ended {
             assert_eq!(result.unwrap(), "response");
         } else {
-            // Go's Invoke combines the failed Close into its result.
+            // The pinned Go Invoke combines the failed Close into its result.
             assert!(
                 matches!(&result, Err(Error::Transport(e)) if e.kind() == std::io::ErrorKind::BrokenPipe),
                 "{result:?}"

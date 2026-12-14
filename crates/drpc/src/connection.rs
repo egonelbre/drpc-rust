@@ -524,9 +524,10 @@ impl Client {
             result=operation=>result,
         }
     }
-    /// Send one request, receive the first response and close the stream, as Go's
-    /// Invoke does. Does not wait for peer EOF or inspect further responses.
-    /// Waits for local I/O cleanup before returning the response.
+    /// Send one request, receive the first response and close the stream.
+    /// Does not wait for peer EOF or inspect further responses.
+    /// Waits for local I/O cleanup before returning the response. If the
+    /// stream is still live and Close fails, the call returns that error.
     /// Dropping the future cancels its stream; accepted sends remain driver-owned.
     pub async fn unary(
         &self,
@@ -554,8 +555,7 @@ impl Client {
         self.submit(path, options, &state, reply, receive_invoked)
             .await?;
         let message = receive_response.await.map_err(|_| state.error())??;
-        // As Go does, Close is a no-op once the peer has ended the stream, but
-        // a failed Close of a live stream fails the call.
+        // Close is a no-op once the peer has ended the stream.
         let _ = close.send(());
         receive_done.await.map_err(|_| state.error())??;
         guard.armed = false;

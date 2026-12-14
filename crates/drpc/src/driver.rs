@@ -137,11 +137,11 @@ impl Opened {
         }
     }
 }
-/// A unary call run by the driver, as Go's Invoke: send the request and
-/// CloseSend, hand the first response to the caller, then Close once the
-/// caller asks, unless the peer has ended the stream by then. The caller's
-/// turn in between keeps Go's timing, where a peer's prompt CloseSend usually
-/// arrives first. It needs no per-call command or message channels.
+/// A unary call run by the driver, as in the pinned Go Invoke.
+/// Send the request and CloseSend, hand the first response to the caller,
+/// then Close once the caller asks, unless the peer has ended the stream.
+/// The caller's turn gives the driver time to see a prompt peer CloseSend.
+/// Unary needs no per-call command or message channels.
 pub(crate) struct Unary {
     request: Option<Bytes>,
     close_send: bool,

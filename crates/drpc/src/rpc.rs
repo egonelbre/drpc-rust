@@ -56,7 +56,7 @@ pub trait RpcConnection: Clone + Send + Sync {
         options: CallOptions,
     ) -> impl Future<Output = Result<Self::Stream, Error>> + Send;
     /// Send one request, receive the first response and close the stream.
-    /// Wait for local cleanup without requiring peer EOF, as Go's Invoke does.
+    /// Wait for local cleanup without requiring peer EOF.
     /// Dropping the future cancels the call without abandoning transport I/O.
     fn unary(
         &self,
