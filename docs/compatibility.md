@@ -17,8 +17,8 @@ Unary and generated client-streaming `finish()` close their owned stream
 and wait for local I/O cleanup, including pool return, without requiring
 peer EOF.
 
-The Go `perf` branch reviewed through `5fc1967` can defer Close after a
-successful Invoke until the next flush or a timer fires. A peer CloseSend
+On the Go `perf` branch, a successful `drpcconn.Conn.Invoke` can defer
+Close until the next flush or a timer fires. A peer CloseSend
 can make that write unnecessary. If the deferred write fails, the caller
 may already have its response. Rust reads available packets before Close
 and waits for any remaining Close write and flush. This keeps failures
