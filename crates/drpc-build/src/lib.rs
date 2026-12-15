@@ -19,6 +19,8 @@
 //! server-streaming HTTP; that generated code also requires `drpc-http` and a
 //! message-specific JSON codec. The default generator adds no HTTP dependency.
 #![forbid(unsafe_code)]
+use prost_build::{Module, Service};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 mod generate;
 pub use generate::{generate_service, generate_service_with_http};
@@ -26,38 +28,34 @@ pub use generate::{generate_service, generate_service_with_http};
 /// A Prost service generator. Message generation remains owned by Prost.
 #[derive(Default)]
 pub struct ServiceGenerator {
-    pending: Vec<prost_build::Service>,
+    pending: HashMap<Module, Vec<Service>>,
     http: bool,
 }
 impl prost_build::ServiceGenerator for ServiceGenerator {
-    fn generate(&mut self, service: prost_build::Service, _buffer: &mut String) {
-        self.pending.push(service);
+    fn generate(&mut self, service: Service, _buffer: &mut String) {
+        // Prost finalizes once per Rust module, even when several proto
+        // packages map to it. Keep the original package on each service.
+        let module = Module::from_protobuf_package_name(&service.package);
+        self.pending.entry(module).or_default().push(service);
     }
     fn finalize_package(&mut self, package: &str, buffer: &mut String) {
-        finalize_package(&mut self.pending, package, buffer, self.http);
+        let module = Module::from_protobuf_package_name(package);
+        if let Some(services) = self.pending.remove(&module) {
+            write_services(&services, buffer, self.http);
+        }
     }
 }
-// Services are generated once the whole package is known, so their module
-// names can avoid each other and the modules Prost emits for nested messages
-// in any file of the package.
-fn finalize_package(
-    pending: &mut Vec<prost_build::Service>,
-    package: &str,
-    buffer: &mut String,
-    http: bool,
-) {
-    let mut modules: std::collections::HashSet<String> = buffer
+// The package buffer includes nested messages but not child packages.
+// Prost declares those separately in its include file, after this hook runs.
+fn write_services(services: &[Service], buffer: &mut String, http: bool) {
+    let mut modules: HashSet<String> = buffer
         .lines()
         .filter_map(|line| line.strip_prefix("pub mod "))
         .filter_map(|rest| rest.split([' ', '{']).next())
         .map(str::to_string)
         .collect();
-    let (services, rest) = std::mem::take(pending)
-        .into_iter()
-        .partition(|service| service.package == package);
-    *pending = rest;
     for service in services {
-        match generate::generate(&service, http, &mut modules) {
+        match generate::generate_package_service(service, http, &mut modules) {
             Ok(source) => buffer.push_str(&source),
             Err(error) => {
                 let message = error.to_string();

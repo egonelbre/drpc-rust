@@ -1,0 +1,4 @@
+syntax = "proto3";
+package merged_names;
+message Response {}
+service Beta { rpc Two(Response) returns (Response); }

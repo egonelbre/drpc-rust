@@ -7,6 +7,35 @@ use drpc_conformance::generated::matrix::{Payload, echo_drpc::*};
 use std::sync::Arc;
 
 use drpc_conformance::fixture::EchoService;
+use drpc_conformance::generated::shared;
+
+/// Two generated files included directly into the same Rust module.
+#[expect(missing_docs, reason = "proto fixtures omit API documentation")]
+pub mod combined {
+    include!(concat!(env!("OUT_DIR"), "/matrix.rs"));
+    include!(concat!(env!("OUT_DIR"), "/r#match.rs"));
+}
+
+/// The same packages exposed by a facade crate.
+#[deny(ambiguous_glob_reexports)]
+pub mod facade {
+    pub use drpc_conformance::generated::{r#match::*, matrix::*};
+}
+
+#[test]
+fn packages_sharing_a_rust_module_keep_both_services_and_wire_paths() {
+    use drpc_conformance::{generated::merged_names, http_generated::merged_names as http};
+    assert_eq!(merged_names::alpha_drpc::ONE_RPC, "/mergedNames.Alpha/One");
+    assert_eq!(merged_names::beta_drpc::TWO_RPC, "/merged_names.Beta/Two");
+    assert_eq!(http::alpha_drpc::ONE_RPC, merged_names::alpha_drpc::ONE_RPC);
+    assert_eq!(http::beta_drpc::TWO_RPC, merged_names::beta_drpc::TWO_RPC);
+}
+
+#[test]
+fn service_modules_can_share_a_namespace() {
+    assert_eq!(combined::echo_drpc::UNARY_RPC, facade::echo_drpc::UNARY_RPC);
+    assert_eq!(combined::match_drpc::TYPE_RPC, facade::match_drpc::TYPE_RPC);
+}
 
 #[tokio::test]
 async fn server_stream_preserves_rejection_during_request_send() {
@@ -526,7 +555,7 @@ async fn keyword_service_preserves_its_escaped_public_names() {
 }
 
 #[tokio::test]
-async fn client_helpers_and_edition_keywords_do_not_hide_rpcs() {
+async fn client_helpers_prelude_traits_and_keywords_do_not_hide_rpcs() {
     use drpc_conformance::generated::collisions::{Payload, prelude_drpc};
     struct Service;
     impl prelude_drpc::Prelude for Service {
@@ -534,6 +563,21 @@ async fn client_helpers_and_edition_keywords_do_not_hide_rpcs() {
             Ok(input)
         }
         async fn r#gen(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
+            Ok(input)
+        }
+        async fn into_rpc(
+            &self,
+            _: drpc::Ctx,
+            input: Payload,
+            mut output: prelude_drpc::IntoRpcServerSend,
+        ) -> Result<(), drpc::Status> {
+            output.send(&input).await
+        }
+        async fn try_into_rpc(
+            &self,
+            _: drpc::Ctx,
+            input: Payload,
+        ) -> Result<Payload, drpc::Status> {
             Ok(input)
         }
     }
@@ -552,8 +596,17 @@ async fn client_helpers_and_edition_keywords_do_not_hide_rpcs() {
     };
     assert_eq!(client.clone_rpc(&message).await.unwrap(), message);
     assert_eq!(client.r#gen(&message).await.unwrap(), message);
+    let mut replies = client.into_rpc(&message).await.unwrap();
+    assert_eq!(replies.recv().await.unwrap().as_ref(), Some(&message));
+    replies.finish().await.unwrap();
+    assert_eq!(client.try_into_rpc(&message).await.unwrap(), message);
     assert_eq!(prelude_drpc::CLONE_RPC_RPC, "/collisions.Prelude/Clone");
     assert_eq!(prelude_drpc::GEN_RPC, "/collisions.Prelude/Gen");
+    assert_eq!(prelude_drpc::INTO_RPC_RPC, "/collisions.Prelude/Into");
+    assert_eq!(
+        prelude_drpc::TRY_INTO_RPC_RPC,
+        "/collisions.Prelude/TryInto"
+    );
     conn.shutdown().await.unwrap();
     server.await.unwrap().unwrap();
 }
@@ -770,4 +823,29 @@ async fn dropping_generated_download_setup_finishes_frame_then_cancels() {
     })
     .await
     .expect("dropped generated download setup corrupted or leaked the call");
+}
+
+#[test]
+fn underscore_only_service_keeps_its_wire_name() {
+    use drpc_conformance::generated::collisions::service_drpc;
+    assert_eq!(service_drpc::ECHO_RPC, "/collisions._/Echo");
+}
+
+#[test]
+fn underscore_only_method_keeps_its_wire_name() {
+    use drpc_conformance::generated::collisions::underscores_drpc;
+    assert_eq!(underscores_drpc::RPC_RPC, "/collisions.Underscores/_");
+    assert_eq!(underscores_drpc::RPC_RPC_RPC, "/collisions.Underscores/Rpc");
+}
+
+#[test]
+fn child_package_and_service_are_both_accessible() {
+    use drpc_conformance::{generated::collisions, http_generated::collisions as http};
+    let _ = collisions::relative_drpc::Child::default();
+    let _ = http::relative_drpc::Child::default();
+    assert_eq!(
+        collisions::_relative_drpc::ECHO_RPC,
+        "/collisions.Relative/Echo"
+    );
+    assert_eq!(http::_relative_drpc::ECHO_RPC, "/collisions.Relative/Echo");
 }

@@ -8,6 +8,9 @@ fn main() -> std::io::Result<()> {
         "proto/echo.proto",
         "proto/keywords.proto",
         "proto/collisions.proto",
+        "proto/child.proto",
+        "proto/alpha.proto",
+        "proto/beta.proto",
     ];
     let includes = [
         std::path::PathBuf::from("proto"),

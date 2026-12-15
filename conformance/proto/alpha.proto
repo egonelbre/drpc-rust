@@ -1,0 +1,5 @@
+syntax = "proto3";
+// Prost writes this package and beta.proto to the same Rust module.
+package mergedNames;
+message Request {}
+service Alpha { rpc One(Request) returns (Request); }

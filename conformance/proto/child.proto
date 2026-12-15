@@ -1,0 +1,4 @@
+syntax = "proto3";
+// Prost emits a child module with the same name as the parent's service module.
+package collisions.relative_drpc;
+message Child { string value = 1; }

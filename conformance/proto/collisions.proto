@@ -67,7 +67,10 @@ service Self {
 service Prelude {
   rpc Clone(Payload) returns (Payload);
   rpc Gen(Payload) returns (Payload);
+  rpc FromBytes(Payload) returns (Payload);
+  rpc FromFoo(Payload) returns (stream Payload);
   rpc Into(Payload) returns (stream Payload);
+  rpc TryInto(Payload) returns (Payload);
   rpc Drop(stream Payload) returns (Payload);
   rpc ToOwned(stream Payload) returns (stream Payload);
 }
@@ -79,3 +82,20 @@ service FooBar { rpc Echo(Payload) returns (Payload); }
 service Foo_Bar { rpc Echo(Payload) returns (Payload); }
 message SDrpc { message Inner {} }
 service S { rpc Echo(Payload) returns (Payload); }
+service _ { rpc Echo(Payload) returns (Payload); }
+service Underscores {
+  rpc _(Payload) returns (Payload);
+  rpc Rpc(Payload) returns (Payload);
+}
+service Keywords {
+  rpc Self(Payload) returns (Payload);
+  rpc SELF(Payload) returns (Payload);
+  rpc Super(Payload) returns (Payload);
+  rpc SUPER(Payload) returns (Payload);
+  rpc Crate(Payload) returns (Payload);
+  rpc CRATE(Payload) returns (Payload);
+}
+service Empty {}
+service OnlyUploads {
+  rpc Upload(stream Payload) returns (Payload);
+}

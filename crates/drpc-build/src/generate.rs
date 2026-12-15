@@ -16,7 +16,7 @@ fn ident(name: &str) -> syn::Result<syn::Ident> {
     }
     syn::parse_str(name).or_else(|_| syn::parse_str(&format!("r#{name}")))
 }
-fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
+fn resolve_message_type(name: &str, package_path: &str) -> syn::Result<syn::Type> {
     if name.starts_with("::")
         || name.starts_with("crate::")
         || matches!(
@@ -26,9 +26,8 @@ fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
     {
         syn::parse_str(name)
     } else {
-        // The service lives one module below the package that `self` names.
         let name = name.strip_prefix("self::").unwrap_or(name);
-        syn::parse_str(&format!("super::{name}"))
+        syn::parse_str(&format!("{package_path}::{name}"))
     }
 }
 
@@ -37,7 +36,8 @@ fn resolve_message_type(name: &str) -> syn::Result<syn::Type> {
 /// receive deterministic suffixes. RPC wire paths always retain their proto names.
 /// The returned source is unformatted; Prost formats package output.
 pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
-    generate(service, false, &mut HashSet::new())
+    let (_, source) = generate(service, false, &mut HashSet::new(), "super")?;
+    Ok(source.to_string())
 }
 
 /// Generate opt-in HTTP registration alongside the normal DRPC bindings.
@@ -45,7 +45,27 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
 /// HTTP paths explicitly return code 12. JSON conversion is supplied by a codec.
 /// The returned source is unformatted; Prost formats package output.
 pub fn generate_service_with_http(service: &prost_build::Service) -> syn::Result<String> {
-    generate(service, true, &mut HashSet::new())
+    let (_, source) = generate(service, true, &mut HashSet::new(), "super")?;
+    Ok(source.to_string())
+}
+
+pub(crate) fn generate_package_service(
+    service: &prost_build::Service,
+    http: bool,
+    modules: &mut HashSet<String>,
+) -> syn::Result<String> {
+    let (module, source) = generate(service, http, modules, "super::super")?;
+    // A private module per service lets multiple generated files share a
+    // scope. A child package can shadow the glob but not the explicit alias,
+    // since Prost strips leading underscores from alphabetic package names.
+    let scope = format_ident!("__{module}");
+    let alias = format_ident!("_{module}");
+    Ok(quote! {
+        mod #scope { #source }
+        #[allow(unused_imports)]
+        pub use self::#scope::{#module as #alias, *};
+    }
+    .to_string())
 }
 
 // Reserve the same identifiers that the wrapper templates interpolate.
@@ -91,12 +111,19 @@ impl StreamNames {
 
 /// Generate one service whose module name avoids `modules`, the top-level
 /// module names already used in the same package, and record the chosen name.
-pub(crate) fn generate(
+fn generate(
     service: &prost_build::Service,
     http: bool,
     modules: &mut HashSet<String>,
-) -> syn::Result<String> {
-    let mut candidate = service.name.to_snake_case();
+    package_path: &str,
+) -> syn::Result<(syn::Ident, TokenStream)> {
+    // Prost normalizes an all-underscore service to an empty name.
+    let service_name = if service.name.trim_matches('_').is_empty() {
+        "Service"
+    } else {
+        &service.name
+    };
+    let mut candidate = service_name.to_snake_case();
     let module_name = loop {
         let mut module_name = format!("{candidate}_drpc");
         if module_name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -108,7 +135,7 @@ pub(crate) fn generate(
         candidate.push_str("_rpc");
     };
     let module = ident(&module_name)?;
-    let trait_name = ident(&service.name)?;
+    let trait_name = ident(service_name)?;
     let client = format_ident!("{}Client", trait_name);
     // Preserve the existing escaped Self_Client public name. Only this
     // declaration needs an exception to Rust's type-naming convention.
@@ -118,7 +145,10 @@ pub(crate) fn generate(
     } else {
         format!("{}.{}", service.package, service.proto_name)
     };
-    let mut names = HashSet::from(["new", "with_options", "clone"].map(str::to_owned));
+    // On an owned client, the prelude's by-value conversion methods win
+    // method lookup before Rust borrows the client for an RPC.
+    let mut names =
+        HashSet::from(["new", "with_options", "clone", "into", "try_into"].map(str::to_owned));
     let mut prefixes = HashSet::new();
     let mut constant_names = HashSet::new();
     let mut type_names = HashSet::from([trait_name.clone(), client.clone()]);
@@ -135,6 +165,10 @@ pub(crate) fn generate(
     let peer_error = quote!(::drpc::Error::Remote(_) | ::drpc::Error::Cancelled);
     for method in &service.methods {
         let mut candidate = method.name.trim_start_matches("r#").to_string();
+        // Prost normalizes an all-underscore method to an empty name.
+        if candidate.trim_matches('_').is_empty() {
+            candidate = "rpc".to_owned();
+        }
         let (name, streams, constant) = loop {
             let name = ident(&candidate)?;
             let mut prefix = name
@@ -159,10 +193,14 @@ pub(crate) fn generate(
                 constant_names.insert(constant.clone());
                 break (name, streams, format_ident!("{constant}"));
             }
-            candidate.push_str("_rpc");
+            // Prost already appends an underscore to self, super and crate.
+            if !candidate.ends_with('_') {
+                candidate.push('_');
+            }
+            candidate.push_str("rpc");
         };
-        let input = resolve_message_type(&method.input_type)?;
-        let output = resolve_message_type(&method.output_type)?;
+        let input = resolve_message_type(&method.input_type, package_path)?;
+        let output = resolve_message_type(&method.output_type, package_path)?;
         let path = format!("/{full_service}/{}", method.proto_name);
         constants.push(quote! {
             #[doc = "Canonical RPC wire path."]
@@ -524,8 +562,12 @@ pub(crate) fn generate(
                 });
             }
         }
+        // Schema names like FromBytes and Into don't imply conversions.
+        // Every RPC borrows its service.
+        let convention = (candidate.starts_with("into_") || candidate.starts_with("from_"))
+            .then(|| quote!(#[allow(clippy::wrong_self_convention)]));
         client_methods.push(client_method);
-        trait_methods.push(trait_method);
+        trait_methods.push(quote! { #convention #trait_method });
         registrations.push(quote! {
             {
                 let service = service.clone();
@@ -536,7 +578,21 @@ pub(crate) fn generate(
             }
         });
     }
+    let register = registration_body(&registrations);
+    let empty_connection = service
+        .methods
+        .is_empty()
+        .then(|| quote!(#[allow(dead_code)]));
     let http_helpers = if http {
+        let register_http = registration_body(&http_registrations);
+        // Upload-only services register code-12 stubs without invoking the service.
+        let http_service = if !service.methods.is_empty()
+            && service.methods.iter().all(|method| method.client_streaming)
+        {
+            quote!(_service)
+        } else {
+            quote!(service)
+        };
         quote! {
             #[allow(dead_code)]
             fn http_decode<
@@ -570,15 +626,12 @@ pub(crate) fn generate(
             #[doc = "Client-streaming paths return code 12. A duplicate leaves the router unchanged."]
             pub fn register_http<T: self::#trait_name + 'static, C>(
                 mux: &mut ::drpc_http::service::Mux,
-                service: ::std::sync::Arc<T>,
+                #http_service: ::std::sync::Arc<T>,
             ) -> ::core::result::Result<(), ::drpc::Error>
             where
                 C: ::core::marker::Send + ::core::marker::Sync + 'static #(+ #codec_bounds)*,
             {
-                mux.register_group(|mux| {
-                    #(#http_registrations)*
-                    Ok(())
-                })
+                #register_http
             }
         }
     } else {
@@ -611,6 +664,7 @@ pub(crate) fn generate(
             #[derive(Clone)]
             #client_style
             pub struct #client<C: ::drpc::RpcConnection = ::drpc::Client> {
+                #empty_connection
                 conn: C,
                 options: ::drpc::CallOptions,
             }
@@ -641,16 +695,28 @@ pub(crate) fn generate(
                 mux: &mut ::drpc::Mux,
                 service: ::std::sync::Arc<T>,
             ) -> ::core::result::Result<(), ::drpc::Error> {
-                mux.register_group(|mux| {
-                    #(#registrations)*
-                    Ok(())
-                })
+                #register
             }
             #http_helpers
             #(#wrappers)*
         }
     };
-    Ok(tokens.to_string())
+    Ok((module, tokens))
+}
+
+fn registration_body(handlers: &[TokenStream]) -> TokenStream {
+    if handlers.is_empty() {
+        return quote! {
+            let _ = (mux, service);
+            Ok(())
+        };
+    }
+    quote! {
+        mux.register_group(|mux| {
+            #(#handlers)*
+            Ok(())
+        })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
