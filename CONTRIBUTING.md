@@ -11,6 +11,13 @@ Keep network input bounded before allocation. Do not add unsafe code. New
 public async methods need cancellation/drop semantics and tests at the public
 API. Test short reads, short writes, zero progress and never-waking transports.
 
+When changing call completion, check what the caller sees and whether the
+connection can be reused. Exercise the same failure through the raw and
+generated clients. With Tokio time paused, try the failure on both sides
+of a flush, after a peer half-close, and between a deadline and the next
+timer tick. Run `cargo test -p drpc --lib --no-default-features --locked`
+to check the client without server support.
+
 Use `fuzz/README.md` for sanitizer-instrumented fuzzing. Preserve discoveries
 as deterministic tests. Do not change the reference pin merely to make a
 failing compatibility case disappear; document and test each intentional
@@ -41,17 +48,15 @@ for unpublished sibling crates and the workspace lockfile/cache. Pass
 `--allow-dirty` only when intentionally verifying uncommitted changes. This check
 does not publish packages and does not certify a release.
 
-The scheduled platform jobs run 20 fail-fast repetitions of the core and adapter
-unit/integration suites before the million-call stress and TCP resource checks:
+The scheduled platform jobs run the core, adapter and generated client tests
+20 times before the million-call stress and TCP resource checks.
 
 ```sh
 for attempt in $(seq 1 20); do
     cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked || exit
+    cargo test -p drpc-conformance --test generated --locked -- --skip generated_api_matches_formatted_snapshots || exit
 done
 ```
 
-This covers public lifecycle, cancellation, timer, queue, fault and cleanup tests
-on the three configured platforms. It excludes conformance/Go fixtures, doc
-tests and the separate long stress workload; those retain their own checks.
-A passing repetition run reduces evidence of flakiness but does not prove all
-interleavings safe.
+The loop stops on the first failure. The regular CI jobs check formatted
+snapshots, Go interoperability and documentation separately.

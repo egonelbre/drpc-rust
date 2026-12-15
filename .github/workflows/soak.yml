@@ -13,13 +13,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Repeat core and adapter lifecycle suites
+      - name: Repeat core, adapter and generated client lifecycle suites
         shell: bash
         run: |
           set -euo pipefail
           for attempt in {1..20}; do
             echo "Lifecycle repetition ${attempt}/20"
             cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked
+            cargo test -p drpc-conformance --test generated --locked -- --skip generated_api_matches_formatted_snapshots
           done
       - run: cargo test -p drpc-conformance --test stress --release -- --include-ignored
         env:
@@ -44,7 +45,12 @@ jobs:
           ref: main
           path: target/upstream-drpc
       - name: Record candidate revision in this disposable checkout
-        run: git -C target/upstream-drpc rev-parse HEAD | tee conformance/go-pin
+        run: |
+          revision=$(git -C target/upstream-drpc rev-parse HEAD)
+          printf '%s\n' "$revision" | tee conformance/go-pin
+          jq --arg revision "$revision" '.go_revision = $revision' \
+            conformance/compatibility.json > target/compatibility.json
+          mv target/compatibility.json conformance/compatibility.json
       - run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh
       - run: cargo test --workspace
         env:
