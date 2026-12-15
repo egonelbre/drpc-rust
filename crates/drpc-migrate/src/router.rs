@@ -9,6 +9,7 @@ use tokio::{
     io::AsyncRead,
     sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
     task::JoinSet,
+    time::Instant,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -49,10 +50,15 @@ impl<T, const N: usize> State<T, N> {
         &self,
         permit: mpsc::Permit<'_, PrefixReader<T, N>>,
         io: PrefixReader<T, N>,
+        deadline: Instant,
     ) -> io::Result<()> {
         let _delivery = self.delivery.lock().unwrap_or_else(PoisonError::into_inner);
         if self.closed.is_cancelled() {
             return Err(closed());
+        }
+        // A ready prefix or queue permit can win the same poll as the timer.
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
         }
         permit.send(io);
         self.arrived.notify_waiters();
@@ -205,9 +211,7 @@ impl<T, const N: usize> Router<T, N> {
             || options.max_pending == 0
             || options.max_pending > Semaphore::MAX_PERMITS
             || options.timeout.is_zero()
-            || tokio::time::Instant::now()
-                .checked_add(options.timeout)
-                .is_none()
+            || Instant::now().checked_add(options.timeout).is_none()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -300,6 +304,9 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
         self.dispatch_with(io, None).await
     }
     async fn dispatch_with(&self, io: T, reading: Option<OwnedSemaphorePermit>) -> io::Result<()> {
+        let deadline = Instant::now()
+            .checked_add(self.inner.options.timeout)
+            .ok_or(io::ErrorKind::InvalidInput)?;
         let route = async {
             let mut probe = Probe::<_, N>::new(io);
             let prefix = *probe.read_prefix().await?;
@@ -321,6 +328,13 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
             } else {
                 probe.into_replay()
             };
+            // A woken waiter can still hold its quota after an acceptor
+            // frees another slot. Only charge dispatches that need to wait.
+            match state.sender.try_reserve() {
+                Ok(permit) => return state.deliver(permit, io, deadline),
+                Err(mpsc::error::TrySendError::Closed(_)) => return Err(closed()),
+                Err(mpsc::error::TrySendError::Full(_)) => {}
+            }
             let _waiting = state
                 .waiting
                 .try_acquire()
@@ -329,14 +343,15 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
                 biased;
                 _=state.closed.cancelled()=>Err(closed()),
                 permit=state.sender.reserve()=>{
-                    state.deliver(permit.map_err(|_|closed())?,io)
+                    state.deliver(permit.map_err(|_|closed())?, io, deadline)
                 }
             }
         };
         tokio::select! {
             biased;
-            _=self.inner.closed.cancelled()=>Err(closed()),
-            result=tokio::time::timeout(self.inner.options.timeout,route)=>result.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))?,
+            _ = self.inner.closed.cancelled() => Err(closed()),
+            _ = tokio::time::sleep_until(deadline) => Err(io::ErrorKind::TimedOut.into()),
+            result = route => result,
         }
     }
 }
@@ -507,7 +522,11 @@ mod tests {
         route.close();
         assert!(
             state
-                .deliver(permit, PrefixReader::without_prefix(io))
+                .deliver(
+                    permit,
+                    PrefixReader::without_prefix(io),
+                    tokio::time::Instant::now() + Duration::from_secs(1)
+                )
                 .is_err()
         );
         assert_eq!(

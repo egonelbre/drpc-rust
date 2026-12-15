@@ -55,6 +55,69 @@ async fn matches_strip_defaults_replay_and_registration_shares_accepts() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn waiting_limit_only_applies_when_the_route_is_full() {
+    let mut options = Options::default();
+    options.queue_capacity = 2;
+    options.max_pending = 1;
+    let (router, route) = Router::<&[u8], 1>::new(options).unwrap();
+    router.dispatch(b"a").await.unwrap();
+    router.dispatch(b"b").await.unwrap();
+    let mut waiting = std::pin::pin!(router.dispatch(b"c"));
+    std::future::poll_fn(|cx| {
+        assert!(waiting.as_mut().poll(cx).is_pending());
+        std::task::Poll::Ready(())
+    })
+    .await;
+    assert_eq!(
+        router.dispatch(b"d").await.unwrap_err().kind(),
+        io::ErrorKind::QuotaExceeded
+    );
+    assert_eq!(read(route.accept().await.unwrap()).await, b"a");
+    assert_eq!(read(route.accept().await.unwrap()).await, b"b");
+
+    // The waiter owns one slot but has not resumed to release its quota.
+    router.dispatch(b"d").await.unwrap();
+    waiting.await.unwrap();
+    let mut delivered = [
+        read(route.accept().await.unwrap()).await,
+        read(route.accept().await.unwrap()).await,
+    ];
+    delivered.sort();
+    assert_eq!(delivered, [b"c", b"d"]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_dispatch_cannot_deliver_when_the_route_becomes_ready() {
+    for full in [false, true] {
+        let mut options = Options::default();
+        options.queue_capacity = 1;
+        options.timeout = Duration::from_secs(1);
+        let (router, route) = Router::<DuplexStream, 1>::new(options).unwrap();
+        let (io, mut peer) = tokio::io::duplex(16);
+        if full {
+            router.dispatch(input(b"a").await.0).await.unwrap();
+            peer.write_all(b"b").await.unwrap();
+        }
+        let mut dispatch = std::pin::pin!(router.dispatch(io));
+        std::future::poll_fn(|cx| {
+            assert!(dispatch.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+
+        // Make both the timeout and the pending operation ready before repolling.
+        tokio::time::advance(Duration::from_secs(2)).await;
+        if full {
+            assert_eq!(read(route.accept().await.unwrap()).await, b"a");
+        } else {
+            peer.write_all(b"b").await.unwrap();
+        }
+        assert_eq!(dispatch.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn full_queues_and_partial_prefixes_time_out_without_leaking() {
     let (router, default) = Router::<DuplexStream, 8>::new({
         let mut options = Options::default();
