@@ -1,6 +1,113 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
+async fn expired_calls_cannot_succeed_before_the_next_timer_tick() {
+    let _hang = hang_guard();
+    for unary in [false, true] {
+        let (io, peer) = tokio::io::duplex(128);
+        let gate = Gate::new();
+        if !unary {
+            gate.block_flush();
+        }
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let options = CallOptions {
+            deadline: Some(tokio::time::Instant::now() + Duration::from_micros(100)),
+            ..Default::default()
+        };
+        let call = async {
+            if unary {
+                client.unary("/rpc", options, Bytes::new()).await.map(drop)
+            } else {
+                client.open("/rpc", options).await.map(drop)
+            }
+        };
+        let mut peer = Peer::new(peer);
+        let complete = async {
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            if unary {
+                assert_eq!(peer.recv().await.kind, Kind::Message);
+                assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+            }
+            tokio::time::advance(Duration::from_micros(200)).await;
+            if unary {
+                peer.send(1, 1, Kind::Message, "late").await;
+            } else {
+                gate.release_flush();
+            }
+        };
+        let (result, ()) = tokio::join!(call, complete);
+        assert!(
+            matches!(result, Err(Error::Deadline)),
+            "unary={unary}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn deadline_wins_over_dropping_an_uncollected_open_reply() {
+    let _hang = hang_guard();
+    for delay in [Duration::from_secs(2), Duration::from_micros(100)] {
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+        let deadline = tokio::time::Instant::now() + delay;
+        let mut open = std::pin::pin!(client.open(
+            "/rpc",
+            CallOptions {
+                deadline: Some(deadline),
+                ..Default::default()
+            }
+        ));
+        std::future::poll_fn(|cx| {
+            assert!(open.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        let mut peer = Peer::new(peer);
+        assert_eq!(peer.recv().await.kind, Kind::Invoke);
+        // Leave the flushed stream in the reply channel until the caller times out.
+        tokio::time::advance(delay).await;
+        assert!(matches!(open.await, Err(Error::Deadline)), "{delay:?}");
+        let idle = client.wait_idle().await;
+        assert!(matches!(idle, Err(Error::Deadline)), "{idle:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn invoke_deadline_is_preserved_through_connection_cleanup() {
+    let _hang = hang_guard();
+    for unary in [false, true] {
+        let (io, peer) = tokio::io::duplex(128);
+        let gate = Gate::new();
+        gate.block_flush();
+        let client = Client::attach(Gated { io, gate }, ConnectionOptions::default()).unwrap();
+        let options = CallOptions {
+            deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+            ..Default::default()
+        };
+        let call = async {
+            if unary {
+                client.unary("/rpc", options, Bytes::new()).await.map(drop)
+            } else {
+                client.open("/rpc", options).await.map(drop)
+            }
+        };
+        let mut peer = Peer::new(peer);
+        let (result, invoke) = tokio::join!(call, peer.recv());
+        assert_eq!(invoke.kind, Kind::Invoke);
+        assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+        let idle = client.wait_idle().await;
+        assert!(matches!(idle, Err(Error::Deadline)), "{idle:?}");
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn dropping_a_queued_open_does_not_consume_stream_id() {
     let _hang = hang_guard();
     let (io, peer) = tokio::io::duplex(64);
@@ -487,9 +594,8 @@ async fn dropping_activated_open_during_setup_destroys_transport() {
                     assert_eq!(gate.remaining(), 0);
                 }
                 assert!(!gate.dropped.load(Ordering::SeqCst));
-                // Dropping setup must close immediately, even with long soft
-                // grace. Do not release the write/flush gate or call shutdown
-                // until peer EOF proves OpenGuard initiated the teardown.
+                // Keep the gate closed and delay shutdown so peer EOF proves
+                // that dropping the open alone tears down the transport.
                 drop(opening);
                 let mut tail = Vec::new();
                 peer.io.read_to_end(&mut tail).await.unwrap();

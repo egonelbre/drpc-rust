@@ -283,6 +283,13 @@ impl CallState {
             .cloned()
             .unwrap_or(Error::Closed)
     }
+    /// A peer can reject or cancel a call before Invoke or the request flushes.
+    pub fn request_error(&self, failure: Error) -> Error {
+        match self.terminal.get() {
+            Some(Err(peer @ (Error::Remote(_) | Error::Cancelled))) => peer.clone(),
+            _ => failure,
+        }
+    }
     pub fn send_error(&self) -> Error {
         if self.send_closed.load(std::sync::atomic::Ordering::Acquire) {
             Error::SendClosed
@@ -446,18 +453,9 @@ impl Client {
         let path = path.into();
         self.check_open(&path, &options)?;
         let state = CallState::for_client(&self.owner.control);
-        let mut guard = OpenGuard {
-            state: state.clone(),
-            armed: true,
-        };
         let (reply, receive) = oneshot::channel();
-        let result = self
-            .submit(path, options, &state, Reply::Stream(reply), receive)
-            .await;
-        if result.is_ok() {
-            guard.armed = false;
-        }
-        result
+        self.submit(path, options, &state, Reply::Stream(reply), receive)
+            .await
     }
     fn check_open(&self, path: &Bytes, options: &CallOptions) -> Result<(), Error> {
         if path.len() > self.max_message {
@@ -493,6 +491,9 @@ impl Client {
         reply: Reply,
         receive: oneshot::Receiver<Result<R, Error>>,
     ) -> Result<R, Error> {
+        // Only dropping the future signals abandonment. The driver observes
+        // the same deadline and cancellation token as the caller.
+        let mut guard = CancelOnDrop { state, armed: true };
         let deadline = options.deadline;
         let cancel = options.cancellation.clone();
         let wait_deadline = async move {
@@ -524,12 +525,22 @@ impl Client {
             });
             receive.await.map_err(|_| state.error())?
         };
-        tokio::select! {
+        let result = tokio::select! {
             biased;
-            _=cancel.cancelled()=>Err(Error::Cancelled),
-            _=&mut wait_deadline=>Err(Error::Deadline),
-            result=operation=>result,
-        }
+            _ = cancel.cancelled() => Err(state.request_error(Error::Cancelled)),
+            _ = &mut wait_deadline => Err(state.request_error(Error::Deadline)),
+            result = operation => {
+                // A reply can be ready after the deadline but before the
+                // next timer tick, even if the driver flushed on time.
+                if deadline.is_some_and(|at| at <= Instant::now()) {
+                    Err(state.request_error(Error::Deadline))
+                } else {
+                    result
+                }
+            },
+        };
+        guard.armed = false;
+        result
     }
     /// Send one request, receive the first response and close the stream.
     /// Does not wait for peer EOF or inspect further responses.
@@ -548,11 +559,6 @@ impl Client {
             return Err(Error::Configuration("message limit exceeded"));
         }
         let state = CallState::for_client(&self.owner.control);
-        // Dropping the call before the driver reports its result cancels it.
-        let mut guard = OpenGuard {
-            state: state.clone(),
-            armed: true,
-        };
         let (invoked, receive_invoked) = oneshot::channel();
         let (response, receive_response) = oneshot::channel();
         let (close, receive_close) = oneshot::channel();
@@ -561,6 +567,11 @@ impl Client {
         let reply = Reply::Unary { invoked, unary };
         self.submit(path, options, &state, reply, receive_invoked)
             .await?;
+        // Keep cancellation armed until the unary response and Close complete.
+        let mut guard = CancelOnDrop {
+            state: &state,
+            armed: true,
+        };
         let message = receive_response.await.map_err(|_| state.error())??;
         // Close is a no-op once the peer has ended the stream.
         let _ = close.send(());
@@ -587,11 +598,11 @@ impl Client {
         self.owner.control.abort(Error::Shutdown);
     }
 }
-struct OpenGuard {
-    state: Arc<CallState>,
+struct CancelOnDrop<'a> {
+    state: &'a CallState,
     armed: bool,
 }
-impl Drop for OpenGuard {
+impl Drop for CancelOnDrop<'_> {
     fn drop(&mut self) {
         if self.armed {
             self.state.cancel.set();

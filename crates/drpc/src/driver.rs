@@ -116,23 +116,13 @@ enum Opened {
     Unary(oneshot::Sender<Result<(), Error>>),
 }
 impl Opened {
-    fn succeed(self) {
+    fn complete(self, result: Result<(), Error>) {
         match self {
             Self::Stream(reply, stream) => {
-                let _ = reply.send(Ok(stream));
+                let _ = reply.send(result.map(|()| stream));
             }
             Self::Unary(reply) => {
-                let _ = reply.send(Ok(()));
-            }
-        }
-    }
-    fn fail(self, error: Error) {
-        match self {
-            Self::Stream(reply, _) => {
-                let _ = reply.send(Err(error));
-            }
-            Self::Unary(reply) => {
-                let _ = reply.send(Err(error));
+                let _ = reply.send(result);
             }
         }
     }
@@ -212,19 +202,17 @@ impl Unary {
         }
     }
     /// A peer status takes precedence over a failed send. If the call
-    /// ended before taking the request, report a send error. Skipping
-    /// CloseSend alone does not override the receive result.
+    /// ended before taking the request, report a send error.
     fn finish(self, state: &CallState) {
         let send_error = self
             .send_error
             .or_else(|| self.request.is_some().then(|| state.send_error()))
-            .map(|error| match state.terminal.get() {
-                Some(Err(remote @ Error::Remote(_))) => remote.clone(),
-                _ => error,
-            });
+            .map(|error| state.request_error(error));
         if let Some(reply) = self.response {
             let error = send_error.unwrap_or_else(|| match state.receive_end.get() {
-                Some(Ok(())) => Error::Protocol("missing unary response"),
+                // CloseSend ends delivery, but a peer can still reject the
+                // request before our sending half closes.
+                Some(Ok(())) => state.request_error(Error::Protocol("missing unary response")),
                 Some(Err(error)) => error.clone(),
                 None => state.error(),
             });
@@ -798,19 +786,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && active.soft_cancel.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
         {
-            let reason = if active.abandoned.poll(&self.signals).is_ready()
-                || active
-                    .cancel
-                    .as_mut()
-                    .is_some_and(|cancel| cancel.poll(&self.signals).is_ready())
+            // Timing out an open can drop a stream waiting in its reply
+            // channel. Check expiry before treating that drop as abandonment.
+            let reason = if active
+                .cancel
+                .as_mut()
+                .is_some_and(|cancel| cancel.poll(&self.signals).is_ready())
             {
                 Some(Error::Cancelled)
-            } else if active
-                .deadline
-                .as_mut()
-                .is_some_and(|d| d.poll(&self.signals).is_ready())
-            {
+            } else if active.deadline.as_mut().is_some_and(|timer| {
+                // I/O can wake the driver after the absolute deadline but
+                // before Tokio wakes the rounded timer.
+                timer.future.deadline() <= Instant::now() || timer.poll(&self.signals).is_ready()
+            }) {
                 Some(Error::Deadline)
+            } else if active.abandoned.poll(&self.signals).is_ready() {
+                Some(Error::Cancelled)
             } else {
                 None
             };
@@ -876,6 +867,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.reply(pending, Err(reason.clone()));
             }
             if let Some(reason) = cancel {
+                // Grace can let the final request frame flush successfully.
+                // Cancel still replaces the unary call's unsent CloseSend.
+                if let Call::Unary(unary) = &mut active.call
+                    && unary.close_send
+                {
+                    unary.record(Kind::CloseSend, Err(reason.clone()));
+                }
                 let packet = active.packet(Kind::Cancel, Bytes::new())?;
                 self.transport
                     .as_mut()
@@ -1118,6 +1116,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     .as_mut()
                     .ok_or(Error::Protocol("write without active stream"))?;
                 if let Some(pending) = active.pending.take() {
+                    let result = active.send_result(pending.interrupted, None);
                     match pending.kind {
                         Kind::Cancel => {
                             active.report_cancel(&mut self.options.observer, CancelOutcome::Clean);
@@ -1129,12 +1128,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         Kind::Invoke => {
                             active.invoked = true;
                             if let Some(opened) = active.opened.take() {
-                                opened.succeed();
+                                opened.complete(
+                                    result.map_err(|error| active.state.request_error(error)),
+                                );
                             }
+                            return Poll::Ready(Ok(()));
                         }
                         _ => {}
                     }
-                    let result = active.send_result(pending.interrupted, None);
                     active.reply(pending, result);
                 }
                 Poll::Ready(Ok(()))
@@ -1326,7 +1327,7 @@ impl<T> Drop for Driver<T> {
                 active.state.terminate(Err(reason.clone()));
             }
             if let Some(opened) = active.opened.take() {
-                opened.fail(reason.clone());
+                opened.complete(Err(active.state.request_error(reason.clone())));
             }
             if let Some(pending) = active.pending.take() {
                 let result = active.send_result(pending.interrupted, Some(&reason));

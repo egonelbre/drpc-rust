@@ -1,5 +1,84 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn peer_errors_and_cancellation_during_invoke_flush() {
+    let _hang = hang_guard();
+    #[derive(Debug)]
+    enum Stop {
+        Flushed,
+        WriteFailure,
+        Cancel,
+        Deadline,
+    }
+    for (kind, stop) in [
+        (Kind::Cancel, Stop::Flushed),
+        (Kind::Cancel, Stop::WriteFailure),
+        (Kind::Cancel, Stop::Deadline),
+        (Kind::Error, Stop::WriteFailure),
+        (Kind::Error, Stop::Cancel),
+        (Kind::Error, Stop::Deadline),
+    ] {
+        for unary in [true, false] {
+            let (io, peer) = tokio::io::duplex(128);
+            let gate = Gate::new();
+            gate.block_flush();
+            let client = Client::attach(
+                Gated {
+                    io,
+                    gate: gate.clone(),
+                },
+                ConnectionOptions::default(),
+            )
+            .unwrap();
+            let options = CallOptions {
+                deadline: Some(tokio::time::Instant::now() + Duration::from_secs(1)),
+                ..Default::default()
+            };
+            let cancel = options.cancellation.clone();
+            let reject = async {
+                let mut peer = Peer::new(peer);
+                assert_eq!(peer.recv().await.kind, Kind::Invoke);
+                let data = if kind == Kind::Cancel {
+                    Bytes::new()
+                } else {
+                    Status::new(7, "rejected").encode()
+                };
+                peer.send(1, 1, kind, data).await;
+                // Let the driver read the status before interrupting the flush.
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                match stop {
+                    Stop::Flushed => gate.release_flush(),
+                    Stop::WriteFailure => gate.fail_flush(),
+                    Stop::Cancel => cancel.cancel(),
+                    Stop::Deadline => {}
+                }
+                peer
+            };
+            let call = async {
+                if unary {
+                    client.unary("/rpc", options, Bytes::new()).await.map(drop)
+                } else {
+                    client.open("/rpc", options).await.map(drop)
+                }
+            };
+            let (result, _peer) = tokio::join!(call, reject);
+            assert!(
+                match kind {
+                    Kind::Cancel => matches!(result, Err(Error::Cancelled)),
+                    _ => matches!(&result, Err(Error::Remote(status)) if status.code == 7),
+                },
+                "{kind:?}, {stop:?}, unary={unary}, {result:?}"
+            );
+            if matches!(stop, Stop::Flushed) {
+                client.wait_idle().await.unwrap();
+            } else {
+                assert!(client.wait_idle().await.is_err());
+                assert!(client.is_closed());
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn unary_calls_reuse_a_connection_with_one_byte_transport_capacity() {
     let _hang = hang_guard();
@@ -27,6 +106,57 @@ async fn unary_calls_reuse_a_connection_with_one_byte_transport_capacity() {
     }
     let _peer = server.await.unwrap();
     client.shutdown().await.unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn unary_checks_for_rejection_after_peer_half_close() {
+    let _hang = hang_guard();
+    for rejected in [false, true] {
+        let gate = Gate::new();
+        // Let Invoke flush, then pause the request before its first byte.
+        gate.allow(4 + "/rpc".len());
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let respond = async {
+            let mut peer = Peer::new(peer);
+            assert_eq!(peer.recv().await.kind, Kind::Invoke);
+            gate.blocked.notified().await;
+            gate.block_flush();
+            gate.allow(usize::MAX);
+            assert_eq!(peer.recv().await.kind, Kind::Message);
+            peer.send(1, 1, Kind::CloseSend, Bytes::new()).await;
+            if rejected {
+                peer.send(1, 2, Kind::Error, Status::new(7, "rejected").encode())
+                    .await;
+            }
+            // Both packets arrive while the request still owns its flush.
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            gate.release_flush();
+            peer
+        };
+        let (result, _peer) = tokio::join!(
+            client.unary("/rpc", CallOptions::default(), Bytes::new()),
+            respond
+        );
+        if rejected {
+            assert!(
+                matches!(&result, Err(Error::Remote(status)) if status.code == 7),
+                "{result:?}"
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(Error::Protocol("missing unary response"))
+            ));
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -366,12 +496,17 @@ async fn unary_reports_a_failed_close_of_a_live_stream() {
 async fn unary_dropped_after_its_response_keeps_the_connection() {
     let _hang = hang_guard();
     type Caller = Pin<Box<dyn std::future::Future<Output = Result<Bytes, Error>> + Send>>;
-    // Reads one byte at a time and, once armed, drops the unary caller while
-    // the driver is mid-read, so the driver sees the caller gone before its
-    // next pass rather than through a fresh wakeup.
+    struct ReplyReady(tokio::sync::Notify);
+    impl std::task::Wake for ReplyReady {
+        fn wake(self: Arc<Self>) {
+            self.0.notify_one();
+        }
+    }
+
+    // Drop the stored caller during a read, before the driver can poll
+    // the cancellation signal on its next wakeup.
     struct DropCallerOnRead {
         io: DuplexStream,
-        armed: Arc<AtomicBool>,
         caller: Arc<Mutex<Option<Caller>>>,
     }
     impl AsyncRead for DropCallerOnRead {
@@ -385,7 +520,7 @@ async fn unary_dropped_after_its_response_keeps_the_connection() {
             let result = Pin::new(&mut self.io).poll_read(cx, &mut small);
             if let Poll::Ready(Ok(())) = result {
                 buf.put_slice(small.filled());
-                if !small.filled().is_empty() && self.armed.load(Ordering::SeqCst) {
+                if !small.filled().is_empty() {
                     drop(self.caller.lock().unwrap().take());
                 }
             }
@@ -412,12 +547,10 @@ async fn unary_dropped_after_its_response_keeps_the_connection() {
     }
     tokio::time::timeout(Duration::from_secs(5), async {
         let (io, peer) = tokio::io::duplex(4096);
-        let armed = Arc::new(AtomicBool::new(false));
         let caller: Arc<Mutex<Option<Caller>>> = Arc::new(Mutex::new(None));
         let client = Client::attach(
             DropCallerOnRead {
                 io,
-                armed: armed.clone(),
                 caller: caller.clone(),
             },
             ConnectionOptions {
@@ -427,37 +560,47 @@ async fn unary_dropped_after_its_response_keeps_the_connection() {
         )
         .unwrap();
         let calling = client.clone();
-        *caller.lock().unwrap() = Some(Box::pin(async move {
+        let mut call: Caller = Box::pin(async move {
             calling
                 .unary("/drop", CallOptions::default(), Bytes::from_static(b"hi"))
                 .await
-        }));
-        let poll_caller = || {
-            std::future::poll_fn(|cx| {
-                if let Some(call) = caller.lock().unwrap().as_mut() {
-                    let _ = call.as_mut().poll(cx);
-                }
-                Poll::Ready(())
-            })
-        };
-        poll_caller().await;
+        });
+        assert!(
+            call.as_mut()
+                .poll(&mut Context::from_waker(std::task::Waker::noop()))
+                .is_pending()
+        );
         let mut peer = Peer::new(peer);
         assert_eq!(peer.recv().await.kind, Kind::Invoke);
         assert_eq!(peer.recv().await.kind, Kind::Message);
         assert_eq!(peer.recv().await.kind, Kind::CloseSend);
-        poll_caller().await;
-        armed.store(true, Ordering::SeqCst);
-        // A response and a second message arrive together.
+
+        // Consume the Invoke acknowledgement and wait for the response
+        // channel to wake us. Do not poll again to request Close.
+        let ready = Arc::new(ReplyReady(tokio::sync::Notify::new()));
+        let waker = std::task::Waker::from(ready.clone());
+        assert!(
+            call.as_mut()
+                .poll(&mut Context::from_waker(&waker))
+                .is_pending()
+        );
         peer.send(1, 1, Kind::Message, "first").await;
+        ready.0.notified().await;
+
+        *caller.lock().unwrap() = Some(call);
         peer.send(1, 2, Kind::Message, "second").await;
-        // The dropped call is cancelled softly; the connection stays usable.
-        let mut io = peer.into_io();
-        tokio::spawn(async move {
-            let mut buf = [0; 256];
-            while io.read(&mut buf).await.is_ok_and(|n| n > 0) {}
-        });
-        client.wait_idle().await.unwrap();
-        assert!(!client.is_closed());
+        let cancel = peer.recv().await;
+        assert_eq!(cancel.id.stream, 1);
+        assert_eq!(cancel.kind, Kind::Cancel);
+        let (reply, ()) = tokio::join!(
+            client.unary(
+                "/echo",
+                CallOptions::default(),
+                Bytes::from_static(b"reused")
+            ),
+            peer.echo(2),
+        );
+        assert_eq!(reply.unwrap(), "reused");
     })
     .await
     .expect("dropped unary caller stalled the connection");
@@ -564,5 +707,55 @@ async fn unary_reports_cancellation_that_cuts_its_request_short() {
         })
         .await
         .expect("cut-short unary stalled");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_response_cannot_hide_cancellation_before_close_send() {
+    let _hang = hang_guard();
+    for deadline in [false, true] {
+        let gate = Gate::new();
+        gate.allow(6 + 4); // Invoke and the request header, but no payload yet.
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                soft_cancel: true,
+                soft_cancel_grace: Duration::from_secs(2),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let options = CallOptions {
+            deadline: deadline.then(|| tokio::time::Instant::now() + Duration::from_millis(10)),
+            ..Default::default()
+        };
+        let cancel = options.cancellation.clone();
+        let call = tokio::spawn(async move { client.unary("/s", options, "hello".into()).await });
+        gate.blocked.notified().await;
+        assert_eq!(peer.recv().await.kind, Kind::Invoke);
+        peer.send(1, 1, Kind::Message, "ok").await;
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(gate.read_bytes.load(Ordering::SeqCst), 6);
+
+        if !deadline {
+            cancel.cancel();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        gate.allow(usize::MAX);
+        assert_eq!(peer.recv().await.kind, Kind::Message);
+        assert_eq!(peer.recv().await.kind, Kind::Cancel);
+        let result = call.await.unwrap();
+        assert!(
+            matches!(
+                (deadline, &result),
+                (true, Err(Error::Deadline)) | (false, Err(Error::Cancelled))
+            ),
+            "{result:?}"
+        );
     }
 }
