@@ -130,6 +130,9 @@ pub(crate) fn generate(
     let mut codec_types = HashSet::new();
     let mut wrappers = Vec::new();
     let mut constants = Vec::new();
+    // Both streaming clients must preserve a peer's rejection or cancellation
+    // when the request write also fails. See CallState::request_error in drpc.
+    let peer_error = quote!(::drpc::Error::Remote(_) | ::drpc::Error::Cancelled);
     for method in &service.methods {
         let mut candidate = method.name.trim_start_matches("r#").to_string();
         let (name, streams, constant) = loop {
@@ -260,8 +263,29 @@ pub(crate) fn generate(
                                     self.options.clone(),
                                 )
                                 .await?;
-                            stream.send(encode(input)).await?;
-                            stream.close_send().await?;
+                            let sent = match stream.send(encode(input)).await {
+                                Ok(()) => stream.close_send().await,
+                                Err(error) => Err(error),
+                            };
+                            // A peer may reject the request and disconnect mid-write.
+                            // Only wait on terminal failures. Local validation errors
+                            // leave the stream open and the peer waiting for input.
+                            match sent {
+                                Err(error @ (
+                                    ::drpc::Error::SendClosed
+                                        | ::drpc::Error::Closed
+                                        | ::drpc::Error::Cancelled
+                                        | ::drpc::Error::Deadline
+                                        | ::drpc::Error::Shutdown
+                                        | ::drpc::Error::Transport(_)
+                                        | ::drpc::Error::Protocol(_)
+                                )) => return Err(match (error, stream.finish().await) {
+                                    (::drpc::Error::SendClosed, Err(reason)) => reason,
+                                    (_, Err(peer @ (#peer_error))) => peer,
+                                    (error, _) => error,
+                                }),
+                                result => result?,
+                            }
                             let (_, inner) = stream.split();
                             Ok(#client_recv { inner })
                         }
@@ -309,6 +333,7 @@ pub(crate) fn generate(
                         }
                         #[doc = "Half-close, receive the first response and close the stream."]
                         #[doc = "Wait for local cleanup without requiring peer EOF. Dropping cancels the call."]
+                        #[doc = "A failed final Close does not replace a received response."]
                         pub async fn finish(
                             mut self,
                         ) -> ::core::result::Result<#output, ::drpc::Error> {
@@ -316,11 +341,17 @@ pub(crate) fn generate(
                                 Ok(()) => self.inner.recv().await,
                                 Err(error) => Err(error),
                             };
-                            // Preserve the original outcome through cleanup.
                             // Even a failed receive can precede the Cancel flush.
+                            // A failed half-close or EOF can hide a rejection.
                             let _ = self.inner.close().await;
-                            let _ = self.inner.finish().await;
-                            decode(response?.ok_or(::drpc::Error::Protocol("missing response"))?)
+                            let message = match (response, self.inner.finish().await) {
+                                (Ok(Some(message)), _) => message,
+                                (Ok(None), Err(reason)) => return Err(reason),
+                                (Ok(None), Ok(())) => return Err(::drpc::Error::Protocol("missing response")),
+                                (Err(_), Err(peer @ (#peer_error))) => return Err(peer),
+                                (Err(error), _) => return Err(error),
+                            };
+                            decode(message)
                         }
                     }
                 });

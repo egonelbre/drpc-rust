@@ -11,13 +11,18 @@ belongs to generated bindings.
 
 Unary calls check the request and CloseSend writes even if the peer replies
 early. After those writes succeed, they return the first response, as Go's
-`Invoke` does. Extra response
-messages and later peer status do not replace that response. Closing the
-stream after the response does nothing once the peer has ended it. On a
-live stream, a failed Close fails the call, as in the pinned Go revision.
-Unary and generated client-streaming `finish()` close their owned stream
-and wait for local I/O cleanup, including pool return, without requiring
-peer EOF.
+`Invoke` does. Extra response messages and later peer status do not
+replace that response. Closing the stream after the response does nothing
+once the peer has ended it. On a live stream, a failed Close fails the
+call, as in the pinned Go revision.
+
+Generated client-streaming `finish()` keeps a received response even if
+the final Close fails, matching Go's separate receive and cleanup steps.
+The failed write still ends the connection. If the peer half-closes
+without a response, `finish()` reports the call's terminal error, or
+`missing response` if the call otherwise succeeded. Both unary calls and
+`finish()` wait for local I/O cleanup, including pool return, without
+requiring peer EOF.
 
 On the Go `perf` branch, a successful `drpcconn.Conn.Invoke` can defer
 Close until the next flush or a timer fires. A peer CloseSend

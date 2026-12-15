@@ -91,8 +91,30 @@ pub mod echo_drpc {
                     self.options.clone(),
                 )
                 .await?;
-            stream.send(encode(input)).await?;
-            stream.close_send().await?;
+            let sent = match stream.send(encode(input)).await {
+                Ok(()) => stream.close_send().await,
+                Err(error) => Err(error),
+            };
+            match sent {
+                Err(
+                    error @ (::drpc::Error::SendClosed
+                    | ::drpc::Error::Closed
+                    | ::drpc::Error::Cancelled
+                    | ::drpc::Error::Deadline
+                    | ::drpc::Error::Shutdown
+                    | ::drpc::Error::Transport(_)
+                    | ::drpc::Error::Protocol(_)),
+                ) => {
+                    return Err(match (error, stream.finish().await) {
+                        (::drpc::Error::SendClosed, Err(reason)) => reason,
+                        (_, Err(peer @ (::drpc::Error::Remote(_) | ::drpc::Error::Cancelled))) => {
+                            peer
+                        }
+                        (error, _) => error,
+                    });
+                }
+                result => result?,
+            }
             let (_, inner) = stream.split();
             Ok(ServerStreamClientRecv { inner })
         }
@@ -385,14 +407,25 @@ pub mod echo_drpc {
         }
         ///Half-close, receive the first response and close the stream.
         ///Wait for local cleanup without requiring peer EOF. Dropping cancels the call.
+        ///A failed final Close does not replace a received response.
         pub async fn finish(mut self) -> ::core::result::Result<super::Payload, ::drpc::Error> {
             let response = match self.inner.close_send().await {
                 Ok(()) => self.inner.recv().await,
                 Err(error) => Err(error),
             };
             let _ = self.inner.close().await;
-            let _ = self.inner.finish().await;
-            decode(response?.ok_or(::drpc::Error::Protocol("missing response"))?)
+            let message = match (response, self.inner.finish().await) {
+                (Ok(Some(message)), _) => message,
+                (Ok(None), Err(reason)) => return Err(reason),
+                (Ok(None), Ok(())) => {
+                    return Err(::drpc::Error::Protocol("missing response"));
+                }
+                (Err(_), Err(peer @ (::drpc::Error::Remote(_) | ::drpc::Error::Cancelled))) => {
+                    return Err(peer);
+                }
+                (Err(error), _) => return Err(error),
+            };
+            decode(message)
         }
     }
     ///Owned typed sending half.
