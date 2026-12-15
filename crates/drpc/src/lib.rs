@@ -1,11 +1,12 @@
 //! DRPC over Tokio transports. Wire compatibility is tested against Go DRPC.
 //!
-//! Memory use is allocation-conscious. Calls allocate their state and message
-//! buffers; connection options bound frame, message, read-buffer and open-queue
-//! sizes. Applications bound concurrent connections and waiting call futures.
+//! Each connection runs one RPC at a time. Concurrent callers queue.
+//! [`ConnectionOptions`] limits frame and message sizes, buffered wire bytes
+//! and queued opens. The application limits connections and callers waiting
+//! for queue space.
 //!
-//! One connection carries one active RPC; concurrent callers queue. The driver
-//! owns transport I/O, so dropping an accepted send future does not truncate it.
+//! The driver owns transport I/O. Once it accepts a send, dropping the
+//! future leaves the write in progress.
 //! [`RawStream::finish`] waits for both terminal state and outstanding I/O.
 //!
 //! The default `server` feature includes a byte-oriented router. Typed services

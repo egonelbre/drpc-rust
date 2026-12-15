@@ -1,16 +1,11 @@
 //! HTTP protocol support for DRPC, separate from the byte transport runtime.
 //!
-//! Memory use is allocation-conscious. Request, metadata, response and error
-//! buffers have explicit limits; the HTTP server bounds concurrent requests.
+//! [`service::Mux`] routes unary and server-streaming Twirp and grpc-web requests.
+//! Register byte handlers directly or use `drpc_build::configure_http()` and
+//! the generated `register_http` function. The `json` feature adds `encoding::SerdeJson`.
 //!
-//! Provides metadata headers, exact content-type selection, grpc-web framing,
-//! bounded Twirp/grpc-web status encoding, and Tokio request-body decoding.
-//! `service::Mux` dispatches unary and server-streaming HTTP requests to byte handlers.
-//! Typed services can use `drpc_build::configure_http()` and generated
-//! `register_http`; custom byte handlers can register directly with [`service::Mux`].
-//! The optional `json` feature supplies `encoding::SerdeJson` when enabled.
-//!
-//! The application supplies its HTTP server and owns request/body timeouts.
+//! [`service::Options`] limits request, metadata, response and error sizes.
+//! Your HTTP server controls concurrency and request and body timeouts.
 //! This example echoes raw bytes through the unary adapter and consumes the
 //! returned body. A typed service should use its protobuf or JSON codec instead.
 //!

@@ -119,9 +119,9 @@ pub enum Error {
     Remote(Status),
     /// This endpoint terminated the stream by sending an error to its peer.
     ErrorSent,
-    /// Explicit local cancellation.
+    /// The local endpoint cancelled the call or the peer sent Cancel.
     Cancelled,
-    /// A call deadline elapsed.
+    /// The call deadline or the server idle timeout elapsed.
     Deadline,
     /// Connection shutdown has begun.
     Shutdown,

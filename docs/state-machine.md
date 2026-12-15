@@ -1,32 +1,21 @@
 # Stream state
 
-One driver owns a connection's partial reads and writes. Applications supply a
-Tokio transport and own listeners, TLS and connection tasks. The driver rotates
-between commands, reads and writes with a fixed poll budget. Abort uses a
-separate signal, so a full command queue cannot block it.
-
-Each connection runs one RPC at a time. Client clones queue opens rather than
-multiplex streams. The runtime carries `Bytes`; generated code handles protobuf
-encoding. Generic connection and stream traits let generated clients use pools
-without boxing a future for every operation.
+Each connection runs one RPC at a time. Client clones queue opens. One
+driver owns partial reads and writes and rotates through commands, reads and
+writes with a fixed poll budget. Abort bypasses the command queue.
 
 ## Terminal and finished
 
-A call tracks send-closed, receive-closed, write-stopped, Invoke completion,
-terminal result and finished state. The first terminal result wins. Finished
-means the call has a result and no pending I/O or message delivery. Server
-handlers can await this during cleanup. The connection waits for the handler
-to return before running another call.
+A call is **terminal** when it has a result. The first result wins. A call
+is **finished** when it also has no pending I/O or message delivery. For
+example, a peer error can decide the result while a local write still needs
+to flush. On hard teardown the driver drops the transport before waking
+finish waiters, releasing pool accounting or replying to pending commands.
 
-A terminal stream signals the handler's context cancellation but lets the
-handler finish. It can still process buffered requests or await cleanup. The
-driver aborts a running handler only when the connection is torn down, including
-when shutdown grace expires.
-
-`CallState::terminate` stores the result in a `OnceLock`. Storing it does not
-release the call. Normal completion goes through the Finish transition; hard
-teardown drops the transport before waking finish waiters, releasing pool
-accounting or replying to pending commands. Driver abort follows the same order.
+A terminal call signals the handler's cancellation token. The handler can
+still process buffered requests or await `finish()` during cleanup. The
+connection waits for the handler to return before running another call.
+Connection teardown, including shutdown grace expiry, aborts the handler.
 
 | Event | Live call | Terminal call |
 |---|---|---|
@@ -109,13 +98,8 @@ new calls during draining with code 0 and `server shutting down`.
 
 ## Tests
 
-`transition::transition` handles only local commands and peer packets against
-half-close and terminal state. Table tests enumerate those decisions. The driver
-handles admission, routing, timers, cancellation, I/O and handler completion
-directly; independent Go traces check stream behavior through public APIs.
-
-Runtime tests control short I/O, blocked writes and flushes, dropped futures,
-queue saturation, deadlines, panics and teardown. A synchronous test waker checks
-that transport drop precedes finish notification. Idle-waiter tests check that
-pending calls release their count once, after transport cleanup. The separate
-[TLA+ model](../conformance/tla/README.md) explores bounded driver interleavings.
+[Transition tests](../crates/drpc/src/transition.rs) cover the table above
+for local commands and peer packets. [Runtime tests](../crates/drpc/src/runtime_tests/)
+control I/O, deadlines and handler completion. The [TLA+ model](../conformance/tla/README.md)
+explores bounded driver interleavings. Independent Go traces check behavior
+through the public APIs.

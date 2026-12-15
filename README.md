@@ -82,10 +82,9 @@ Set `ConnectionOptions.observer` to an `Arc<dyn drpc::observe::Observer>`.
 Callbacks report call start, completion, cancellation and connection byte counts.
 Start events borrow the RPC path; completion events include time spent in I/O
 and handler cleanup. Callbacks run synchronously and must not block or panic.
-No observer means no clock reads or event allocations. Connection byte counts
-include headers and read-ahead. The optional `stats` feature records per-path
-payload totals.
-
+Without an observer the driver skips timing calls for events and allocates
+no event data. Connection byte counts include headers and read-ahead. The
+optional `stats` feature records per-path payload totals.
 
 ## Tests
 
