@@ -50,6 +50,36 @@ impl Drop for Dropped {
 }
 
 #[tokio::test]
+async fn unary_and_streaming_agree_on_the_four_mib_boundary() {
+    let payload = Bytes::from(vec![1; 4 << 20]);
+    let mut mux = Mux::new();
+    mux.register("/unary", {
+        let payload = payload.clone();
+        move |_, _, _| std::future::ready(Ok(payload.clone()))
+    })
+    .unwrap();
+    mux.register_stream("/stream", move |_, _, _, mut sender| {
+        let payload = payload.clone();
+        async move { sender.send(payload).await }
+    })
+    .unwrap();
+    for path in ["/unary", "/stream"] {
+        let mut twirp = request("application/proto");
+        *twirp.uri_mut() = path.parse().unwrap();
+        let response = mux.handle(twirp).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.body().size_hint().exact(), Some(4 << 20));
+
+        let mut grpc = request("application/grpc-web+proto");
+        *grpc.uri_mut() = path.parse().unwrap();
+        let mut body = mux.handle(grpc).await.unwrap().into_body();
+        let trailer = next(&mut body).await.unwrap();
+        assert_eq!(trailer[0], 128);
+        assert!(trailer.ends_with(b"grpc-message: response message too large\r\n"));
+    }
+}
+
+#[tokio::test]
 async fn bounded_stream_advances_with_body_polling_and_drop_releases_handler() {
     let sent = Arc::new(AtomicUsize::new(0));
     let dropped = Arc::new(AtomicUsize::new(0));

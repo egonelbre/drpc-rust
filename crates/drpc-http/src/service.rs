@@ -115,6 +115,15 @@ enum Dispatch {
     Streaming(Body),
 }
 
+pub(crate) fn check_response_size(len: usize, maximum: usize, twirp: bool) -> Result<(), RpcError> {
+    // Twirp accepts exactly 4 MiB. grpc-web requires a smaller payload.
+    let limit = crate::grpc_web::MAX_MESSAGE_SIZE;
+    if len > maximum || len > limit || (!twirp && len == limit) {
+        return Err(RpcError::new(0, "response message too large"));
+    }
+    Ok(())
+}
+
 /// Register handlers before sharing the router. Handlers receive decoded
 /// frame bytes and the selected message encoding; JSON/protobuf conversion stays
 /// at the service edge. No transport or per-call task is spawned by this mux.
@@ -238,23 +247,26 @@ impl Mux {
                 metadata,
                 cancellation,
             };
+            let twirp = matches!(protocol, Protocol::Twirp(_));
             let output = match handler {
-                Handler::Unary(handler) => handler(ctx, protocol.encoding(), input).await?,
+                Handler::Unary(handler) => {
+                    let output = handler(ctx, protocol.encoding(), input).await?;
+                    check_response_size(output.len(), self.options.response_bytes, twirp)?;
+                    output
+                }
                 Handler::Streaming(handler) => {
-                    let unary = matches!(protocol, Protocol::Twirp(_));
                     let (sender, mut receiver) =
-                        crate::stream::Sender::channel(self.options.response_bytes, unary);
+                        crate::stream::Sender::channel(self.options.response_bytes, twirp);
                     let future = handler(ctx, protocol.encoding(), input, sender);
                     match protocol {
                         Protocol::GrpcWeb { text, .. } => {
-                            let stream = crate::stream::StreamBody {
-                                handler: Some(future),
+                            let stream = crate::stream::StreamBody::new(
+                                future,
                                 receiver,
-                                finished: None,
                                 cancel,
                                 text,
-                                error_limit: self.options.error_bytes,
-                            };
+                                self.options.error_bytes,
+                            );
                             return Ok(Dispatch::Streaming(Body::streaming(stream)));
                         }
                         Protocol::Twirp(_) => {
@@ -265,16 +277,6 @@ impl Mux {
                     }
                 }
             };
-            let cap = self
-                .options
-                .response_bytes
-                .min(crate::grpc_web::MAX_MESSAGE_SIZE);
-            if output.len() > cap
-                || (matches!(protocol, Protocol::GrpcWeb { .. })
-                    && output.len() == crate::grpc_web::MAX_MESSAGE_SIZE)
-            {
-                return Err(RpcError::new(0, "response message too large"));
-            }
             Ok(Dispatch::Unary(output))
         }
         .await;

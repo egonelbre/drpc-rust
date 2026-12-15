@@ -1,7 +1,7 @@
 //! Bounded output for HTTP server-streaming handlers.
 use crate::{
     body::Data,
-    service::{Cancel, RpcError, grpc_trailer_data},
+    service::{Cancel, RpcError, check_response_size, grpc_trailer_data},
 };
 use bytes::Bytes;
 use std::{
@@ -23,18 +23,18 @@ pub(crate) type HandlerFuture = Pin<Box<dyn Future<Output = Result<(), RpcError>
 pub struct Sender {
     sender: mpsc::Sender<Bytes>,
     maximum: usize,
-    unary: bool,
+    twirp: bool,
     sent: bool,
     encoding_error: Option<RpcError>,
 }
 impl Sender {
-    pub(crate) fn channel(maximum: usize, unary: bool) -> (Self, mpsc::Receiver<Bytes>) {
+    pub(crate) fn channel(maximum: usize, twirp: bool) -> (Self, mpsc::Receiver<Bytes>) {
         let (sender, receiver) = mpsc::channel(1);
         (
             Self {
                 sender,
-                maximum: maximum.min(crate::grpc_web::MAX_MESSAGE_SIZE),
-                unary,
+                maximum,
+                twirp,
                 sent: false,
                 encoding_error: None,
             },
@@ -58,19 +58,15 @@ impl Sender {
         if let Some(error) = &self.encoding_error {
             return Err(error.clone());
         }
-        if self.unary && self.sent {
+        if self.twirp && self.sent {
             return Err(RpcError::new(0, "EOF"));
         }
         let message = encode().inspect_err(|error| {
-            if self.unary {
+            if self.twirp {
                 self.encoding_error = Some(error.clone());
             }
         })?;
-        if message.len() > self.maximum
-            || (!self.unary && message.len() == crate::grpc_web::MAX_MESSAGE_SIZE)
-        {
-            return Err(RpcError::new(0, "response message too large"));
-        }
+        check_response_size(message.len(), self.maximum, self.twirp)?;
         self.sender
             .send(message)
             .await
@@ -80,38 +76,59 @@ impl Sender {
     }
 }
 
-pub(crate) struct StreamBody {
-    pub(crate) handler: Option<HandlerFuture>,
-    pub(crate) receiver: mpsc::Receiver<Bytes>,
-    pub(crate) finished: Option<Result<(), RpcError>>,
-    pub(crate) cancel: Cancel,
-    pub(crate) text: bool,
-    pub(crate) error_limit: usize,
+enum Phase {
+    Running(HandlerFuture),
+    Draining(Result<(), RpcError>),
+    Done,
 }
+
+pub(crate) struct StreamBody {
+    phase: Phase,
+    receiver: mpsc::Receiver<Bytes>,
+    cancel: Cancel,
+    text: bool,
+    error_limit: usize,
+}
+
 impl StreamBody {
+    pub(crate) fn new(
+        handler: HandlerFuture,
+        receiver: mpsc::Receiver<Bytes>,
+        cancel: Cancel,
+        text: bool,
+        error_limit: usize,
+    ) -> Self {
+        Self {
+            phase: Phase::Running(handler),
+            receiver,
+            cancel,
+            text,
+            error_limit,
+        }
+    }
+
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<Option<io::Result<Data>>> {
         // One handler poll and one receive per call. A full queue parks send,
         // then receiving one message wakes that handler for the next body poll.
-        if let Some(handler) = &mut self.handler
+        if let Phase::Running(handler) = &mut self.phase
             && let Poll::Ready(result) = handler.as_mut().poll(cx)
         {
-            self.finished = Some(result);
-            self.handler = None;
+            self.phase = Phase::Draining(result);
             self.receiver.close();
             self.cancel.0.cancel();
         }
-        match self.receiver.poll_recv(cx) {
-            Poll::Ready(Some(bytes)) => Poll::Ready(Some(Data::framed(bytes, 0, self.text))),
-            Poll::Ready(None) => match self.finished.take() {
-                Some(result) => Poll::Ready(Some(grpc_trailer_data(
-                    result.as_ref().err(),
-                    self.error_limit,
-                    self.text,
-                ))),
-                None if self.handler.is_none() => Poll::Ready(None),
-                None => Poll::Pending,
-            },
-            Poll::Pending => Poll::Pending,
+        if let Some(bytes) = std::task::ready!(self.receiver.poll_recv(cx)) {
+            return Poll::Ready(Some(Data::framed(bytes, 0, self.text)));
+        }
+        match &self.phase {
+            // The handler may drop its sender before returning a status.
+            Phase::Running(_) => Poll::Pending,
+            Phase::Draining(result) => {
+                let trailer = grpc_trailer_data(result.as_ref().err(), self.error_limit, self.text);
+                self.phase = Phase::Done;
+                Poll::Ready(Some(trailer))
+            }
+            Phase::Done => Poll::Ready(None),
         }
     }
 }
