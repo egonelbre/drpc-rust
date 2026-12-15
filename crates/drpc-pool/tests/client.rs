@@ -20,6 +20,49 @@ impl Drop for Guard<'_> {
 }
 
 #[tokio::test(start_paused = true)]
+async fn expired_deadline_rejects_an_immediate_dial_in_the_same_timer_tick() {
+    let pool = Pool::new(Options::default()).unwrap();
+    let client = pool.get(1, |_| async { panic!("expired call dialed") });
+    tokio::time::advance(Duration::from_micros(100)).await;
+    let mut options = CallOptions::default();
+    options.deadline = Some(tokio::time::Instant::now() - Duration::from_micros(1));
+    assert!(matches!(
+        client.open("/expired".into(), options.clone()).await,
+        Err(Error::Deadline)
+    ));
+    assert!(matches!(
+        client.unary("/expired".into(), options, Bytes::new()).await,
+        Err(Error::Deadline)
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn deadline_wins_over_a_late_dial_error_in_the_same_timer_tick() {
+    let pool = Pool::new(Options::default()).unwrap();
+    let client = pool.get(1, |_| async {
+        tokio::time::advance(Duration::from_micros(200)).await;
+        Err(Error::Closed)
+    });
+    let mut options = CallOptions::default();
+    options.deadline = Some(tokio::time::Instant::now() + Duration::from_micros(100));
+    let result = client.unary("/rpc".into(), options, Bytes::new()).await;
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_wins_over_a_dial_error_in_the_same_poll() {
+    let pool = Pool::new(Options::default()).unwrap();
+    let options = CallOptions::default();
+    let cancel = options.cancellation.clone();
+    let client = pool.get(1, |_| async {
+        cancel.cancel();
+        Err(Error::Closed)
+    });
+    let result = client.unary("/rpc".into(), options, Bytes::new()).await;
+    assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn call_deadline_and_cancellation_drop_pending_dial() {
     tokio::time::timeout(Duration::from_secs(1), check_dial_cleanup())
         .await

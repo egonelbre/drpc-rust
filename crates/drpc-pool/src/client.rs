@@ -77,7 +77,11 @@ where
         }
         let deadline = async {
             if let Some(at) = options.deadline {
-                tokio::time::sleep_until(at).await;
+                // A timer can round up to the next tick. An already expired
+                // deadline must win before the first poll of the dial.
+                if at > tokio::time::Instant::now() {
+                    tokio::time::sleep_until(at).await;
+                }
             } else {
                 std::future::pending::<()>().await;
             }
@@ -86,7 +90,17 @@ where
             biased;
             _ = options.cancellation.cancelled() => Err(Error::Cancelled),
             _ = deadline => Err(Error::Deadline),
-            lease = self.inner.pool.acquire(self.inner.key.clone(), &self.inner.dial) => lease,
+            lease = self.inner.pool.acquire(self.inner.key.clone(), &self.inner.dial) => {
+                // Cancellation can arrive during the dial's final poll.
+                if options.cancellation.is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
+                // The dial can finish after the deadline but before the timer ticks.
+                if options.deadline.is_some_and(|at| at <= tokio::time::Instant::now()) {
+                    return Err(Error::Deadline);
+                }
+                lease
+            }
         }
     }
 }

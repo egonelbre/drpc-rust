@@ -87,8 +87,8 @@ async fn generated_client_reuses_connection_through_pool_leases() {
             body: b"leased".to_vec(),
         };
         {
-            let client = EchoClient::new(lease.client().clone());
-            assert_eq!(client.unary(&input).await.unwrap(), input);
+            let client = EchoClient::new(lease.client());
+            assert_eq!(client.clone().unary(&input).await.unwrap(), input);
         }
         lease.release().await.unwrap();
         let lease = pool
@@ -98,7 +98,7 @@ async fn generated_client_reuses_connection_through_pool_leases() {
             .await
             .unwrap();
         {
-            let client = EchoClient::new(lease.client().clone());
+            let client = EchoClient::new(lease.client());
             let mut stream = client.server_stream(&input).await.unwrap();
             for _ in 0..3 {
                 assert_eq!(stream.recv().await.unwrap().unwrap(), input);

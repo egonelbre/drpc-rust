@@ -1,35 +1,46 @@
-//! Keyed caching of DRPC connections. Limits bound cached connections, not RPC
-//! concurrency. Checked-out connections are owned by the caller until returned.
+//! Cache DRPC connections by key. [`Pool::get`] returns a client immediately.
+//! Each call reuses an idle connection or runs the dial function on a cache miss.
+//! By default the cache has no size limit or expiration. Set [`Options`] to
+//! bound idle storage. Your application limits concurrent calls and dials.
 //!
-//! Memory use is allocation-conscious. Cache storage is reusable and bounded
-//! when capacity limits are set; callers bound concurrent checked-out calls and
-//! dials. Unlimited cache options retain entries until eviction or pool drop.
-//!
-//! Prefer [`Pool::get`] for a logical client that acquires and returns connections
-//! around calls. [`RpcRecv::finish`](drpc::RpcRecv::finish) also waits for its connection to return
-//! to the cache. The lower-level [`Pool::take`] and [`Pool::put`] methods let the
-//! application manage that ownership explicitly, as this cache-only example shows:
+//! Pass the pooled client to a generated client or call [`drpc::RpcConnection`]
+//! methods directly. This example uses an in-memory echo server.
 //!
 //! ```
-//! use drpc::{Client, ConnectionOptions};
+//! use drpc::{Client, RpcConnection};
 //! use drpc_pool::{Options, Pool};
 //!
 //! # #[tokio::main(flavor = "current_thread")]
 //! # async fn main() -> Result<(), drpc::Error> {
+//! # async fn dial(_: &'static str) -> Result<Client, drpc::Error> {
+//! #     let mut mux = drpc::Mux::new();
+//! #     mux.register("/echo", |_, mut stream| async move {
+//! #         while let Some(input) = stream.recv().await.unwrap() {
+//! #             stream.send(input).await.unwrap();
+//! #         }
+//! #         Ok(())
+//! #     })?;
+//! #     let (io, peer) = tokio::io::duplex(128);
+//! #     tokio::spawn(drpc::serve_connection(peer, std::sync::Arc::new(mux), Default::default()));
+//! #     Client::attach(io, Default::default())
+//! # }
 //! let mut options = Options::default();
 //! options.capacity = Some(8);
 //! options.key_capacity = Some(2);
 //! let pool = Pool::new(options)?;
-//! let (io, _peer) = tokio::io::duplex(64);
-//! let connection = Client::attach(io, ConnectionOptions::default())?;
-//! // Return only idle connections, with no other clone being used by a caller.
-//! pool.put("backend", connection);
-//! let connection = pool.take(&"backend").expect("cached connection");
-//! assert!(pool.take(&"backend").is_none());
-//! connection.shutdown().await?;
+//! let client = pool.get("backend", dial);
+//! for message in ["one", "two"] {
+//!     let reply = client.unary("/echo".into(), Default::default(), message.into()).await?;
+//!     assert_eq!(reply, message);
+//! }
+//! # pool.close();
 //! # Ok(())
 //! # }
 //! ```
+//!
+//! For streaming calls, [`finish`](drpc::RpcRecv::finish) waits for the connection
+//! to return to the cache. Use [`Pool::acquire`] to hold one connection across
+//! several calls, or [`Pool::take`] and [`Pool::put`] to manage checkout yourself.
 #![forbid(unsafe_code)]
 
 use drpc::{Client, Error};
@@ -183,6 +194,27 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// Remove the oldest reusable connection for a key. Connections still
     /// cleaning up a canceled call are skipped. This does not reserve against
     /// other `Client` clones; callers must not use clones after returning a client.
+    ///
+    /// ```
+    /// use drpc::{Client, ConnectionOptions};
+    /// use drpc_pool::{Options, Pool};
+    ///
+    /// # #[tokio::main(flavor = "current_thread")]
+    /// # async fn main() -> Result<(), drpc::Error> {
+    /// let mut options = Options::default();
+    /// options.capacity = Some(8);
+    /// options.key_capacity = Some(2);
+    /// let pool = Pool::new(options)?;
+    /// let (io, _peer) = tokio::io::duplex(64);
+    /// let connection = Client::attach(io, ConnectionOptions::default())?;
+    /// // Return only idle connections, with no other clone being used by a caller.
+    /// pool.put("backend", connection);
+    /// let connection = pool.take(&"backend").expect("cached connection");
+    /// assert!(pool.take(&"backend").is_none());
+    /// connection.shutdown().await?;
+    /// # Ok(())
+    /// # }
+    /// ```
     #[must_use = "use or return the checked-out connection"]
     pub fn take(&self, key: &K) -> Option<Client> {
         let mut entries = self.inner.entries();

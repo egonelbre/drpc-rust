@@ -5,9 +5,9 @@ use tokio::runtime::Handle;
 
 /// An exclusively checked-out connection, returned automatically on drop.
 ///
-/// Use [`Self::client`] to construct a generated client. Do not retain or use
-/// client clones after releasing the lease. Active calls keep the connection out
-/// of the cache until they finish, including cancellation cleanup. Drop does not
+/// Pass [`Self::client`] directly to a generated client's constructor.
+/// Active calls keep the connection out of the cache until they finish,
+/// including cancellation cleanup. Drop does not
 /// cancel those calls. Use [`Self::release`] to wait for deterministic reuse.
 pub struct Lease<K: Eq + Send + 'static> {
     pool: Pool<K>,
@@ -44,7 +44,20 @@ impl<K: Eq + Clone + Send + 'static> Pool<K> {
 }
 
 impl<K: Eq + Send + 'static> Lease<K> {
-    /// Borrow the checked-out client. Clones must not outlive their lease's use.
+    /// Borrow the checked-out client. A generated client constructed with
+    /// `EchoClient::new(lease.client())` and its clones borrow the lease.
+    /// Cloning the raw [`Client`] bypasses that check. Stop using any raw
+    /// clones before releasing the lease.
+    ///
+    /// ```compile_fail,E0505
+    /// use drpc::RpcConnection;
+    /// # async fn example(lease: drpc_pool::Lease<u8>) {
+    /// fn wrap<C: RpcConnection>(connection: C) -> C { connection }
+    /// let connection = wrap(lease.client());
+    /// lease.release().await.unwrap();
+    /// RpcConnection::open(&connection, "/echo".into(), Default::default()).await.unwrap();
+    /// # }
+    /// ```
     pub fn client(&self) -> &Client {
         &self
             .value

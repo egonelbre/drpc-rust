@@ -82,6 +82,24 @@ impl RpcConnection for Client {
     }
 }
 
+/// A generated client can borrow a connection for the duration of a pool lease.
+impl RpcConnection for &Client {
+    type Stream = RawStream;
+
+    async fn open(&self, path: Bytes, options: CallOptions) -> Result<RawStream, Error> {
+        Client::open(self, path, options).await
+    }
+
+    async fn unary(
+        &self,
+        path: Bytes,
+        options: CallOptions,
+        message: Bytes,
+    ) -> Result<Bytes, Error> {
+        Client::unary(self, path, options, message).await
+    }
+}
+
 impl RpcStream for RawStream {
     type SendHalf = SendHalf;
     type RecvHalf = RecvHalf;

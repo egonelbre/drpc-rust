@@ -1,8 +1,8 @@
 # drpc-pool
 
-A connection pool for DRPC clients. Connections are cached by key, with optional
-limits on the total count, count per key and time spent idle. These limits apply
-to cached connections, not concurrent calls or dials.
+By default the pool caches idle connections by key indefinitely. Set
+`capacity`, `key_capacity` and `expiration` to limit the cache. Your application
+controls how many calls and dials run at once.
 
 ## Pooled clients
 
@@ -33,14 +33,22 @@ Other handles and active calls continue normally.
 ## Leases
 
 `acquire(key, dial)` takes a connection, dialing on a cache miss, and returns a
-lease. Use `lease.client().clone()` with a generated client, then drop that
-client before releasing the lease.
+lease. Pass the borrow directly to the generated client. Rust checks that the
+client and its clones finish using the lease before you release it.
+
+```rust,ignore
+let lease = pool.acquire(key, dial).await?;
+let client = EchoClient::new(lease.client());
+let reply = client.unary(&request).await?;
+lease.release().await?;
+```
 
 Dropping an idle lease returns it immediately. Dropping a busy lease starts a
 task that waits for its calls to finish, without canceling them.
 `lease.release().await` waits for that return. Dropping the wait still returns
 the connection in the background. A failed or dropped dial adds nothing to the
-cache. Do not use client clones after releasing their lease.
+cache. Cloning the raw `drpc::Client` bypasses the borrow check. Stop using any
+raw clones before release.
 
 Background expiration and return tasks depend on the runtime where they started.
 If it shuts down before a stream's return task runs, the connection is dropped
