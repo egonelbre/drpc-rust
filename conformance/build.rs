@@ -15,6 +15,7 @@ fn main() -> std::io::Result<()> {
     ];
     drpc_build::configure()
         .protoc_executable(protoc.clone())
+        .extern_path(".collisions.ExternalPayload", "self::Payload")
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")
         .include_file("bindings.rs")
         .compile_protos(&protos, &includes)?;
@@ -24,6 +25,7 @@ fn main() -> std::io::Result<()> {
     let descriptors = out.join("descriptor.bin");
     drpc_build::configure_http()
         .protoc_executable(protoc)
+        .extern_path(".collisions.ExternalPayload", "self::Payload")
         .out_dir(&out)
         .file_descriptor_set_path(&descriptors)
         .extern_path(".external.Timestamp", "::prost_types::Timestamp")

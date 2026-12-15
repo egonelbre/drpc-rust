@@ -49,7 +49,9 @@ pub mod echo_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
@@ -70,7 +72,9 @@ pub mod echo_drpc {
                     .await?,
             )
         }
-        ///Invoke a server stream. Dropping this future abandons a queued open or cancels an activated call, including during initial request output. Dropping the returned receive stream cancels the call.
+        ///Send one request and stream the replies.
+        ///Dropping the future abandons a queued call or cancels an active one,
+        ///even while sending the request. Dropping the receiver cancels the call.
         pub async fn server_stream(
             &self,
             input: &super::Payload,
@@ -92,7 +96,9 @@ pub mod echo_drpc {
             let (_, inner) = stream.split();
             Ok(ServerStreamClientRecv { inner })
         }
-        ///Open a client-streaming RPC. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
+        ///Stream requests and receive one reply.
+        ///Dropping the future abandons a queued call or cancels an active one.
+        ///Dropping the stream cancels the call.
         pub async fn client_stream(
             &self,
         ) -> ::core::result::Result<ClientStreamClientSend<C::Stream>, ::drpc::Error> {
@@ -106,7 +112,9 @@ pub mod echo_drpc {
                     .await?,
             })
         }
-        ///Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
+        ///Open a bidirectional stream.
+        ///Dropping the future abandons a queued call or cancels an active one.
+        ///Dropping the stream cancels the call.
         pub async fn bidi(
             &self,
         ) -> ::core::result::Result<BidiClientStream<C::Stream>, ::drpc::Error> {
@@ -136,7 +144,7 @@ pub mod echo_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait Echo: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn unary(
@@ -213,33 +221,15 @@ pub mod echo_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::Echo + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(UNARY_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Payload = decode(input).map_err(status)?;
-                    let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(
-                SERVER_STREAM_RPC,
-                move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(UNARY_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
                     let service = service.clone();
                     async move {
                         let input = stream
@@ -248,68 +238,88 @@ pub mod echo_drpc {
                             .map_err(status)?
                             .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                         let input: super::Payload = decode(input).map_err(status)?;
-                        let (inner, _) = stream.split();
-                        <T as self::Echo>::server_stream(
-                            &*service,
-                            ctx,
-                            input,
-                            ServerStreamServerSend {
-                                inner: ServerStreamServerSendInner::Drpc(inner),
-                            },
-                        )
-                        .await
-                    }
-                },
-            )?;
-        }
-        {
-            let service = service.clone();
-            mux.register(
-                CLIENT_STREAM_RPC,
-                move |ctx, #[allow(unused_mut)] mut stream| {
-                    let service = service.clone();
-                    async move {
-                        let (mut send, inner) = stream.split();
-                        let output = <T as self::Echo>::client_stream(
-                            &*service,
-                            ctx,
-                            ClientStreamServerRecv { inner },
-                        )
-                        .await?;
-                        send.send(encode(&output)).await.map_err(status)?;
+                        let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
                         Ok(())
                     }
-                },
-            )?;
-        }
-        {
-            let service = service.clone();
-            mux.register(BIDI_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    <T as self::Echo>::bidi(&*service, ctx, BidiServerStream { inner: stream })
-                        .await
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(TYPE_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(
+                    SERVER_STREAM_RPC,
+                    move |ctx, #[allow(unused_mut)] mut stream| {
+                        let service = service.clone();
+                        async move {
+                            let input = stream
+                                .recv()
+                                .await
+                                .map_err(status)?
+                                .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                            let input: super::Payload = decode(input).map_err(status)?;
+                            let (inner, _) = stream.split();
+                            <T as self::Echo>::server_stream(
+                                &*service,
+                                ctx,
+                                input,
+                                ServerStreamServerSend {
+                                    inner: ServerStreamServerSendInner::Drpc(inner),
+                                },
+                            )
+                            .await
+                        }
+                    },
+                )?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Payload = decode(input).map_err(status)?;
-                    let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(
+                    CLIENT_STREAM_RPC,
+                    move |ctx, #[allow(unused_mut)] mut stream| {
+                        let service = service.clone();
+                        async move {
+                            let (mut send, inner) = stream.split();
+                            let output = <T as self::Echo>::client_stream(
+                                &*service,
+                                ctx,
+                                ClientStreamServerRecv { inner },
+                            )
+                            .await?;
+                            send.send(encode(&output)).await.map_err(status)?;
+                            Ok(())
+                        }
+                    },
+                )?;
+            }
+            {
+                let service = service.clone();
+                mux.register(BIDI_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        <T as self::Echo>::bidi(&*service, ctx, BidiServerStream { inner: stream })
+                            .await
+                    }
+                })?;
+            }
+            {
+                let service = service.clone();
+                mux.register(TYPE_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::Payload = decode(input).map_err(status)?;
+                        let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
     #[allow(dead_code)]
     fn http_decode<
@@ -339,7 +349,8 @@ pub mod echo_drpc {
             ::drpc_http::protocol::Encoding::Json => C::encode(message),
         }
     }
-    ///Register unary/server-streaming HTTP paths using the supplied JSON codec. Client-streaming paths return code 12.
+    ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
+    ///Client-streaming paths return code 12. A duplicate leaves the router unchanged.
     pub fn register_http<T: self::Echo + 'static, C>(
         mux: &mut ::drpc_http::service::Mux,
         service: ::std::sync::Arc<T>,
@@ -350,74 +361,79 @@ pub mod echo_drpc {
             + 'static
             + ::drpc_http::encoding::JsonCodec<super::Payload>,
     {
-        {
-            let service = service.clone();
-            mux.register(UNARY_RPC, move |ctx, encoding, input| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input: super::Payload = http_decode::<super::Payload, C>(input, encoding)?;
-                    let ctx = ::drpc::Ctx {
-                        metadata: ctx.metadata,
-                        cancellation: ctx.cancellation,
-                    };
-                    let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding)
-                        .map_err(::core::convert::Into::into)
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register_stream(SERVER_STREAM_RPC, move |ctx, encoding, input, sender| {
+                mux.register(UNARY_RPC, move |ctx, encoding, input| {
+                    let service = service.clone();
+                    async move {
+                        let input: super::Payload =
+                            http_decode::<super::Payload, C>(input, encoding)?;
+                        let ctx = ::drpc::Ctx {
+                            metadata: ctx.metadata,
+                            cancellation: ctx.cancellation,
+                        };
+                        let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
+                        http_encode::<super::Payload, C>(&output, encoding)
+                            .map_err(::core::convert::Into::into)
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input: super::Payload = http_decode::<super::Payload, C>(input, encoding)?;
-                    let ctx = ::drpc::Ctx {
-                        metadata: ctx.metadata,
-                        cancellation: ctx.cancellation,
-                    };
-                    let output = ServerStreamServerSend {
-                        inner: ServerStreamServerSendInner::Http {
-                            sender,
-                            encoding,
-                            encode: http_encode::<super::Payload, C>,
-                        },
-                    };
-                    <T as self::Echo>::server_stream(&*service, ctx, input, output)
-                        .await
-                        .map_err(::core::convert::Into::into)
-                }
+                mux.register_stream(SERVER_STREAM_RPC, move |ctx, encoding, input, sender| {
+                    let service = service.clone();
+                    async move {
+                        let input: super::Payload =
+                            http_decode::<super::Payload, C>(input, encoding)?;
+                        let ctx = ::drpc::Ctx {
+                            metadata: ctx.metadata,
+                            cancellation: ctx.cancellation,
+                        };
+                        let output = ServerStreamServerSend {
+                            inner: ServerStreamServerSendInner::Http {
+                                sender,
+                                encoding,
+                                encode: http_encode::<super::Payload, C>,
+                            },
+                        };
+                        <T as self::Echo>::server_stream(&*service, ctx, input, output)
+                            .await
+                            .map_err(::core::convert::Into::into)
+                    }
+                })?;
+            }
+            mux.register(CLIENT_STREAM_RPC, |_, _, _| async {
+                Err(::drpc_http::service::RpcError::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "HTTP client streaming is not supported",
+                ))
             })?;
-        }
-        mux.register(CLIENT_STREAM_RPC, |_, _, _| async {
-            Err(::drpc_http::service::RpcError::new(
-                ::drpc::UNIMPLEMENTED,
-                "HTTP client streaming is not supported",
-            ))
-        })?;
-        mux.register(BIDI_RPC, |_, _, _| async {
-            Err(::drpc_http::service::RpcError::new(
-                ::drpc::UNIMPLEMENTED,
-                "HTTP client streaming is not supported",
-            ))
-        })?;
-        {
-            let service = service.clone();
-            mux.register(TYPE_RPC, move |ctx, encoding, input| {
+            mux.register(BIDI_RPC, |_, _, _| async {
+                Err(::drpc_http::service::RpcError::new(
+                    ::drpc::UNIMPLEMENTED,
+                    "HTTP client streaming is not supported",
+                ))
+            })?;
+            {
                 let service = service.clone();
-                async move {
-                    let input: super::Payload = http_decode::<super::Payload, C>(input, encoding)?;
-                    let ctx = ::drpc::Ctx {
-                        metadata: ctx.metadata,
-                        cancellation: ctx.cancellation,
-                    };
-                    let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding)
-                        .map_err(::core::convert::Into::into)
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(TYPE_RPC, move |ctx, encoding, input| {
+                    let service = service.clone();
+                    async move {
+                        let input: super::Payload =
+                            http_decode::<super::Payload, C>(input, encoding)?;
+                        let ctx = ::drpc::Ctx {
+                            metadata: ctx.metadata,
+                            cancellation: ctx.cancellation,
+                        };
+                        let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
+                        http_encode::<super::Payload, C>(&output, encoding)
+                            .map_err(::core::convert::Into::into)
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
     ///Owned typed receiving half.
     pub struct ServerStreamClientRecv<R: ::drpc::RpcRecv = ::drpc::RecvHalf> {
@@ -433,7 +449,7 @@ pub mod echo_drpc {
                 None => Ok(None),
             }
         }
-        ///Wait for terminal status without consuming it; dropping does not cancel.
+        ///Wait for terminal status without consuming it. Dropping does not cancel.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -454,7 +470,8 @@ pub mod echo_drpc {
         inner: ServerStreamServerSendInner,
     }
     impl ServerStreamServerSend {
-        ///Send one encoded response with backpressure. Accepted DRPC sends survive dropping this future; a pending HTTP send is not queued if its future is dropped.
+        ///Send one encoded response with backpressure. Dropping the future
+        ///leaves accepted DRPC sends in progress and discards a pending HTTP send.
         pub async fn send(
             &mut self,
             message: &super::Payload,
@@ -473,7 +490,8 @@ pub mod echo_drpc {
                     .map_err(|error| ::drpc::Status::new(error.code, error.message)),
             }
         }
-        ///Half-close DRPC output; accepted closes survive dropping this future. HTTP CloseSend completes immediately as a no-op like Go's HTTP stream.
+        ///Half-close DRPC output. The driver completes an accepted close even if
+        ///the future is dropped. HTTP CloseSend returns immediately without sending.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             match &mut self.inner {
                 ServerStreamServerSendInner::Drpc(inner) => {
@@ -504,24 +522,23 @@ pub mod echo_drpc {
         inner: S,
     }
     impl<S: ::drpc::RpcStream> ClientStreamClientSend<S> {
-        ///Enqueue a request; accepted sends survive dropping this future.
+        ///Enqueue a request. Accepted sends survive dropping this future.
         pub async fn send(
             &mut self,
             input: &super::Payload,
         ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(input)).await
         }
-        ///Half-close, receive the first response and close the stream. Waits for local cleanup without requiring peer EOF. Dropping cancels the call.
+        ///Half-close, receive the first response and close the stream.
+        ///Wait for local cleanup without requiring peer EOF. Dropping cancels the call.
         pub async fn finish(mut self) -> ::core::result::Result<super::Payload, ::drpc::Error> {
-            self.inner.close_send().await?;
-            let bytes = self
-                .inner
-                .recv()
-                .await?
-                .ok_or(::drpc::Error::Protocol("missing response"))?;
+            let response = match self.inner.close_send().await {
+                Ok(()) => self.inner.recv().await,
+                Err(error) => Err(error),
+            };
             let _ = self.inner.close().await;
             let _ = self.inner.finish().await;
-            decode(bytes)
+            decode(response?.ok_or(::drpc::Error::Protocol("missing response"))?)
         }
     }
     ///Owned typed sending half.
@@ -529,14 +546,14 @@ pub mod echo_drpc {
         inner: S,
     }
     impl<S: ::drpc::RpcSend> BidiClientSendHalf<S> {
-        ///Enqueue a message; accepted sends survive dropping the future.
+        ///Enqueue a message. Accepted sends survive dropping the future.
         pub async fn send(
             &mut self,
             message: &super::Payload,
         ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
         }
-        ///Enqueue a half-close; accepted closes survive dropping the future.
+        ///Enqueue a half-close. Accepted closes survive dropping the future.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
@@ -555,7 +572,7 @@ pub mod echo_drpc {
                 None => Ok(None),
             }
         }
-        ///Wait for terminal status without consuming it; dropping does not cancel.
+        ///Wait for terminal status without consuming it. Dropping does not cancel.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -565,14 +582,14 @@ pub mod echo_drpc {
         inner: ::drpc::SendHalf,
     }
     impl BidiServerSend {
-        ///Enqueue a message; accepted sends survive dropping the future.
+        ///Enqueue a message. Accepted sends survive dropping the future.
         pub async fn send(
             &mut self,
             message: &super::Payload,
         ) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.send(encode(message)).await.map_err(status)
         }
-        ///Enqueue a half-close; accepted closes survive dropping the future.
+        ///Enqueue a half-close. Accepted closes survive dropping the future.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
@@ -598,7 +615,7 @@ pub mod echo_drpc {
         inner: S,
     }
     impl<S: ::drpc::RpcStream> BidiClientStream<S> {
-        ///Enqueue a message; dropping after enqueue does not interrupt delivery.
+        ///Enqueue a message. Dropping after enqueue does not interrupt delivery.
         pub async fn send(
             &mut self,
             message: &super::Payload,
@@ -614,11 +631,11 @@ pub mod echo_drpc {
                 None => Ok(None),
             }
         }
-        ///Half-close; after enqueue the driver completes it even if dropped.
+        ///Half-close. After enqueue the driver completes it even if dropped.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
-        ///Wait for terminal status; dropping this wait consumes nothing.
+        ///Wait for terminal status. Dropping this wait consumes nothing.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -637,7 +654,7 @@ pub mod echo_drpc {
         inner: ::drpc::RawStream,
     }
     impl BidiServerStream {
-        ///Enqueue a message; dropping after enqueue does not interrupt delivery.
+        ///Enqueue a message. Dropping after enqueue does not interrupt delivery.
         pub async fn send(
             &mut self,
             message: &super::Payload,
@@ -654,11 +671,11 @@ pub mod echo_drpc {
                 None => Ok(None),
             }
         }
-        ///Half-close; after enqueue the driver completes it even if dropped.
+        ///Half-close. After enqueue the driver completes it even if dropped.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
-        ///Wait for terminal status; dropping this wait consumes nothing.
+        ///Wait for terminal status. Dropping this wait consumes nothing.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.finish().await.map_err(status)
         }
@@ -714,7 +731,9 @@ pub mod other_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
@@ -766,7 +785,7 @@ pub mod other_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait Other: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn new_rpc(
@@ -814,33 +833,15 @@ pub mod other_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::Other + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(NEW_RPC_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Payload = decode(input).map_err(status)?;
-                    let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(
-                NEW_RPC_RPC_RPC,
-                move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(NEW_RPC_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
                     let service = service.clone();
                     async move {
                         let input = stream
@@ -849,35 +850,56 @@ pub mod other_drpc {
                             .map_err(status)?
                             .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
                         let input: super::Payload = decode(input).map_err(status)?;
-                        let output = <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
+                        let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
                         stream.send(encode(&output)).await.map_err(status)?;
                         Ok(())
                     }
-                },
-            )?;
-        }
-        {
-            let service = service.clone();
-            mux.register(
-                WITH_OPTIONS_RPC_RPC,
-                move |ctx, #[allow(unused_mut)] mut stream| {
-                    let service = service.clone();
-                    async move {
-                        let input = stream
-                            .recv()
-                            .await
-                            .map_err(status)?
-                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                        let input: super::Payload = decode(input).map_err(status)?;
-                        let output =
-                            <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
-                        stream.send(encode(&output)).await.map_err(status)?;
-                        Ok(())
-                    }
-                },
-            )?;
-        }
-        Ok(())
+                })?;
+            }
+            {
+                let service = service.clone();
+                mux.register(
+                    NEW_RPC_RPC_RPC,
+                    move |ctx, #[allow(unused_mut)] mut stream| {
+                        let service = service.clone();
+                        async move {
+                            let input = stream
+                                .recv()
+                                .await
+                                .map_err(status)?
+                                .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                            let input: super::Payload = decode(input).map_err(status)?;
+                            let output =
+                                <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
+                            stream.send(encode(&output)).await.map_err(status)?;
+                            Ok(())
+                        }
+                    },
+                )?;
+            }
+            {
+                let service = service.clone();
+                mux.register(
+                    WITH_OPTIONS_RPC_RPC,
+                    move |ctx, #[allow(unused_mut)] mut stream| {
+                        let service = service.clone();
+                        async move {
+                            let input = stream
+                                .recv()
+                                .await
+                                .map_err(status)?
+                                .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                            let input: super::Payload = decode(input).map_err(status)?;
+                            let output =
+                                <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
+                            stream.send(encode(&output)).await.map_err(status)?;
+                            Ok(())
+                        }
+                    },
+                )?;
+            }
+            Ok(())
+        })
     }
     #[allow(dead_code)]
     fn http_decode<
@@ -907,7 +929,8 @@ pub mod other_drpc {
             ::drpc_http::protocol::Encoding::Json => C::encode(message),
         }
     }
-    ///Register unary/server-streaming HTTP paths using the supplied JSON codec. Client-streaming paths return code 12.
+    ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
+    ///Client-streaming paths return code 12. A duplicate leaves the router unchanged.
     pub fn register_http<T: self::Other + 'static, C>(
         mux: &mut ::drpc_http::service::Mux,
         service: ::std::sync::Arc<T>,
@@ -918,56 +941,61 @@ pub mod other_drpc {
             + 'static
             + ::drpc_http::encoding::JsonCodec<super::Payload>,
     {
-        {
-            let service = service.clone();
-            mux.register(NEW_RPC_RPC, move |ctx, encoding, input| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input: super::Payload = http_decode::<super::Payload, C>(input, encoding)?;
-                    let ctx = ::drpc::Ctx {
-                        metadata: ctx.metadata,
-                        cancellation: ctx.cancellation,
-                    };
-                    let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding)
-                        .map_err(::core::convert::Into::into)
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(NEW_RPC_RPC_RPC, move |ctx, encoding, input| {
+                mux.register(NEW_RPC_RPC, move |ctx, encoding, input| {
+                    let service = service.clone();
+                    async move {
+                        let input: super::Payload =
+                            http_decode::<super::Payload, C>(input, encoding)?;
+                        let ctx = ::drpc::Ctx {
+                            metadata: ctx.metadata,
+                            cancellation: ctx.cancellation,
+                        };
+                        let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
+                        http_encode::<super::Payload, C>(&output, encoding)
+                            .map_err(::core::convert::Into::into)
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input: super::Payload = http_decode::<super::Payload, C>(input, encoding)?;
-                    let ctx = ::drpc::Ctx {
-                        metadata: ctx.metadata,
-                        cancellation: ctx.cancellation,
-                    };
-                    let output = <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding)
-                        .map_err(::core::convert::Into::into)
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(WITH_OPTIONS_RPC_RPC, move |ctx, encoding, input| {
+                mux.register(NEW_RPC_RPC_RPC, move |ctx, encoding, input| {
+                    let service = service.clone();
+                    async move {
+                        let input: super::Payload =
+                            http_decode::<super::Payload, C>(input, encoding)?;
+                        let ctx = ::drpc::Ctx {
+                            metadata: ctx.metadata,
+                            cancellation: ctx.cancellation,
+                        };
+                        let output = <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
+                        http_encode::<super::Payload, C>(&output, encoding)
+                            .map_err(::core::convert::Into::into)
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input: super::Payload = http_decode::<super::Payload, C>(input, encoding)?;
-                    let ctx = ::drpc::Ctx {
-                        metadata: ctx.metadata,
-                        cancellation: ctx.cancellation,
-                    };
-                    let output =
-                        <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
-                    http_encode::<super::Payload, C>(&output, encoding)
-                        .map_err(::core::convert::Into::into)
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(WITH_OPTIONS_RPC_RPC, move |ctx, encoding, input| {
+                    let service = service.clone();
+                    async move {
+                        let input: super::Payload =
+                            http_decode::<super::Payload, C>(input, encoding)?;
+                        let ctx = ::drpc::Ctx {
+                            metadata: ctx.metadata,
+                            cancellation: ctx.cancellation,
+                        };
+                        let output =
+                            <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
+                        http_encode::<super::Payload, C>(&output, encoding)
+                            .map_err(::core::convert::Into::into)
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
 }
 #[allow(clippy::useless_borrows_in_formatting)]

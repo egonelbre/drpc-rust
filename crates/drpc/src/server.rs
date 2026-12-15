@@ -23,13 +23,33 @@ pub struct Ctx {
 /// A byte-oriented RPC path router. Register before sharing it across connections.
 #[derive(Default)]
 pub struct Mux {
-    handlers: HashMap<Bytes, Arc<Handler>>,
+    handlers: HashMap<Bytes, Box<Handler>>,
 }
 impl Mux {
     /// Create an empty router.
     pub fn new() -> Self {
         Self::default()
     }
+    /// Register a group of handlers together. The closure receives an empty
+    /// router. If it returns an error or any path conflicts, this router stays
+    /// unchanged.
+    pub fn register_group(
+        &mut self,
+        register: impl FnOnce(&mut Self) -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        let mut group = Self::new();
+        register(&mut group)?;
+        if group
+            .handlers
+            .keys()
+            .any(|path| self.handlers.contains_key(path))
+        {
+            return Err(Error::Configuration("duplicate RPC path"));
+        }
+        self.handlers.extend(group.handlers);
+        Ok(())
+    }
+
     /// Register one handler. Duplicate paths are rejected, never overwritten.
     /// Success automatically half-closes the server's sending side; errors emit
     /// a peer-visible status. A handler panic terminates the connection
@@ -47,15 +67,15 @@ impl Mux {
         F: Fn(Ctx, RawStream) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<(), Status>> + Send + 'static,
     {
-        let path = path.into();
-        if self.handlers.contains_key(&path) {
-            return Err(Error::Configuration("duplicate RPC path"));
+        match self.handlers.entry(path.into()) {
+            std::collections::hash_map::Entry::Occupied(_) => {
+                Err(Error::Configuration("duplicate RPC path"))
+            }
+            std::collections::hash_map::Entry::Vacant(entry) => {
+                entry.insert(Box::new(move |ctx, stream| Box::pin(handler(ctx, stream))));
+                Ok(())
+            }
         }
-        self.handlers.insert(
-            path,
-            Arc::new(move |ctx, stream| Box::pin(handler(ctx, stream))),
-        );
-        Ok(())
     }
     #[cfg(feature = "stats")]
     pub(crate) fn contains(&self, path: &[u8]) -> bool {

@@ -43,7 +43,9 @@ pub mod match_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
@@ -80,7 +82,7 @@ pub mod match_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait Match: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn r#type(
@@ -113,47 +115,49 @@ pub mod match_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::Match + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(TYPE_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::super::shared::outer::Inner =
-                        decode(input).map_err(status)?;
-                    let output = <T as self::Match>::r#type(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(SELF_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(TYPE_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::super::shared::outer::Inner =
+                            decode(input).map_err(status)?;
+                        let output = <T as self::Match>::r#type(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Type = decode(input).map_err(status)?;
-                    let output = <T as self::Match>::self_(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(SELF_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::Type = decode(input).map_err(status)?;
+                        let output = <T as self::Match>::self_(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
 }
 ///Typed DRPC bindings for this service.
@@ -205,13 +209,17 @@ pub mod edge_cases_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
             self
         }
-        ///Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
+        ///Open a bidirectional stream.
+        ///Dropping the future abandons a queued call or cancels an active one.
+        ///Dropping the stream cancels the call.
         pub async fn foo1(
             &self,
         ) -> ::core::result::Result<Foo1ClientStream<C::Stream>, ::drpc::Error> {
@@ -225,7 +233,9 @@ pub mod edge_cases_drpc {
                     .await?,
             })
         }
-        ///Open a bidirectional call. Dropping this future abandons a queued open or cancels an activated call. Dropping the returned stream cancels the call.
+        ///Open a bidirectional stream.
+        ///Dropping the future abandons a queued call or cancels an active one.
+        ///Dropping the stream cancels the call.
         pub async fn foo_1_rpc(
             &self,
         ) -> ::core::result::Result<Foo1RpcClientStream<C::Stream>, ::drpc::Error> {
@@ -306,7 +316,7 @@ pub mod edge_cases_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait EdgeCases: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a bidirectional stream.
         fn foo1(
@@ -409,135 +419,141 @@ pub mod edge_cases_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::EdgeCases + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(FOO1_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    <T as self::EdgeCases>::foo1(&*service, ctx, Foo1ServerStream { inner: stream })
+                mux.register(FOO1_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        <T as self::EdgeCases>::foo1(
+                            &*service,
+                            ctx,
+                            Foo1ServerStream { inner: stream },
+                        )
                         .await
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(FOO1_RPC_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    <T as self::EdgeCases>::foo_1_rpc(
-                        &*service,
-                        ctx,
-                        Foo1RpcServerStream { inner: stream },
-                    )
-                    .await
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(RPC123_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
-                let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
+                mux.register(FOO1_RPC_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        <T as self::EdgeCases>::foo_1_rpc(
+                            &*service,
+                            ctx,
+                            Foo1RpcServerStream { inner: stream },
+                        )
                         .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Type = decode(input).map_err(status)?;
-                    let output = <T as self::EdgeCases>::_123(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(BOOL_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: bool = decode(input).map_err(status)?;
-                    let output = <T as self::EdgeCases>::bool(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(INT_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(RPC123_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::Type = decode(input).map_err(status)?;
+                        let output = <T as self::EdgeCases>::_123(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: i32 = decode(input).map_err(status)?;
-                    let output = <T as self::EdgeCases>::int(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(FLOAT_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(BOOL_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: bool = decode(input).map_err(status)?;
+                        let output = <T as self::EdgeCases>::bool(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: f32 = decode(input).map_err(status)?;
-                    let output = <T as self::EdgeCases>::float(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        {
-            let service = service.clone();
-            mux.register(BYTES_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                mux.register(INT_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: i32 = decode(input).map_err(status)?;
+                        let output = <T as self::EdgeCases>::int(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: ::prost::alloc::vec::Vec<u8> = decode(input).map_err(status)?;
-                    let output = <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(FLOAT_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: f32 = decode(input).map_err(status)?;
+                        let output = <T as self::EdgeCases>::float(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            {
+                let service = service.clone();
+                mux.register(BYTES_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: ::prost::alloc::vec::Vec<u8> = decode(input).map_err(status)?;
+                        let output = <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
     ///Owned typed sending half.
     pub struct Foo1ClientSendHalf<S: ::drpc::RpcSend = ::drpc::SendHalf> {
         inner: S,
     }
     impl<S: ::drpc::RpcSend> Foo1ClientSendHalf<S> {
-        ///Enqueue a message; accepted sends survive dropping the future.
+        ///Enqueue a message. Accepted sends survive dropping the future.
         pub async fn send(
             &mut self,
             message: &super::Type,
         ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
         }
-        ///Enqueue a half-close; accepted closes survive dropping the future.
+        ///Enqueue a half-close. Accepted closes survive dropping the future.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
@@ -556,7 +572,7 @@ pub mod edge_cases_drpc {
                 None => Ok(None),
             }
         }
-        ///Wait for terminal status without consuming it; dropping does not cancel.
+        ///Wait for terminal status without consuming it. Dropping does not cancel.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -566,14 +582,14 @@ pub mod edge_cases_drpc {
         inner: ::drpc::SendHalf,
     }
     impl Foo1ServerSend {
-        ///Enqueue a message; accepted sends survive dropping the future.
+        ///Enqueue a message. Accepted sends survive dropping the future.
         pub async fn send(
             &mut self,
             message: &super::Type,
         ) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.send(encode(message)).await.map_err(status)
         }
-        ///Enqueue a half-close; accepted closes survive dropping the future.
+        ///Enqueue a half-close. Accepted closes survive dropping the future.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
@@ -598,7 +614,7 @@ pub mod edge_cases_drpc {
         inner: S,
     }
     impl<S: ::drpc::RpcStream> Foo1ClientStream<S> {
-        ///Enqueue a message; dropping after enqueue does not interrupt delivery.
+        ///Enqueue a message. Dropping after enqueue does not interrupt delivery.
         pub async fn send(
             &mut self,
             message: &super::Type,
@@ -614,11 +630,11 @@ pub mod edge_cases_drpc {
                 None => Ok(None),
             }
         }
-        ///Half-close; after enqueue the driver completes it even if dropped.
+        ///Half-close. After enqueue the driver completes it even if dropped.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
-        ///Wait for terminal status; dropping this wait consumes nothing.
+        ///Wait for terminal status. Dropping this wait consumes nothing.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -637,7 +653,7 @@ pub mod edge_cases_drpc {
         inner: ::drpc::RawStream,
     }
     impl Foo1ServerStream {
-        ///Enqueue a message; dropping after enqueue does not interrupt delivery.
+        ///Enqueue a message. Dropping after enqueue does not interrupt delivery.
         pub async fn send(
             &mut self,
             message: &super::Type,
@@ -653,11 +669,11 @@ pub mod edge_cases_drpc {
                 None => Ok(None),
             }
         }
-        ///Half-close; after enqueue the driver completes it even if dropped.
+        ///Half-close. After enqueue the driver completes it even if dropped.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
-        ///Wait for terminal status; dropping this wait consumes nothing.
+        ///Wait for terminal status. Dropping this wait consumes nothing.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.finish().await.map_err(status)
         }
@@ -676,14 +692,14 @@ pub mod edge_cases_drpc {
         inner: S,
     }
     impl<S: ::drpc::RpcSend> Foo1RpcClientSendHalf<S> {
-        ///Enqueue a message; accepted sends survive dropping the future.
+        ///Enqueue a message. Accepted sends survive dropping the future.
         pub async fn send(
             &mut self,
             message: &super::Type,
         ) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.send(encode(message)).await
         }
-        ///Enqueue a half-close; accepted closes survive dropping the future.
+        ///Enqueue a half-close. Accepted closes survive dropping the future.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
@@ -702,7 +718,7 @@ pub mod edge_cases_drpc {
                 None => Ok(None),
             }
         }
-        ///Wait for terminal status without consuming it; dropping does not cancel.
+        ///Wait for terminal status without consuming it. Dropping does not cancel.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -712,14 +728,14 @@ pub mod edge_cases_drpc {
         inner: ::drpc::SendHalf,
     }
     impl Foo1RpcServerSend {
-        ///Enqueue a message; accepted sends survive dropping the future.
+        ///Enqueue a message. Accepted sends survive dropping the future.
         pub async fn send(
             &mut self,
             message: &super::Type,
         ) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.send(encode(message)).await.map_err(status)
         }
-        ///Enqueue a half-close; accepted closes survive dropping the future.
+        ///Enqueue a half-close. Accepted closes survive dropping the future.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
@@ -744,7 +760,7 @@ pub mod edge_cases_drpc {
         inner: S,
     }
     impl<S: ::drpc::RpcStream> Foo1RpcClientStream<S> {
-        ///Enqueue a message; dropping after enqueue does not interrupt delivery.
+        ///Enqueue a message. Dropping after enqueue does not interrupt delivery.
         pub async fn send(
             &mut self,
             message: &super::Type,
@@ -760,11 +776,11 @@ pub mod edge_cases_drpc {
                 None => Ok(None),
             }
         }
-        ///Half-close; after enqueue the driver completes it even if dropped.
+        ///Half-close. After enqueue the driver completes it even if dropped.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.close_send().await
         }
-        ///Wait for terminal status; dropping this wait consumes nothing.
+        ///Wait for terminal status. Dropping this wait consumes nothing.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Error> {
             self.inner.finish().await
         }
@@ -788,7 +804,7 @@ pub mod edge_cases_drpc {
         inner: ::drpc::RawStream,
     }
     impl Foo1RpcServerStream {
-        ///Enqueue a message; dropping after enqueue does not interrupt delivery.
+        ///Enqueue a message. Dropping after enqueue does not interrupt delivery.
         pub async fn send(
             &mut self,
             message: &super::Type,
@@ -804,11 +820,11 @@ pub mod edge_cases_drpc {
                 None => Ok(None),
             }
         }
-        ///Half-close; after enqueue the driver completes it even if dropped.
+        ///Half-close. After enqueue the driver completes it even if dropped.
         pub async fn close_send(&mut self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.close_send().await.map_err(status)
         }
-        ///Wait for terminal status; dropping this wait consumes nothing.
+        ///Wait for terminal status. Dropping this wait consumes nothing.
         pub async fn finish(&self) -> ::core::result::Result<(), ::drpc::Status> {
             self.inner.finish().await.map_err(status)
         }
@@ -860,7 +876,9 @@ pub mod rpc_123_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
@@ -882,7 +900,7 @@ pub mod rpc_123_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait _123: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn _123(
@@ -900,29 +918,31 @@ pub mod rpc_123_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::_123 + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(RPC123_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Type = decode(input).map_err(status)?;
-                    let output = <T as self::_123>::_123(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(RPC123_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::Type = decode(input).map_err(status)?;
+                        let output = <T as self::_123>::_123(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
 }
 ///Typed DRPC bindings for this service.
@@ -962,7 +982,9 @@ pub mod c_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
@@ -984,7 +1006,7 @@ pub mod c_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait C: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn echo(
@@ -1002,29 +1024,31 @@ pub mod c_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::C + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(ECHO_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Type = decode(input).map_err(status)?;
-                    let output = <T as self::C>::echo(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(ECHO_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::Type = decode(input).map_err(status)?;
+                        let output = <T as self::C>::echo(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
 }
 ///Typed DRPC bindings for this service.
@@ -1064,7 +1088,9 @@ pub mod t_drpc {
                 options: ::drpc::CallOptions::default(),
             }
         }
-        ///Set explicit metadata, cancellation and deadline for subsequent calls.
+        ///Set metadata, cancellation and an absolute deadline for subsequent calls.
+        ///Clones share the cancellation token and deadline. Set fresh options on a
+        ///clone to give one call its own timeout.
         #[must_use = "use the returned client to apply these call options"]
         pub fn with_options(mut self, options: ::drpc::CallOptions) -> Self {
             self.options = options;
@@ -1086,7 +1112,7 @@ pub mod t_drpc {
             )
         }
     }
-    ///Implement service methods; omitted methods return code 12.
+    ///Implement service methods. Omitted methods return code 12.
     pub trait T: ::core::marker::Send + ::core::marker::Sync {
         ///Handle a unary RPC.
         fn echo(
@@ -1104,28 +1130,30 @@ pub mod t_drpc {
             }
         }
     }
-    ///Register all service paths. Duplicate paths are errors.
+    ///Register all service paths. A duplicate leaves the router unchanged.
     pub fn register<T: self::T + 'static>(
         mux: &mut ::drpc::Mux,
         service: ::std::sync::Arc<T>,
     ) -> ::core::result::Result<(), ::drpc::Error> {
-        {
-            let service = service.clone();
-            mux.register(ECHO_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+        mux.register_group(|mux| {
+            {
                 let service = service.clone();
-                async move {
-                    let input = stream
-                        .recv()
-                        .await
-                        .map_err(status)?
-                        .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                    let input: super::Type = decode(input).map_err(status)?;
-                    let output = <T as self::T>::echo(&*service, ctx, input).await?;
-                    stream.send(encode(&output)).await.map_err(status)?;
-                    Ok(())
-                }
-            })?;
-        }
-        Ok(())
+                mux.register(ECHO_RPC, move |ctx, #[allow(unused_mut)] mut stream| {
+                    let service = service.clone();
+                    async move {
+                        let input = stream
+                            .recv()
+                            .await
+                            .map_err(status)?
+                            .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
+                        let input: super::Type = decode(input).map_err(status)?;
+                        let output = <T as self::T>::echo(&*service, ctx, input).await?;
+                        stream.send(encode(&output)).await.map_err(status)?;
+                        Ok(())
+                    }
+                })?;
+            }
+            Ok(())
+        })
     }
 }

@@ -148,6 +148,29 @@ impl Mux {
             options,
         })
     }
+    /// Register a group of handlers together. The closure receives an empty
+    /// router. If it returns an error or any path conflicts, this router stays
+    /// unchanged.
+    pub fn register_group(
+        &mut self,
+        register: impl FnOnce(&mut Self) -> Result<(), drpc::Error>,
+    ) -> Result<(), drpc::Error> {
+        let mut group = Self {
+            options: self.options,
+            ..Self::default()
+        };
+        register(&mut group)?;
+        if group
+            .handlers
+            .keys()
+            .any(|path| self.handlers.contains_key(path))
+        {
+            return Err(drpc::Error::Configuration("duplicate RPC path"));
+        }
+        self.handlers.extend(group.handlers);
+        Ok(())
+    }
+
     /// Register a unary path. Duplicate registration leaves the original handler
     /// intact. Paths use decoded URL bytes, as Go's `Request.URL.Path` does.
     pub fn register<F, Fut>(

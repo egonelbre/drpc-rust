@@ -39,8 +39,18 @@ Call `greet` with a borrowed request. Keep the raw connection handle for shutdow
 Generated clients can share a connection, but calls queue because DRPC runs one
 RPC at a time on it.
 
-Use `with_options(CallOptions)` for deadlines and cancellation. For streaming,
-see [echo.proto](../conformance/proto/echo.proto) and its
+Calls on a configured client and its clones share a cancellation token and an
+absolute deadline. The example makes one call. If you reuse a client, set
+fresh options on a clone immediately before each call to give it five seconds,
+including time in the queue.
+
+```rust
+let mut options = drpc::CallOptions::default();
+options.deadline = Some(tokio::time::Instant::now() + std::time::Duration::from_secs(5));
+let reply = client.clone().with_options(options).greet(&request).await?;
+```
+
+For streaming, see [echo.proto](../conformance/proto/echo.proto) and its
 [implementation](../conformance/src/fixture.rs). The [main README](../README.md)
 explains stream and future drops.
 

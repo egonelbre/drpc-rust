@@ -264,6 +264,44 @@ async fn client_helpers_and_edition_keywords_do_not_hide_rpcs() {
     server.await.unwrap().unwrap();
 }
 
+#[tokio::test(start_paused = true)]
+async fn cancelled_upload_finish_waits_for_cancel_and_pool_return() {
+    use std::time::Duration;
+    use tokio::io::AsyncReadExt;
+    use tokio::time::timeout;
+
+    // Exactly enough space for Invoke and CloseSend. Cancel must wait
+    // for the peer to read before the connection can return to the pool.
+    let size = CLIENT_STREAM_RPC.len() + 8;
+    let (io, mut peer) = tokio::io::duplex(size);
+    let mut options = ConnectionOptions::default();
+    options.soft_cancel = true;
+    let pool = drpc_pool::Pool::new(drpc_pool::Options::default()).unwrap();
+    pool.put(1, Client::attach(io, options).unwrap());
+    let client = pool.get(1, |_| async { panic!("unexpected dial") });
+    let options = CallOptions::default();
+    let cancel = options.cancellation.clone();
+    let upload = EchoClient::new(client)
+        .with_options(options)
+        .client_stream()
+        .await
+        .unwrap();
+    let mut finish = std::pin::pin!(upload.finish());
+    let tick = Duration::from_millis(1);
+    assert!(timeout(tick, &mut finish).await.is_err());
+    cancel.cancel();
+    assert!(timeout(tick, &mut finish).await.is_err());
+    assert!(pool.take(&1).is_none());
+    peer.read_exact(&mut vec![0; size]).await.unwrap();
+    assert!(matches!(
+        timeout(tick, finish).await.unwrap(),
+        Err(drpc::Error::Cancelled)
+    ));
+    let returned = pool.take(&1).expect("finish returned before pool return");
+    assert!(returned.is_idle());
+    returned.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn dropping_generated_upload_finish_cancels_before_connection_reuse() {
     use std::time::Duration;

@@ -47,6 +47,54 @@ impl Echo for Service {
     }
 }
 #[tokio::test]
+async fn duplicate_method_leaves_both_routers_unchanged() {
+    // The generator registers Unary before ServerStream.
+    let mut raw = drpc::Mux::new();
+    raw.register(SERVER_STREAM_RPC, |_, mut stream| async move {
+        stream.send("original".into()).await.unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert!(matches!(
+        register(&mut raw, Arc::new(Service)),
+        Err(drpc::Error::Configuration(_))
+    ));
+    raw.register(UNARY_RPC, |_, _| async { Ok(()) }).unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    let server = tokio::spawn(drpc::serve_connection(
+        peer,
+        Arc::new(raw),
+        Default::default(),
+    ));
+    let client = drpc::Client::attach(io, Default::default()).unwrap();
+    assert_eq!(
+        client
+            .unary(SERVER_STREAM_RPC, Default::default(), Default::default())
+            .await
+            .unwrap(),
+        "original"
+    );
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+
+    let mut http = Mux::new();
+    http.register(SERVER_STREAM_RPC, |_, _, _| async { Ok("original".into()) })
+        .unwrap();
+    assert!(matches!(
+        register_http::<_, SerdeJson>(&mut http, Arc::new(Service)),
+        Err(drpc::Error::Configuration(_))
+    ));
+    http.register(UNARY_RPC, |_, _, _| async { Ok(Default::default()) })
+        .unwrap();
+    let request = http::Request::builder()
+        .uri(SERVER_STREAM_RPC)
+        .body(String::new())
+        .unwrap();
+    let response = http.handle(request).await.unwrap();
+    assert_eq!(collect(response.into_body()).await, b"original");
+}
+
+#[tokio::test]
 async fn one_generated_service_implementation_serves_drpc_and_http() {
     tokio::time::timeout(std::time::Duration::from_secs(10), async {
         let service = Arc::new(Service);
