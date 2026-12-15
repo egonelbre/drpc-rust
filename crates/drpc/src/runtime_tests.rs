@@ -1393,8 +1393,43 @@ async fn terminal_handler_can_await_cleanup() {
 
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
+async fn dropping_both_server_halves_keeps_the_handler_result() {
+    let _hang = hang_guard();
+    let mut mux = Mux::new();
+    mux.register("/status", |ctx, stream| async move {
+        drop(stream.split());
+        // Give the driver a turn before the handler supplies its status.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert!(!ctx.cancellation.is_cancelled());
+        Err(Status::new(77, "handler result"))
+    })
+    .unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    let server = tokio::spawn(serve_connection(
+        peer,
+        Arc::new(mux),
+        ServerOptions::default(),
+    ));
+    let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let stream = client
+        .open("/status", CallOptions::default())
+        .await
+        .unwrap();
+    assert!(matches!(stream.finish().await, Err(Error::Remote(status))
+        if status == Status::new(77, "handler result")));
+    client.shutdown().await.unwrap();
+    server.await.unwrap().unwrap();
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
 async fn commands_queued_before_a_peer_terminal_are_answered() {
     for kind in [Kind::Close, Kind::Error, Kind::Cancel] {
+        check_handler_send(kind, false).await;
+        check_handler_send(kind, true).await;
+    }
+
+    async fn check_handler_send(kind: Kind, full: bool) {
         tokio::time::timeout(Duration::from_secs(1), async {
             let queued = Cancellation::new();
             let returned = Cancellation::new();
@@ -1415,11 +1450,22 @@ async fn commands_queued_before_a_peer_terminal_are_answered() {
                                 .await
                                 .is_err()
                         );
+                        if full {
+                            // Drop the reply but leave the command in the only
+                            // queue slot. The next send must wait for capacity.
+                            assert!(
+                                tokio::time::timeout(
+                                    Duration::from_millis(1),
+                                    stream.send("queued".into())
+                                )
+                                .await
+                                .is_err()
+                            );
+                        }
                         queued.cancel();
-                        // Accepted into the queue before the peer's terminal
-                        // packet is read, so the driver must still answer it.
-                        let second = stream.send(Bytes::from_static(b"second")).await;
-                        assert!(second.is_err());
+                        // Peer termination must wake both a queued send and a
+                        // send still waiting to enter the queue.
+                        assert!(stream.send("waiting".into()).await.is_err());
                         returned.cancel();
                         Ok(())
                     }
@@ -1450,7 +1496,7 @@ async fn commands_queued_before_a_peer_terminal_are_answered() {
             server.await.unwrap().unwrap();
         })
         .await
-        .unwrap_or_else(|_| panic!("{kind:?} left a queued handler command unanswered"));
+        .unwrap_or_else(|_| panic!("{kind:?} left a handler blocked (full={full})"));
     }
 }
 
@@ -1610,6 +1656,31 @@ async fn draining_server_rejects_new_invoke_without_running_handler() {
     );
     server.await.unwrap().unwrap();
     assert!(!called.load(Ordering::SeqCst));
+}
+
+#[cfg(feature = "server")]
+#[tokio::test]
+async fn server_propagates_driver_panic() {
+    struct PanicReader;
+    impl AsyncRead for PanicReader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            panic!("transport read panicked")
+        }
+    }
+    let task = tokio::spawn(serve_connection(
+        tokio::io::join(PanicReader, tokio::io::sink()),
+        Arc::new(Mux::new()),
+        ServerOptions::default(),
+    ));
+    let panic = task.await.unwrap_err().into_panic();
+    assert_eq!(
+        panic.downcast_ref::<&str>(),
+        Some(&"transport read panicked")
+    );
 }
 
 #[cfg(feature = "server")]
@@ -3295,6 +3366,33 @@ async fn open_waits_for_invoke_flush_after_metadata() {
     }
 }
 
+#[tokio::test(start_paused = true)]
+async fn shutdown_drains_an_invoke_before_the_caller_resumes() {
+    let _hang = hang_guard();
+    let (io, peer) = tokio::io::duplex(128);
+    let mut peer = Peer::new(peer);
+    let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let mut call = std::pin::pin!(client.unary("/rpc", CallOptions::default(), "request".into()));
+    std::future::poll_fn(|cx| {
+        assert!(call.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    assert_eq!(peer.recv().await.kind, Kind::Invoke);
+    assert_eq!(peer.recv().await.data, "request");
+    assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+
+    // Start draining before the caller can observe its Invoke acknowledgement.
+    let (shutdown, response, ()) = tokio::join!(biased;
+        client.shutdown(), call, async {
+            peer.send(1, 1, Kind::Message, "result").await;
+            peer.send(1, 2, Kind::CloseSend, Bytes::new()).await;
+        }
+    );
+    assert_eq!(response.unwrap(), "result");
+    shutdown.unwrap();
+}
+
 #[cfg(feature = "server")]
 #[tokio::test(start_paused = true)]
 async fn shutdown_drains_active_calls_before_grace() {
@@ -4749,6 +4847,51 @@ async fn unary_dropped_after_its_response_keeps_the_connection() {
     })
     .await
     .expect("dropped unary caller stalled the connection");
+}
+
+#[tokio::test(start_paused = true)]
+async fn early_unary_response_does_not_hide_request_or_close_send_failure() {
+    let _hang = hang_guard();
+    for cancel_request in [true, false] {
+        let gate = Gate::new();
+        // Allow Invoke and the request header. In the flush case, also
+        // allow the request body so only CloseSend remains to write.
+        gate.allow(6 + 4 + if cancel_request { 0 } else { 5 });
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let mut peer = Peer::new(peer);
+        let options = CallOptions::default();
+        let cancel = options.cancellation.clone();
+        let call = tokio::spawn(async move { client.unary("/s", options, "hello".into()).await });
+        gate.blocked.notified().await;
+        assert_eq!(peer.recv().await.kind, Kind::Invoke);
+        if !cancel_request {
+            assert_eq!(peer.recv().await.data, "hello");
+            gate.flush.store(1, Ordering::SeqCst);
+            gate.allow(usize::MAX);
+            assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+        }
+        peer.send(1, 1, Kind::Message, "ok").await;
+        // Let the driver deliver the response before failing the write.
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!(gate.read_bytes.load(Ordering::SeqCst), 6);
+        if cancel_request {
+            cancel.cancel();
+            assert!(matches!(call.await.unwrap(), Err(Error::Cancelled)));
+        } else {
+            gate.flush.store(2, Ordering::SeqCst);
+            gate.allow(usize::MAX);
+            assert!(matches!(call.await.unwrap(), Err(Error::Transport(e))
+                if e.kind() == std::io::ErrorKind::BrokenPipe));
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

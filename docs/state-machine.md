@@ -87,8 +87,10 @@ returns it.
 
 Dropping open skips a queued request or cancels the active call. Dropping unary
 cancels its call. Unary has no stream or command queue: the driver writes its
-request, CloseSend and, once the caller has the response, Close. Split halves can run in separate tasks; dropping the
-last half cancels. A finish wait owns no call lifetime and can be dropped freely.
+request, CloseSend and, once the caller has the response, Close. Split halves
+can run in separate tasks. Dropping the last client half cancels the call.
+Dropping both server halves leaves the handler in control of its result and
+does not signal context cancellation. A finish wait can be dropped freely.
 Dropping only the send half does not send CloseSend; call `close_send` explicitly
 when the peer needs request EOF.
 

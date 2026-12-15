@@ -124,7 +124,7 @@ states. The peer may terminate after Invoke's bytes arrive, before its flush
 finishes. Transport errors can occur at any active step.
 
 Dropping an open abandons it or cancels its active call. Dropping an accepted
-send leaves it with the driver. Dropping the last stream half is represented
+send leaves it with the driver. Dropping the last client half is represented
 as cancellation; reference counts and individual halves are not modeled.
 Dropping a finish wait changes no state. Canceling an old call's token does
 not affect a newer call.

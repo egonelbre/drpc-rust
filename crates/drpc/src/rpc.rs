@@ -30,7 +30,8 @@ pub trait RpcRecv: Send + Sync {
 }
 
 /// An owned bidirectional RPC. Split halves can run in separate tasks; dropping
-/// only one half must not cancel the other. Dropping the last half cancels.
+/// only one half must not cancel the other. Dropping the last client half
+/// cancels the call. Server handlers can drop both halves and return a status.
 /// Dropping the send half does not half-close the stream. Call
 /// [`RpcSend::close_send`] before dropping it if the peer needs request EOF.
 pub trait RpcStream: RpcSend + RpcRecv {

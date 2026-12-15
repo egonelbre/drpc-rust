@@ -153,7 +153,7 @@ pub(crate) struct Unary {
     send_error: Option<Error>,
     /// What Close's command reply would have carried.
     close_error: Option<Error>,
-    /// Close's result, sent once the call has finished.
+    /// Write result, including failures after an early response.
     done: oneshot::Sender<Result<(), Error>>,
 }
 impl Unary {
@@ -211,42 +211,83 @@ impl Unary {
             }
         }
     }
-    /// Report results the way the stream-based unary did, from the replies
-    /// its commands would have received: a failed send, preferring the peer's
-    /// status; a request the ended stream never took; otherwise the receive
-    /// result. A CloseSend the ended stream never took was not an error.
+    /// A peer status takes precedence over a failed send. If the call
+    /// ended before taking the request, report a send error. Skipping
+    /// CloseSend alone does not override the receive result.
     fn finish(self, state: &CallState) {
-        if let Some(reply) = self.response {
-            let remote_or = |error: Error| match state.terminal.get() {
+        let send_error = self
+            .send_error
+            .or_else(|| self.request.is_some().then(|| state.send_error()))
+            .map(|error| match state.terminal.get() {
                 Some(Err(remote @ Error::Remote(_))) => remote.clone(),
                 _ => error,
-            };
-            let error = if let Some(error) = self.send_error {
-                remote_or(error)
-            } else if self.request.is_some() {
-                remote_or(state.send_error())
-            } else {
-                match state.receive_end.get() {
-                    Some(Ok(())) => Error::Protocol("missing unary response"),
-                    Some(Err(error)) => error.clone(),
-                    None => state.error(),
-                }
-            };
+            });
+        if let Some(reply) = self.response {
+            let error = send_error.unwrap_or_else(|| match state.receive_end.get() {
+                Some(Ok(())) => Error::Protocol("missing unary response"),
+                Some(Err(error)) => error.clone(),
+                None => state.error(),
+            });
             let _ = reply.send(Err(error));
+        } else {
+            // A response can arrive before the request or CloseSend flushes.
+            // The caller still waits here for those writes and Close.
+            let _ = self
+                .done
+                .send(send_error.or(self.close_error).map_or(Ok(()), Err));
         }
-        let _ = self.done.send(self.close_error.map_or(Ok(()), Err));
     }
 }
+struct StreamIo {
+    commands: mpsc::Receiver<Command>,
+    messages: Option<PollSender<Bytes>>,
+    inbound: Option<Bytes>,
+}
+
+impl StreamIo {
+    fn new<T>(
+        driver: &Driver<T>,
+        state: &Arc<CallState>,
+        role: Role,
+    ) -> Result<(Self, RawStream), Error> {
+        let (commands, receive) = mpsc::channel(1);
+        let (send_messages, receive_messages) = mpsc::channel(1);
+        let stream = RawStream::new(
+            state.clone(),
+            driver.owner.upgrade().ok_or(Error::Closed)?,
+            commands,
+            receive_messages,
+            driver.options.max_message_size,
+            matches!(role, Role::Client),
+        );
+        Ok((
+            Self {
+                commands: receive,
+                messages: Some(PollSender::new(send_messages)),
+                inbound: None,
+            },
+            stream,
+        ))
+    }
+}
+
+enum Call {
+    Stream(StreamIo),
+    Unary(Unary),
+}
+
+struct SoftCancel {
+    reason: Error,
+    deadline: Timer,
+}
+
 struct Active {
     id: u64,
     observed_start: Option<Instant>,
     next_message: u64,
     state: Arc<CallState>,
-    commands: Option<mpsc::Receiver<Command>>,
-    messages: Option<PollSender<Bytes>>,
-    inbound: Option<Bytes>,
+    call: Call,
     opened: Option<Opened>,
-    unary: Option<Unary>,
     setup: Option<(Kind, Bytes)>,
     invoke: Option<Bytes>,
     invoked: bool,
@@ -257,9 +298,7 @@ struct Active {
     abandoned: Signal<Pin<Box<dyn Future<Output = ()> + Send>>>,
     cancel: Option<Signal<CancelWait>>,
     deadline: Option<Timer>,
-    cancel_deadline: Option<Timer>,
-    cancel_reason: Option<Error>,
-    cancel_reported: bool,
+    soft_cancel: Option<SoftCancel>,
     #[cfg(feature = "server")]
     handler: Option<Signal<tokio::task::JoinHandle<Result<(), Status>>>>,
     #[cfg(feature = "server")]
@@ -272,23 +311,8 @@ impl Active {
         state: Arc<CallState>,
         path: &Bytes,
         role: Role,
-        unary: Option<Unary>,
-    ) -> Result<(Self, Option<RawStream>), Error> {
-        let (mut receive_commands, mut messages, mut stream) = (None, None, None);
-        if unary.is_none() {
-            let (commands, receive) = mpsc::channel(1);
-            let (send_messages, receive_messages) = mpsc::channel(1);
-            stream = Some(RawStream::new(
-                state.clone(),
-                driver.owner.upgrade().ok_or(Error::Closed)?,
-                commands,
-                receive_messages,
-                driver.options.max_message_size,
-                matches!(role, Role::Client),
-            ));
-            receive_commands = Some(receive);
-            messages = Some(PollSender::new(send_messages));
-        }
+        call: Call,
+    ) -> Result<Self, Error> {
         #[cfg(feature = "stats")]
         {
             driver.transport.as_mut().ok_or(Error::Closed)?.stats = driver
@@ -317,40 +341,35 @@ impl Active {
             let state = state.clone();
             Signal::new(Box::pin(async move { state.cancel.wait().await }) as Pin<Box<_>>)
         };
-        Ok((
-            Self {
-                id,
-                observed_start,
-                next_message: 0,
-                state,
-                commands: receive_commands,
-                messages,
-                inbound: None,
-                opened: None,
-                unary,
-                setup: None,
-                invoke: None,
-                invoked: matches!(role, Role::Server),
-                pending: None,
-                local_send_closed: false,
-                recv_closed: false,
-                remote_stop: false,
-                abandoned,
-                cancel: None,
-                deadline: None,
-                cancel_deadline: None,
-                cancel_reason: None,
-                cancel_reported: false,
-                #[cfg(feature = "server")]
-                handler: None,
-                #[cfg(feature = "server")]
-                fatal: false,
-            },
-            stream,
-        ))
+        Ok(Self {
+            id,
+            observed_start,
+            next_message: 0,
+            state,
+            call,
+            opened: None,
+            setup: None,
+            invoke: None,
+            invoked: matches!(role, Role::Server),
+            pending: None,
+            local_send_closed: false,
+            recv_closed: false,
+            remote_stop: false,
+            abandoned,
+            cancel: None,
+            deadline: None,
+            soft_cancel: None,
+            #[cfg(feature = "server")]
+            handler: None,
+            #[cfg(feature = "server")]
+            fatal: false,
+        })
     }
 
-    fn report_finish(&self, observer: &mut Option<Arc<dyn Observer>>) {
+    fn finish(self, observer: &mut Option<Arc<dyn Observer>>) {
+        if let Call::Unary(unary) = self.call {
+            unary.finish(&self.state);
+        }
         if observer.is_some()
             && let Some(start) = self.observed_start
             && let Some(result) = self.state.terminal.get()
@@ -366,27 +385,31 @@ impl Active {
         }
     }
 
-    fn report_cancel(&mut self, observer: &mut Option<Arc<dyn Observer>>, outcome: CancelOutcome) {
-        if !self.cancel_reported {
-            self.cancel_reported = true;
-            emit(
-                observer,
-                Event::SoftCancelled {
-                    stream: self.id,
-                    outcome,
-                },
-            );
-        }
+    fn report_cancel(&self, observer: &mut Option<Arc<dyn Observer>>, outcome: CancelOutcome) {
+        emit(
+            observer,
+            Event::SoftCancelled {
+                stream: self.id,
+                outcome,
+            },
+        );
     }
 
     fn end_receive(&mut self, result: Result<(), Error>) {
         let _ = self.state.receive_end.set(result);
-        self.messages = None;
-        self.inbound = None;
+        if let Call::Stream(stream) = &mut self.call {
+            stream.messages = None;
+            stream.inbound = None;
+        }
     }
     fn terminate(&mut self, result: Result<(), Error>) {
         if self.state.terminal.get().is_none() {
             self.state.terminate(result.clone());
+            // Terminal calls stop taking commands. Wake capacity waiters now,
+            // since we keep the receiver until the handler returns.
+            if let Call::Stream(stream) = &mut self.call {
+                stream.commands.close();
+            }
             self.end_receive(result);
         }
     }
@@ -450,7 +473,7 @@ impl Active {
                 let _ = reply.send(result);
             }
             None => {
-                if let Some(unary) = &mut self.unary {
+                if let Call::Unary(unary) = &mut self.call {
                     unary.record(pending.kind, result);
                 }
             }
@@ -659,7 +682,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 self.options.shutdown_grace,
             ))));
             self.opens.close();
-            while let Ok(open) = self.opens.try_recv() {
+        }
+        if signals && self.shutdown_deadline.is_some() {
+            // A caller may still hold a permit reserved before close().
+            // Register for its send while we drain the active call.
+            while let Poll::Ready(Some(open)) = self.opens.poll_recv(cx) {
                 open.reply.fail(Error::Shutdown);
             }
         }
@@ -687,8 +714,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             fired = true;
             active.handler = None;
-            if let Some(commands) = &mut active.commands {
-                commands.close();
+            if let Call::Stream(stream) = &mut active.call {
+                stream.commands.close();
             }
             let terminal = active.state.terminal.get().is_some();
             active.fatal |= result
@@ -711,18 +738,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 active.setup = Some((kind, data));
             }
         }
-        let expired = signals
-            && active
-                .cancel_deadline
-                .as_mut()
-                .is_some_and(|timer| timer.poll(&self.signals).is_ready());
-        if expired {
+        if signals
+            && let Some(cancel) = active
+                .soft_cancel
+                .take_if(|cancel| cancel.deadline.poll(&self.signals).is_ready())
+        {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
-            let reason = active.cancel_reason.clone().unwrap_or(Error::Cancelled);
-            return Err(self.stop_reason(reason));
+            return Err(self.stop_reason(cancel.reason));
         }
         if signals
-            && active.cancel_reason.is_none()
+            && active.soft_cancel.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
         {
             let reason = if active.abandoned.poll(&self.signals).is_ready()
@@ -767,13 +792,18 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 };
                 let mut timer = Signal::new(Box::pin(tokio::time::sleep(grace)));
                 let _ = timer.poll(&self.signals); // Register even if the first Cancel write never wakes.
-                active.cancel_deadline = Some(timer);
-                active.cancel_reason = Some(reason);
+                active.soft_cancel = Some(SoftCancel {
+                    reason,
+                    deadline: timer,
+                });
                 active.setup = None;
                 active.invoke = None;
             }
         }
-        let cancel = active.cancel_reason.clone();
+        let cancel = active
+            .soft_cancel
+            .as_ref()
+            .map(|cancel| cancel.reason.clone());
         let boundary = self
             .transport
             .as_ref()
@@ -815,7 +845,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         if active.state.terminal.get().is_some()
             && active.pending.is_none()
-            && active.inbound.is_none()
+            && !matches!(&active.call, Call::Stream(stream) if stream.inbound.is_some())
         {
             #[cfg(feature = "server")]
             if active.fatal {
@@ -824,17 +854,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if !active.state.finished.is_set() {
                 active.state.mark_finished();
             }
-            if let Some(unary) = active.unary.take() {
-                unary.finish(&active.state);
-            }
             // A handler may await stream completion during cleanup. Publish
             // it after I/O finishes, but keep the handler's slot until return.
             #[cfg(feature = "server")]
             if active.handler.is_some() {
                 return Ok(fired);
             }
-            active.report_finish(&mut self.options.observer);
-            self.active = None;
+            if let Some(done) = self.active.take() {
+                done.finish(&mut self.options.observer);
+            }
             #[cfg(feature = "server")]
             if let Some(server) = &mut self.server {
                 server.idle = self
@@ -863,6 +891,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if open.reply.is_closed() || open.state.cancel.is_set() {
                 return Poll::Ready(Ok(()));
             }
+            if self.control.draining.is_cancelled() {
+                open.reply.fail(Error::Shutdown);
+                return Poll::Ready(Ok(()));
+            }
             if open.options.cancellation.is_cancelled() {
                 open.reply.fail(Error::Cancelled);
                 return Poll::Ready(Ok(()));
@@ -885,28 +917,27 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .last_stream
                 .checked_add(1)
                 .ok_or(Error::Protocol("stream ID exhausted"))?;
-            let (stream_reply, invoked, unary) = match open.reply {
-                Reply::Stream(reply) => (Some(reply), None, None),
-                Reply::Unary { invoked, unary } => (None, Some(invoked), Some(unary)),
+            let (call, opened) = match open.reply {
+                Reply::Stream(reply) => {
+                    let (io, stream) = StreamIo::new(self, &open.state, Role::Client)?;
+                    (Call::Stream(io), Opened::Stream(reply, stream))
+                }
+                Reply::Unary { invoked, unary } => (Call::Unary(unary), Opened::Unary(invoked)),
             };
-            let (mut active, stream) = Active::new(
+            let mut active = Active::new(
                 self,
                 self.last_stream,
                 open.state,
                 &open.path,
                 Role::Client,
-                unary,
+                call,
             )?;
             let (setup, invoke) = if metadata.is_empty() {
                 (Some((Kind::Invoke, open.path)), None)
             } else {
                 (Some((Kind::InvokeMetadata, metadata)), Some(open.path))
             };
-            active.opened = match (stream_reply, stream, invoked) {
-                (Some(reply), Some(stream), _) => Some(Opened::Stream(reply, stream)),
-                (_, _, Some(invoked)) => Some(Opened::Unary(invoked)),
-                _ => None,
-            };
+            active.opened = Some(opened);
             active.setup = setup;
             active.invoke = invoke;
             active.cancel = Some(Signal::new(Box::pin(
@@ -922,7 +953,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         let active = self.active.as_mut().ok_or(Error::Closed)?;
         if active.pending.is_some()
-            || active.cancel_reason.is_some()
+            || active.soft_cancel.is_some()
             || active.state.terminal.get().is_some()
         {
             return Poll::Pending;
@@ -933,11 +964,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             .setup
             .as_ref()
             .is_some_and(|(kind, _)| matches!(kind, Kind::CloseSend | Kind::Error))
+            && let Call::Stream(stream) = &mut active.call
         {
-            match active.commands.as_mut().map(|c| c.poll_recv(cx)) {
-                Some(Poll::Ready(command)) => command,
-                _ => return Poll::Pending,
-            }
+            std::task::ready!(stream.commands.poll_recv(cx))
         } else {
             None
         };
@@ -960,15 +989,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         let (kind, data, reply) = if let Some(command) = queued {
             (command.kind, command.data, Some(command.reply))
-        } else if let Some(unary) = &mut active.unary {
-            match unary.next(cx) {
-                Some((kind, data)) => (kind, data, None),
-                None => return Poll::Pending,
-            }
         } else {
-            match active.commands.as_mut().map(|c| c.poll_recv(cx)) {
-                Some(Poll::Ready(Some(c))) => (c.kind, c.data, Some(c.reply)),
-                _ => return Poll::Pending,
+            match &mut active.call {
+                Call::Unary(unary) => match unary.next(cx) {
+                    Some((kind, data)) => (kind, data, None),
+                    None => return Poll::Pending,
+                },
+                Call::Stream(stream) => match std::task::ready!(stream.commands.poll_recv(cx)) {
+                    Some(c) => (c.kind, c.data, Some(c.reply)),
+                    None => return Poll::Pending,
+                },
             }
         };
         let answer = |reply: Option<oneshot::Sender<Result<(), Error>>>, result| {
@@ -998,7 +1028,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         match active.transition(StreamEvent::Local(kind), &data)? {
             Effect::SendClosed => {
-                if let Some(unary) = &mut active.unary {
+                if let Call::Unary(unary) = &mut active.call {
                     unary.record(kind, Err(Error::SendClosed));
                 }
                 answer(reply, Err(Error::SendClosed));
@@ -1036,8 +1066,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     match pending.kind {
                         Kind::Cancel => {
                             active.report_cancel(&mut self.options.observer, CancelOutcome::Clean);
-                            active.cancel_reason = None;
-                            active.cancel_deadline = None;
+                            active.soft_cancel = None;
                         }
                         Kind::InvokeMetadata => {
                             active.setup = active.invoke.take().map(|path| (Kind::Invoke, path));
@@ -1071,25 +1100,26 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
 
         if let Some(active) = self.active.as_mut()
-            && active.inbound.is_some()
+            && let Call::Stream(stream) = &mut active.call
+            && stream.inbound.is_some()
         {
-            let Some(sender) = active.messages.as_mut() else {
-                active.inbound = None;
+            let Some(sender) = stream.messages.as_mut() else {
+                stream.inbound = None;
                 return Poll::Ready(Ok(()));
             };
             match sender.poll_reserve(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(_)) => {
-                    active.inbound = None;
-                    active.messages = None;
+                    stream.inbound = None;
+                    stream.messages = None;
                     return Poll::Ready(Ok(()));
                 }
                 Poll::Ready(Ok(())) => {}
             }
-            if let Some(message) = active.inbound.take()
+            if let Some(message) = stream.inbound.take()
                 && sender.send_item(message).is_err()
             {
-                active.messages = None;
+                stream.messages = None;
             }
             return Poll::Ready(Ok(()));
         }
@@ -1147,14 +1177,14 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             &packet.data,
         )? == Effect::Deliver
         {
-            match &mut active.unary {
+            match &mut active.call {
                 // Go's Invoke keeps the first response and ignores the rest.
-                Some(unary) => {
+                Call::Unary(unary) => {
                     if let Some(reply) = unary.response.take() {
                         let _ = reply.send(Ok(packet.data));
                     }
                 }
-                None => active.inbound = Some(packet.data),
+                Call::Stream(stream) => stream.inbound = Some(packet.data),
             }
         }
         Ok(())
@@ -1190,9 +1220,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         // Calling the user's factory is inside the task, so synchronous panics
         // are handled by the same JoinHandle policy as async handler panics.
         let path = packet.data;
-        let (mut active, stream) =
-            Active::new(self, packet.id.stream, state, &path, Role::Server, None)?;
-        let stream = stream.expect("server calls are streams");
+        let (io, stream) = StreamIo::new(self, &state, Role::Server)?;
+        let mut active = Active::new(
+            self,
+            packet.id.stream,
+            state,
+            &path,
+            Role::Server,
+            Call::Stream(io),
+        )?;
         let draining = self.shutdown_deadline.is_some();
         let handler = tokio::spawn(async move {
             if draining {
@@ -1216,7 +1252,7 @@ impl<T> Drop for Driver<T> {
         // the call's pool permit, just as the normal run() cleanup does.
         drop(self.transport.take());
         if let Some(mut active) = self.active.take() {
-            if active.cancel_reason.is_some() {
+            if active.soft_cancel.is_some() {
                 active.report_cancel(&mut self.options.observer, CancelOutcome::Failed);
             }
             #[cfg(feature = "server")]
@@ -1239,10 +1275,7 @@ impl<T> Drop for Driver<T> {
             if finishing {
                 active.state.mark_finished();
             }
-            if let Some(unary) = active.unary.take() {
-                unary.finish(&active.state);
-            }
-            active.report_finish(&mut self.options.observer);
+            active.finish(&mut self.options.observer);
         }
         self.opens.close();
         while let Ok(open) = self.opens.try_recv() {

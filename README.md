@@ -40,7 +40,8 @@ Each connection runs one RPC at a time; concurrent callers queue.
 
 Streams provide `send`, `recv`, `close_send`, `close`, `send_error`, `cancel`
 and `finish`. `split()` returns owned halves for use in separate tasks. Dropping
-one half leaves the other usable; dropping the last half cancels the call.
+one half leaves the other usable. Dropping the last client half cancels the call.
+Server handlers can drop both halves and still return a status.
 Dropping the receive half discards later messages.
 
 `recv()` returns `Ok(None)` when receiving ends. `finish()` waits for the call's

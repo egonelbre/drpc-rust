@@ -9,7 +9,9 @@ One connection carries one active RPC. Metadata and status messages preserve
 arbitrary bytes. Rust's core uses Tokio and `bytes::Bytes`; protobuf encoding
 belongs to generated bindings.
 
-Unary calls return the first response, as Go's `Invoke` does. Extra response
+Unary calls check the request and CloseSend writes even if the peer replies
+early. After those writes succeed, they return the first response, as Go's
+`Invoke` does. Extra response
 messages and later peer status do not replace that response. Closing the
 stream after the response does nothing once the peer has ended it. On a
 live stream, a failed Close fails the call, as in the pinned Go revision.

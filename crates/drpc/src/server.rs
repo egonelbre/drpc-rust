@@ -90,6 +90,10 @@ impl Drop for AbortOnDrop {
 /// Serve sequential RPCs on one transport. Dropping this future aborts the
 /// driver and its handler; shutdown drains within the configured grace.
 /// The application owns listeners and the task set for all connections.
+///
+/// # Panics
+/// Propagates panics from the connection driver, including transport panics.
+/// Handler panics instead fail the connection as described by [`Mux::register`].
 pub async fn serve_connection<T>(io: T, mux: Arc<Mux>, options: ServerOptions) -> Result<(), Error>
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -106,11 +110,23 @@ where
         Arc::downgrade(&owner),
         mux,
     )?;
-    let task = tokio::spawn(driver.run());
-    let _ = control.abort.set(task.abort_handle());
-    tokio::select! {biased;_=options.shutdown.cancelled()=>{control.draining.cancel();control.finished.cancelled().await;},_=control.finished.cancelled()=>{}}
-    // Await the driver task too; the drop signal alone is not a join guarantee.
-    let _ = task.await;
+    let mut task = tokio::spawn(driver.run());
+    control.set_driver(task.abort_handle());
+    let joined = tokio::select! {
+        biased;
+        _ = options.shutdown.cancelled() => {
+            control.draining.cancel();
+            task.await
+        }
+        result = &mut task => result,
+    };
+    // Drop records Closed even when the driver unwinds.
+    if let Err(error) = joined {
+        if error.is_panic() {
+            std::panic::resume_unwind(error.into_panic());
+        }
+        return Err(Error::Closed);
+    }
     match control.reason.get() {
         Some(Error::Closed | Error::Shutdown) => Ok(()),
         Some(e) => Err(e.clone()),

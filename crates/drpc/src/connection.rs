@@ -174,7 +174,7 @@ pub(crate) struct Control {
     pub draining: CancellationToken,
     pub finished: CancellationToken,
     pub reason: OnceLock<Error>,
-    pub abort: OnceLock<AbortHandle>,
+    abort: OnceLock<AbortHandle>,
     pending: std::sync::atomic::AtomicUsize,
     idle: tokio::sync::Notify,
 }
@@ -188,6 +188,9 @@ impl Control {
             pending: std::sync::atomic::AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
         })
+    }
+    pub fn set_driver(&self, handle: AbortHandle) {
+        self.abort.set(handle).expect("one driver per connection");
     }
     pub fn abort(&self, error: Error) {
         let _ = self.reason.set(error);
@@ -210,7 +213,7 @@ pub(crate) struct CallState {
     pub finished: Flag,
     pub cancel: Flag,
     /// The handler's cancellation; client calls have no handler.
-    pub context: Option<Cancellation>,
+    context: Option<Cancellation>,
     pub send_closed: std::sync::atomic::AtomicBool,
     connection: Option<Arc<Control>>,
     released: std::sync::atomic::AtomicBool,
@@ -359,7 +362,7 @@ impl Reply {
 /// A cloneable handle to one connection. Clones queue RPCs; they do not multiplex.
 #[derive(Clone)]
 pub struct Client {
-    pub(crate) owner: Arc<Owner>,
+    owner: Arc<Owner>,
     opens: mpsc::Sender<Open>,
     max_message: usize,
 }
@@ -425,7 +428,7 @@ impl Client {
             receiver,
         )?;
         let task = tokio::spawn(driver.run());
-        let _ = control.abort.set(task.abort_handle());
+        control.set_driver(task.abort_handle());
         Ok(Self {
             owner,
             opens,
@@ -475,9 +478,9 @@ impl Client {
         }
         Ok(())
     }
-    /// Queue a call and wait until the driver has flushed its Invoke. Until
-    /// then the caller's cancellation, deadline and connection drain apply
-    /// here; afterwards the driver enforces them.
+    /// Once queued, only the driver knows whether shutdown should reject
+    /// this call or drain it. The caller still enforces its own deadline
+    /// and cancellation while waiting for Invoke to flush.
     async fn submit<R>(
         &self,
         path: Bytes,
@@ -497,7 +500,11 @@ impl Client {
         };
         tokio::pin!(wait_deadline);
         let operation = async {
-            let permit = self.opens.reserve().await.map_err(|_| {
+            let permit = self.opens.reserve().await;
+            if self.owner.control.draining.is_cancelled() {
+                return Err(Error::Shutdown);
+            }
+            let permit = permit.map_err(|_| {
                 self.owner
                     .control
                     .reason
@@ -505,9 +512,6 @@ impl Client {
                     .cloned()
                     .unwrap_or(Error::Closed)
             })?;
-            if self.owner.control.draining.is_cancelled() {
-                return Err(Error::Shutdown);
-            }
             permit.send(Open {
                 path,
                 options,
@@ -520,7 +524,6 @@ impl Client {
             biased;
             _=cancel.cancelled()=>Err(Error::Cancelled),
             _=&mut wait_deadline=>Err(Error::Deadline),
-            _=self.owner.control.draining.cancelled()=>Err(Error::Shutdown),
             result=operation=>result,
         }
     }
@@ -620,7 +623,8 @@ impl RawStream {
             recv: RecvHalf { messages, lease },
         }
     }
-    /// Transfer both owned halves; only dropping the last half cancels the call.
+    /// Transfer both owned halves. Dropping the last client half cancels the call.
+    /// Server handlers can drop both halves and still return a status.
     /// Dropping the send half alone does not send CloseSend.
     #[must_use = "discarding both halves drops the stream"]
     pub fn split(self) -> (SendHalf, RecvHalf) {
@@ -663,7 +667,7 @@ impl RawStream {
 }
 /// Owned sending half. A mutable borrow serializes application writes.
 /// Dropping it does not half-close the stream; call [`Self::close_send`] first
-/// if the peer needs request EOF. Dropping the final half cancels the call.
+/// if the peer needs request EOF. Dropping the final client half cancels the call.
 pub struct SendHalf {
     commands: mpsc::Sender<Command>,
     lease: Arc<Lease>,
