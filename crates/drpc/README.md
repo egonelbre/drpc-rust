@@ -8,6 +8,10 @@ Use `Client::attach` for a client, or `Mux` and `serve_connection` for byte
 handlers. The crate documentation includes an in-memory echo example.
 `drpc-build` generates protobuf clients and service traits.
 
+On a manually built Tokio runtime, call `enable_time()` for deadlines, soft
+cancellation, graceful shutdown and transport closes that need to wait.
+An immediate transport close on peer EOF needs no timer.
+
 The driver owns partial reads and writes. Dropping an accepted send future
 leaves the send running. Use `cancel()` to cancel the call. `finish()` waits
 for the call's result and pending I/O, or for the transport to be dropped if

@@ -32,7 +32,8 @@ impl Mux {
     }
     /// Register one handler. Duplicate paths are rejected, never overwritten.
     /// Success automatically half-closes the server's sending side; errors emit
-    /// a peer-visible status. Handler panic terminates the connection.
+    /// a peer-visible status. A handler panic terminates the connection
+    /// after at most [`ConnectionOptions::shutdown_grace`] for pending writes.
     /// A terminal stream signals cancellation but lets the handler finish,
     /// including async cleanup. Connection teardown or shutdown grace expiry
     /// aborts a handler that is still running.
@@ -92,6 +93,9 @@ impl Drop for AbortOnDrop {
 /// The application owns listeners and the task set for all connections.
 ///
 /// # Panics
+/// Enable Tokio time for graceful shutdown, pending transport closes,
+/// handler panic cleanup and configured timeouts. These waits panic if
+/// the runtime has no time driver.
 /// Propagates panics from the connection driver, including transport panics.
 /// Handler panics instead fail the connection as described by [`Mux::register`].
 pub async fn serve_connection<T>(io: T, mux: Arc<Mux>, options: ServerOptions) -> Result<(), Error>

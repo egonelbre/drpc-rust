@@ -93,6 +93,7 @@ pub struct ConnectionOptions {
     /// Defaults to 100 ms, matching Go's soft-cancel write timeout.
     pub cancel_write_timeout: Duration,
     /// Allow the active RPC to finish during graceful shutdown.
+    /// Also bounds the server's attempt to flush a handler panic status.
     pub shutdown_grace: Duration,
     /// Server wait for the next invoke, excluding time inside an active RPC.
     pub inactivity_timeout: Option<Duration>,
@@ -464,6 +465,9 @@ impl Client {
         }
         if self.owner.control.draining.is_cancelled() {
             return Err(Error::Shutdown);
+        }
+        if let Some(reason) = self.owner.control.reason.get() {
+            return Err(reason.clone());
         }
         // Reject already-ineligible calls before allocating signals and reply
         // channels. The select and driver admission still handle later races.

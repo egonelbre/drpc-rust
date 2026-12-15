@@ -302,7 +302,7 @@ struct Active {
     #[cfg(feature = "server")]
     handler: Option<Signal<tokio::task::JoinHandle<Result<(), Status>>>>,
     #[cfg(feature = "server")]
-    fatal: bool,
+    fatal_deadline: Option<Timer>,
 }
 impl Active {
     fn new<T>(
@@ -362,7 +362,7 @@ impl Active {
             #[cfg(feature = "server")]
             handler: None,
             #[cfg(feature = "server")]
-            fatal: false,
+            fatal_deadline: None,
         })
     }
 
@@ -574,24 +574,38 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     }
     pub async fn run(mut self) {
         let result = poll_fn(|cx| self.poll(cx)).await;
-        let reason = result.err().unwrap_or(Error::Closed);
-        let _ = self.control.reason.set(reason);
+        let reason = self
+            .control
+            .reason
+            .get_or_init(|| result.err().unwrap_or(Error::Closed));
         // Idle, orderly closure gives wrappers such as TLS a chance to send
         // close_notify. Do not extend an existing shutdown deadline, and never
         // flush a failed or cancelled active stream through this path.
         if self.active.is_none()
-            && matches!(
-                self.control.reason.get(),
-                Some(Error::Closed | Error::Shutdown)
-            )
+            && matches!(reason, Error::Closed | Error::Shutdown)
             && let Some(transport) = &mut self.transport
         {
             let deadline = self.shutdown_deadline.as_ref().map_or_else(
                 || Instant::now() + self.options.shutdown_grace,
                 |timer| timer.future.deadline(),
             );
-            let _ =
-                tokio::time::timeout_at(deadline, poll_fn(|cx| transport.poll_shutdown(cx))).await;
+            // Ordinary EOF bypasses graceful draining. Reject queued calls
+            // before closing the transport. Draining may yield to Tokio
+            // even when the transport itself needs no timer.
+            if self.shutdown_deadline.is_none() {
+                self.opens.close();
+                while let Some(open) = self.opens.recv().await {
+                    open.reply.fail(reason.clone());
+                }
+            }
+            // A plain transport can close synchronously on peer EOF.
+            // Construct a timer only if shutdown needs to wait. Poll the
+            // timer even if shutdown consumes the entire cooperative budget.
+            tokio::select! {
+                biased;
+                _ = poll_fn(|cx| transport.poll_shutdown(cx)) => {}
+                _ = tokio::task::unconstrained(async { tokio::time::sleep_until(deadline).await }) => {}
+            }
         }
         drop(self.transport.take());
         #[cfg(feature = "server")]
@@ -683,20 +697,41 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             ))));
             self.opens.close();
         }
-        if signals && self.shutdown_deadline.is_some() {
-            // A caller may still hold a permit reserved before close().
-            // Register for its send while we drain the active call.
-            while let Poll::Ready(Some(open)) = self.opens.poll_recv(cx) {
-                open.reply.fail(Error::Shutdown);
+        if let Some(timer) = &mut self.shutdown_deadline {
+            let mut drained = self.active.is_none();
+            if signals || drained {
+                // Pending can mean an outstanding permit or an exhausted
+                // Tokio poll budget. Only None confirms the queue is empty.
+                loop {
+                    match self.opens.poll_recv(cx) {
+                        Poll::Ready(Some(open)) => open.reply.fail(Error::Shutdown),
+                        Poll::Ready(None) => break,
+                        Poll::Pending => {
+                            drained = false;
+                            break;
+                        }
+                    }
+                }
             }
-        }
-        if let Some(timer) = &mut self.shutdown_deadline
-            && (self.active.is_none() || (signals && timer.poll(&self.signals).is_ready()))
-        {
-            return Err(Error::Shutdown);
+            // The next Invoke may still be in the reader, even between
+            // frames of its metadata. Finish the rejection within grace.
+            #[cfg(feature = "server")]
+            if let Some(server) = &self.server {
+                drained = drained
+                    && server.deferred.is_none()
+                    && server.metadata.is_none()
+                    && !self
+                        .transport
+                        .as_ref()
+                        .is_some_and(Transport::has_pending_input);
+            }
+            if drained || (signals && timer.poll(&self.signals).is_ready()) {
+                return Err(Error::Shutdown);
+            }
         }
         #[cfg(feature = "server")]
         if signals
+            && self.shutdown_deadline.is_none()
             && self.active.is_none()
             && let Some(server) = &mut self.server
             && let Some(idle) = &mut server.idle
@@ -718,9 +753,15 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 stream.commands.close();
             }
             let terminal = active.state.terminal.get().is_some();
-            active.fatal |= result
+            if result
                 .as_ref()
-                .is_err_and(|error| error.is_panic() || !terminal);
+                .is_err_and(|error| error.is_panic() || !terminal)
+            {
+                // Include any queued output ahead of the panic status.
+                active.fatal_deadline = Some(Signal::new(Box::pin(tokio::time::sleep(
+                    self.options.shutdown_grace,
+                ))));
+            }
             if !terminal {
                 let (kind, status) = match result {
                     Ok(Ok(())) => (Kind::CloseSend, None),
@@ -737,6 +778,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 };
                 active.setup = Some((kind, data));
             }
+        }
+        #[cfg(feature = "server")]
+        if signals
+            && let Some(timer) = &mut active.fatal_deadline
+            && timer.poll(&self.signals).is_ready()
+        {
+            return Err(Error::Protocol("handler panicked"));
         }
         if signals
             && let Some(cancel) = active
@@ -848,7 +896,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && !matches!(&active.call, Call::Stream(stream) if stream.inbound.is_some())
         {
             #[cfg(feature = "server")]
-            if active.fatal {
+            if active.fatal_deadline.is_some() {
                 return Err(Error::Protocol("handler panicked"));
             }
             if !active.state.finished.is_set() {
@@ -874,14 +922,21 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         Ok(fired)
     }
+    fn is_server(&self) -> bool {
+        #[cfg(feature = "server")]
+        {
+            self.server.is_some()
+        }
+        #[cfg(not(feature = "server"))]
+        {
+            false
+        }
+    }
     fn poll_command(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         if self.active.is_none() {
-            #[cfg(feature = "server")]
-            if self.server.is_some() {
+            if self.is_server() || self.shutdown_deadline.is_some() {
+                // tick owns the closed queue until all opens are rejected.
                 return Poll::Pending;
-            }
-            if self.shutdown_deadline.is_some() {
-                return Poll::Ready(Err(Error::Shutdown));
             }
             let open = match self.opens.poll_recv(cx) {
                 Poll::Pending => return Poll::Pending,
@@ -1087,6 +1142,11 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
     }
     fn poll_read(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
+        // Once the last client call ends, EOF must not interrupt rejection
+        // of queued opens. Servers still need to read buffered invocations.
+        if self.shutdown_deadline.is_some() && self.active.is_none() && !self.is_server() {
+            return Poll::Pending;
+        }
         #[cfg(feature = "server")]
         if let Some(server) = &mut self.server
             && server.deferred.is_some()

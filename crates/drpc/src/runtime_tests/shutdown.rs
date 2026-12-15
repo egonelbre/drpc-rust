@@ -135,27 +135,73 @@ async fn shutdown_interrupts_blocked_delivery_and_write() {
 #[tokio::test(start_paused = true)]
 async fn draining_server_rejects_new_invoke_without_running_handler() {
     let _hang = hang_guard();
-    let started = Arc::new(tokio::sync::Notify::new());
-    let called = Arc::new(AtomicBool::new(false));
-    let mut mux = Mux::new();
-    let s = started.clone();
-    mux.register("/wait", move |ctx, _| {
-        let s = s.clone();
-        async move {
-            s.notify_one();
-            ctx.cancellation.cancelled().await;
-            Ok(())
+    for (with_metadata, invoke) in [(false, true), (true, true), (true, false)] {
+        let started = Arc::new(tokio::sync::Notify::new());
+        let called = Arc::new(AtomicBool::new(false));
+        let mut mux = Mux::new();
+        let s = started.clone();
+        mux.register("/wait", move |ctx, _| {
+            let s = s.clone();
+            async move {
+                s.notify_one();
+                ctx.cancellation.cancelled().await;
+                Ok(())
+            }
+        })
+        .unwrap();
+        let c = called.clone();
+        mux.register("/new", move |_, _| {
+            c.store(true, Ordering::SeqCst);
+            async { Ok(()) }
+        })
+        .unwrap();
+        let shutdown = Cancellation::new();
+        let (io, peer) = tokio::io::duplex(128);
+        let server = tokio::spawn(serve_connection(
+            io,
+            Arc::new(mux),
+            ServerOptions {
+                shutdown: shutdown.clone(),
+                ..Default::default()
+            },
+        ));
+        let mut peer = Peer::new(peer);
+        peer.send(1, 1, Kind::Invoke, "/wait").await;
+        started.notified().await;
+        shutdown.cancel();
+        tokio::task::yield_now().await;
+        if with_metadata {
+            let data = metadata::Metadata::from([("k".into(), "v".into())]);
+            peer.send(2, 1, Kind::InvokeMetadata, metadata::encode(&data).unwrap())
+                .await;
         }
-    })
-    .unwrap();
-    let c = called.clone();
-    mux.register("/new", move |_, _| {
-        c.store(true, Ordering::SeqCst);
-        async { Ok(()) }
-    })
-    .unwrap();
+        if invoke {
+            peer.send(2, if with_metadata { 2 } else { 1 }, Kind::Invoke, "/new")
+                .await;
+            let packet = peer.recv().await;
+            assert_eq!(packet.kind, Kind::Error);
+            assert_eq!(
+                Status::decode(&packet.data),
+                Status::new(0, "server shutting down")
+            );
+        }
+        tokio::time::timeout(Duration::from_secs(2), server)
+            .await
+            .expect("waiting for Invoke exceeded shutdown grace")
+            .unwrap()
+            .unwrap();
+        assert!(!called.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn draining_server_finishes_buffered_frames_before_closing() {
+    let _hang = hang_guard();
     let shutdown = Cancellation::new();
-    let (io, peer) = tokio::io::duplex(128);
+    let mut mux = Mux::new();
+    mux.register("/first", |_, _| async { Ok(()) }).unwrap();
+    let (io, peer) = tokio::io::duplex(256);
     let server = tokio::spawn(serve_connection(
         io,
         Arc::new(mux),
@@ -165,11 +211,18 @@ async fn draining_server_rejects_new_invoke_without_running_handler() {
         },
     ));
     let mut peer = Peer::new(peer);
-    peer.send(1, 1, Kind::Invoke, "/wait").await;
-    started.notified().await;
+    peer.send(1, 1, Kind::Invoke, "/first").await;
+    assert_eq!(peer.recv().await.kind, Kind::CloseSend);
     shutdown.cancel();
     tokio::task::yield_now().await;
-    peer.send(2, 1, Kind::Invoke, "/new").await;
+
+    // Queue the old call's final packet and the next call together. Peer
+    // splits the metadata across three frames, each read in a separate step.
+    let data = metadata::Metadata::from([("k".into(), "v".into())]);
+    peer.send(1, 2, Kind::CloseSend, "").await;
+    peer.send(2, 1, Kind::InvokeMetadata, metadata::encode(&data).unwrap())
+        .await;
+    peer.send(2, 2, Kind::Invoke, "/new").await;
     let packet = peer.recv().await;
     assert_eq!(packet.kind, Kind::Error);
     assert_eq!(
@@ -177,7 +230,6 @@ async fn draining_server_rejects_new_invoke_without_running_handler() {
         Status::new(0, "server shutting down")
     );
     server.await.unwrap().unwrap();
-    assert!(!called.load(Ordering::SeqCst));
 }
 
 #[tokio::test(start_paused = true)]
@@ -237,11 +289,18 @@ async fn shutdown_normalizes_cancellation_during_a_busy_write() {
     }
 }
 
+#[derive(Clone, Copy)]
+enum TransportClose {
+    Ready,
+    Stalled,
+    Busy,
+}
+
 struct ShutdownProbe {
     io: DuplexStream,
     called: Arc<AtomicBool>,
     dropped: Arc<AtomicBool>,
-    stall: bool,
+    close: TransportClose,
 }
 impl Drop for ShutdownProbe {
     fn drop(&mut self) {
@@ -270,17 +329,130 @@ impl AsyncWrite for ShutdownProbe {
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
         self.called.store(true, Ordering::SeqCst);
-        if self.stall {
-            Poll::Pending
-        } else {
-            Pin::new(&mut self.io).poll_shutdown(cx)
+        match self.close {
+            TransportClose::Ready => Pin::new(&mut self.io).poll_shutdown(cx),
+            TransportClose::Stalled => Poll::Pending,
+            TransportClose::Busy => {
+                while let Poll::Ready(budget) = tokio::task::coop::poll_proceed(cx) {
+                    budget.made_progress();
+                }
+                Poll::Pending
+            }
         }
     }
 }
 
+#[cfg(feature = "server")]
+#[test]
+fn peer_eof_with_immediate_transport_close_needs_no_timer() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    drop(peer);
+    runtime
+        .block_on(serve_connection(
+            io,
+            Arc::new(Mux::new()),
+            ServerOptions::default(),
+        ))
+        .unwrap();
+}
+
+#[tokio::test(start_paused = true)]
+async fn peer_eof_rejects_queued_and_new_calls_before_transport_shutdown_finishes() {
+    let (io, peer) = tokio::io::duplex(64);
+    let called = Arc::new(AtomicBool::new(false));
+    let client = Client::attach(
+        ShutdownProbe {
+            io,
+            called: called.clone(),
+            dropped: Arc::default(),
+            close: TransportClose::Stalled,
+        },
+        ConnectionOptions::default(),
+    )
+    .unwrap();
+    // Abandon the first call so the driver's next read sees EOF while
+    // the second call is still queued.
+    let mut first = Box::pin(client.open("/first", CallOptions::default()));
+    let mut queued = Box::pin(client.open("/queued", CallOptions::default()));
+    std::future::poll_fn(|cx| {
+        assert!(first.as_mut().poll(cx).is_pending());
+        assert!(queued.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    drop(first);
+    drop(peer);
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert!(called.load(Ordering::SeqCst));
+    assert!(client.is_closed());
+    assert!(matches!(
+        tokio::time::timeout(Duration::from_millis(10), queued).await,
+        Ok(Err(Error::Closed))
+    ));
+    let options = CallOptions {
+        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        client.open("/rpc", options.clone()).await,
+        Err(Error::Closed)
+    ));
+    assert!(matches!(
+        client.unary("/rpc", options, Bytes::new()).await,
+        Err(Error::Closed)
+    ));
+}
+
+#[test]
+fn draining_a_full_queue_on_peer_eof_needs_no_timer() {
+    let _hang = hang_guard();
+    tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap()
+        .block_on(async {
+            let (io, peer) = tokio::io::duplex(64);
+            let called = Arc::new(AtomicBool::new(false));
+            let client = Client::attach(
+                ShutdownProbe {
+                    io,
+                    called: called.clone(),
+                    dropped: Arc::default(),
+                    close: TransportClose::Ready,
+                },
+                ConnectionOptions {
+                    open_capacity: 256,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let mut queued: Vec<_> = (0..256)
+                .map(|_| Box::pin(client.open("/rpc", CallOptions::default())))
+                .collect();
+            tokio::task::unconstrained(std::future::poll_fn(|cx| {
+                for open in &mut queued {
+                    assert!(open.as_mut().poll(cx).is_pending());
+                }
+                Poll::Ready(())
+            }))
+            .await;
+            // Make the first open the abandoned one so the driver sees EOF
+            // before admitting a call.
+            drop(queued.remove(0));
+            drop(peer);
+            for open in queued {
+                assert!(matches!(open.await, Err(Error::Closed)));
+            }
+            assert!(matches!(client.shutdown().await, Err(Error::Closed)));
+            assert!(called.load(Ordering::SeqCst));
+        });
+}
+
 #[tokio::test(start_paused = true)]
 async fn idle_transport_shutdown_is_attempted_and_bounded() {
-    for stall in [false, true] {
+    for close in [TransportClose::Ready, TransportClose::Stalled] {
         let (io, _peer) = tokio::io::duplex(64);
         let called = Arc::new(AtomicBool::new(false));
         let dropped = Arc::new(AtomicBool::new(false));
@@ -290,7 +462,7 @@ async fn idle_transport_shutdown_is_attempted_and_bounded() {
                 io,
                 called: called.clone(),
                 dropped: dropped.clone(),
-                stall,
+                close,
             },
             ConnectionOptions {
                 shutdown_grace: grace,
@@ -307,6 +479,30 @@ async fn idle_transport_shutdown_is_attempted_and_bounded() {
         assert!(dropped.load(Ordering::SeqCst));
         assert!(started.elapsed() <= grace + Duration::from_millis(1));
     }
+}
+
+// A busy transport keeps the runtime runnable, so use a real clock.
+#[tokio::test]
+async fn busy_transport_cannot_starve_the_shutdown_timer() {
+    let (io, _peer) = tokio::io::duplex(64);
+    let probe = ShutdownProbe {
+        io,
+        called: Arc::default(),
+        dropped: Arc::default(),
+        close: TransportClose::Busy,
+    };
+    let client = Client::attach(
+        probe,
+        ConnectionOptions {
+            shutdown_grace: Duration::from_millis(5),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), client.shutdown())
+        .await
+        .expect("transport starved the grace timer")
+        .unwrap();
 }
 
 #[cfg(feature = "server")]
@@ -923,4 +1119,70 @@ async fn teardown_replies_to_a_pending_close_before_publishing_finish() {
     })
     .await
     .expect("teardown with a pending Close stalled");
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_rejects_all_queued_opens_before_transport_close() {
+    let _hang = hang_guard();
+    check_queued_shutdown(false).await;
+    check_queued_shutdown(true).await;
+}
+
+async fn check_queued_shutdown(eof: bool) {
+    let (io, _peer) = tokio::io::duplex(64);
+    let called = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let probe = ShutdownProbe {
+        io,
+        called: called.clone(),
+        dropped: dropped.clone(),
+        close: TransportClose::Stalled,
+    };
+    let options = ConnectionOptions {
+        open_capacity: 256,
+        shutdown_grace: Duration::from_secs(60),
+        ..Default::default()
+    };
+    let client = if eof {
+        // Unlike DuplexStream, this reader can report EOF with no budget left.
+        struct Eof;
+        impl AsyncRead for Eof {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                _: &mut Context<'_>,
+                _: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Poll::Ready(Ok(()))
+            }
+        }
+        Client::attach(tokio::io::join(Eof, probe), options)
+    } else {
+        Client::attach(probe, options)
+    }
+    .unwrap();
+    let mut opens: Vec<_> = (0..256)
+        .map(|_| Box::pin(client.open("/q", CallOptions::default())))
+        .collect();
+    let mut draining = Box::pin(client.shutdown());
+    // Queue more requests than a driver poll can process before yielding.
+    tokio::task::unconstrained(std::future::poll_fn(|cx| {
+        for req in &mut opens {
+            assert!(req.as_mut().poll(cx).is_pending());
+        }
+        assert!(draining.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    }))
+    .await;
+    tokio::time::sleep(Duration::from_millis(1)).await;
+    assert!(called.load(Ordering::SeqCst));
+    assert!(!dropped.load(Ordering::SeqCst));
+    for (i, req) in opens.into_iter().enumerate() {
+        let rejected = tokio::time::timeout(Duration::from_millis(10), req).await;
+        assert!(
+            matches!(rejected, Ok(Err(Error::Shutdown))),
+            "open {i} was not rejected promptly"
+        );
+    }
+    draining.await.unwrap();
+    assert!(dropped.load(Ordering::SeqCst));
 }

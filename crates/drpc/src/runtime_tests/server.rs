@@ -482,6 +482,26 @@ async fn server_propagates_driver_panic() {
     );
 }
 
+#[tokio::test(start_paused = true)]
+async fn handler_panic_cannot_wait_forever_for_an_unread_status() {
+    let _hang = hang_guard();
+    let mut mux = Mux::new();
+    mux.register("/panic", |_, _| async { panic!("test handler panic") })
+        .unwrap();
+    let (io, peer) = tokio::io::duplex(4);
+    let mut options = ServerOptions::default();
+    options.connection.shutdown_grace = Duration::from_millis(50);
+    let task = tokio::spawn(serve_connection(io, Arc::new(mux), options));
+    let mut peer = Peer::new(peer);
+    peer.send(1, 1, Kind::Invoke, "/panic").await;
+    // Keep the peer open without reading the panic status.
+    let result = tokio::time::timeout(Duration::from_millis(100), task)
+        .await
+        .expect("blocked panic response retained the connection")
+        .unwrap();
+    assert!(matches!(result, Err(Error::Protocol("handler panicked"))));
+}
+
 #[tokio::test]
 async fn handler_panic_reports_status_and_closes_connection() {
     let _hang = hang_guard();

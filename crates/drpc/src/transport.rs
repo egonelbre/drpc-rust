@@ -77,6 +77,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         self.writing = true;
         Ok(())
     }
+    #[cfg(feature = "server")]
+    pub(crate) fn has_pending_input(&self) -> bool {
+        self.reader.is_partial()
+    }
     pub(crate) fn can_discard_packet(&self) -> bool {
         // A completed packet still owns its flush. Interrupting that phase can
         // release the connection while a buffered transport retains its bytes.
