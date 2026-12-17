@@ -69,9 +69,13 @@ Checked-out connections are unaffected. Eviction and dropping the last pool
 handle abort cached connections, including any clones still held by callers.
 Transport close errors are not reported.
 
-Lookup and per-key eviction scan the queue. The queue keeps its allocated
-capacity until the pool is dropped. With nonallocating keys, warmed take/put
-and acquire/drop cycles allocate nothing. Check with:
+Lookup and per-key eviction scan the queue. A quiescent `close()` retains
+the queue storage. A concurrent insertion or a key destructor that refills
+the pool during close can replace it.
+
+With nonallocating keys, warmed take/put and acquire/drop cycles on reusable
+connections allocate nothing. Removing multiple stale entries during one
+lookup can allocate temporary storage. Check with:
 
 ```sh
 cargo bench -p drpc-pool --bench allocations

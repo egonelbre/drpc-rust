@@ -41,8 +41,9 @@ The benchmarks assert these limits:
 - Rejected canceled or expired opens allocate nothing with prepared options.
 - Rejecting oversized status output or sending an error after termination
   allocates nothing.
-- Warmed pool take/put and acquire/drop cycles allocate nothing with
-  nonallocating keys.
+- Warmed pool hits with nonallocating keys reuse storage across take/put
+  and acquire/drop cycles. The stale-entry check covers one removal, and
+  the refill check runs without concurrent insertion during close.
 - Static migration headers, prefix reads and replay allocate nothing.
 - Reused HTTP metadata, status and frame output allocate nothing.
 - After 100 warmup calls and 1,000 measured calls, retained core allocation

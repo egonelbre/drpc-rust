@@ -119,9 +119,9 @@ impl<K> Drop for Inner<K> {
 
 /// Shared keyed connection cache, with FIFO eviction globally and per key.
 ///
-/// A contiguous queue reuses storage across take/put cycles, with no allocation
-/// per returned connection after reaching its high-water capacity. Lookup and
-/// per-key eviction are linear in cached connections. Prefer bounded caches.
+/// A contiguous queue reuses storage for warmed take/put cycles. Removing
+/// multiple stale entries in one lookup can allocate temporary storage.
+/// Lookup and per-key eviction are linear in cached connections. Prefer bounded caches.
 /// A key whose equality panics propagates the panic to the caller, but leaves
 /// the cache usable. Equality runs under the cache lock and must not call
 /// back into this pool. Removed keys are dropped after unlocking.
