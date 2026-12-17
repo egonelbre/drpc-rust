@@ -2,6 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
+if [[ $(uname) == Darwin ]]; then ./scripts/test-pre-push.sh; fi
 cargo fmt --all --check
 cargo test -p drpc --lib --no-default-features --locked
 cargo clippy -p drpc --lib --tests --no-default-features --locked -- -D warnings

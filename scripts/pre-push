@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Install as .git/hooks/pre-push in the macOS checkout.
 set -euo pipefail
+# Push transports the original objects, regardless of local replacement refs.
+export GIT_NO_REPLACE_OBJECTS=1
 
 check_commit() (
     source=${DRPC_GO_SOURCE:-../drpc}
@@ -9,12 +11,17 @@ check_commit() (
 
     stage=$(mktemp -d "${TMPDIR:-/tmp}/drpc-push.XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    git archive "$1" | tar -xf - -C "$stage"
+    # A Git archive can omit tests marked export-ignore. Check out the
+    # outgoing tree through a private index, leaving staged changes alone.
+    mkdir "$stage/tree"
+    export GIT_INDEX_FILE="$stage/index"
+    git -c core.sparseCheckout=false read-tree "$1"
+    git checkout-index --all --prefix="$stage/tree/"
     # Git sets repository variables for hooks. The Go checkout is a
     # separate repository and must resolve the pin in its own object store.
     unset $(git rev-parse --local-env-vars)
-    cd "$stage"
-    # Cargo can reuse an archived test binary for older worktree sources.
+    cd "$stage/tree"
+    # Cargo can reuse a test binary for older worktree sources.
     # Keep each tip's build products private, including concurrent pushes.
     export CARGO_TARGET_DIR="$PWD/target"
     unset CARGO_BUILD_BUILD_DIR
@@ -28,7 +35,13 @@ check_commit() (
 
 # Git supplies one update per line. A tag and branch can share a commit.
 checked=" "
-while read -r local_ref oid remote_ref remote_oid; do
+# Only the source expression can contain spaces (e.g. HEAD@{1 second ago}).
+while IFS= read -r update; do
+    update=${update% *}
+    remote_ref=${update##* }
+    update=${update% *}
+    oid=${update##* }
+    local_ref=${update% *}
     if [[ $oid =~ ^0+$ ]]; then continue; fi
     case "$remote_ref" in
         refs/heads/*) commit=$(git rev-parse --verify "$oid^{commit}") ;;
