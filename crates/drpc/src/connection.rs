@@ -401,13 +401,18 @@ impl Client {
     /// Whether no open or active call is pending and the connection remains usable.
     /// This is an observation, not a reservation against other client clones.
     pub fn is_idle(&self) -> bool {
-        !self.is_closed()
-            && self
-                .owner
-                .control
-                .pending
-                .load(std::sync::atomic::Ordering::Acquire)
-                == 0
+        matches!(self.idle_state(), Ok(true))
+    }
+    fn idle_state(&self) -> Result<bool, Error> {
+        let control = &self.owner.control;
+        // Teardown publishes its reason before releasing the last call.
+        // Read the count first so a zero from that release makes the
+        // reason visible to is_closed too.
+        let pending = control.pending.load(std::sync::atomic::Ordering::Acquire);
+        if self.is_closed() {
+            return Err(control.reason.get().cloned().unwrap_or(Error::Shutdown));
+        }
+        Ok(pending == 0)
     }
     /// Wait until queued/active calls finish, including cancellation I/O cleanup.
     /// Closing the connection returns an error. Dropping the wait changes nothing.
@@ -419,10 +424,7 @@ impl Client {
             tokio::pin!(notified);
             // Register before observing the count, including multiple waiters.
             notified.as_mut().enable();
-            if self.is_closed() {
-                return Err(control.reason.get().cloned().unwrap_or(Error::Shutdown));
-            }
-            if control.pending.load(std::sync::atomic::Ordering::Acquire) == 0 {
+            if self.idle_state()? {
                 return Ok(());
             }
             tokio::select! {

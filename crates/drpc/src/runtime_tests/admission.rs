@@ -726,3 +726,27 @@ async fn partial_invoke_rejects_early_responses() {
     assert!(matches!(reply, Err(Error::Protocol(_))), "{reply:?}");
     assert!(client.is_closed());
 }
+
+#[tokio::test]
+async fn releasing_the_last_call_on_disconnect_never_reports_idle() {
+    let _hang = hang_guard();
+    for _ in 0..100 {
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+        let stream = client.open("/rpc", CallOptions::default()).await.unwrap();
+        // Race the last pending-count release on the driver's worker.
+        // The connection stays busy until it closes.
+        let checking = client.clone();
+        let observer = tokio::task::spawn_blocking(move || {
+            drop(peer);
+            while !checking.is_closed() {
+                assert!(!checking.is_idle());
+                std::hint::spin_loop();
+            }
+        });
+        assert!(matches!(client.wait_idle().await, Err(Error::Closed)));
+        observer.await.unwrap();
+        assert!(matches!(stream.finish().await, Err(Error::Closed)));
+        assert!(!client.is_idle());
+    }
+}
