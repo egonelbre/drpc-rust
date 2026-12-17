@@ -46,6 +46,28 @@ struct State<T, const N: usize> {
     waiting: Semaphore,
 }
 impl<T, const N: usize> State<T, N> {
+    fn close(&self) -> VecDeque<PrefixReader<T, N>> {
+        self.closed.cancel();
+        self.slots.close();
+        std::mem::take(&mut *self.queue.lock().unwrap_or_else(PoisonError::into_inner))
+    }
+
+    fn try_accept(
+        &self,
+        router_closed: &CancellationToken,
+    ) -> Result<Option<PrefixReader<T, N>>, ()> {
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+        if router_closed.is_cancelled() || self.closed.is_cancelled() {
+            return Err(());
+        }
+        let io = queue.pop_front();
+        drop(queue);
+        if io.is_some() {
+            self.slots.add_permits(1);
+        }
+        Ok(io)
+    }
+
     fn deliver(
         &self,
         permit: SemaphorePermit<'_>,
@@ -75,15 +97,7 @@ struct Owner<T, const N: usize> {
 }
 impl<T, const N: usize> Owner<T, N> {
     fn close(&self) {
-        self.state.closed.cancel();
-        self.state.slots.close();
-        let queue = std::mem::take(
-            &mut *self
-                .state
-                .queue
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-        );
+        let queue = self.state.close();
         if let Some(router) = self.router.upgrade() {
             let mut routes = router.routes.lock().unwrap_or_else(PoisonError::into_inner);
             if routes
@@ -159,17 +173,13 @@ impl<T, const N: usize> Route<T, N> {
             let notified = self.owner.state.arrived.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
+            if let Some(io) = self
+                .owner
+                .state
+                .try_accept(&self.closed)
+                .map_err(|()| stopped())?
             {
-                let state = &self.owner.state;
-                let mut queue = state.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                if self.closed.is_cancelled() || state.closed.is_cancelled() {
-                    return Err(stopped());
-                }
-                if let Some(io) = queue.pop_front() {
-                    drop(queue);
-                    state.slots.add_permits(1);
-                    return Ok(io);
-                }
+                return Ok(io);
             }
             tokio::select! {
                 _=&mut notified=>{},

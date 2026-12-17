@@ -261,8 +261,8 @@ fn route_wakeups_can_close_the_route_inline() {
         atomic::{AtomicBool, Ordering},
     };
     use std::task::{Context, Wake, Waker};
-    type T = &'static [u8];
-    struct Close(Route<T, 1>, AtomicBool);
+    type Input = &'static [u8];
+    struct Close(Route<Input, 1>, AtomicBool);
     impl Wake for Close {
         fn wake(self: Arc<Self>) {
             if self.1.swap(true, Ordering::Relaxed) {
@@ -280,31 +280,32 @@ fn route_wakeups_can_close_the_route_inline() {
                 .build()
                 .unwrap()
                 .block_on(async {
-                    let mut opts = drpc_migrate::Options::default();
-                    opts.queue_capacity = 1;
-                    let (r, d) = Router::<T, 1>::new(opts).unwrap();
-                    let w = Waker::from(Arc::new(Close(d.clone(), AtomicBool::new(false))));
+                    let mut options = drpc_migrate::Options::default();
+                    options.queue_capacity = 1;
+                    let (router, route) = Router::<Input, 1>::new(options).unwrap();
+                    let closing_waker =
+                        Waker::from(Arc::new(Close(route.clone(), AtomicBool::new(false))));
                     if full {
-                        r.dispatch(b"a").await.unwrap();
-                        let mut dispatch = std::pin::pin!(r.dispatch(b"b"));
+                        router.dispatch(b"a").await.unwrap();
+                        let mut dispatch = std::pin::pin!(router.dispatch(b"b"));
                         assert!(
                             dispatch
                                 .as_mut()
-                                .poll(&mut Context::from_waker(&w))
+                                .poll(&mut Context::from_waker(&closing_waker))
                                 .is_pending()
                         );
-                        d.accept().await.unwrap();
+                        route.accept().await.unwrap();
                     } else {
-                        let mut accept = std::pin::pin!(d.accept());
+                        let mut accept = std::pin::pin!(route.accept());
                         assert!(
                             accept
                                 .as_mut()
-                                .poll(&mut Context::from_waker(&w))
+                                .poll(&mut Context::from_waker(&closing_waker))
                                 .is_pending()
                         );
-                        r.dispatch(b"a").await.unwrap();
+                        router.dispatch(b"a").await.unwrap();
                     }
-                    assert!(d.accept().await.is_err());
+                    assert!(route.accept().await.is_err());
                 });
             tx.send(()).unwrap();
         });
