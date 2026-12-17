@@ -9,7 +9,10 @@ check_commit() (
     if [[ $source != /* ]]; then source="$PWD/$source"; fi
     export DRPC_GO_SOURCE="$source"
 
-    stage=$(mktemp -d "${TMPDIR:-/tmp}/drpc-push.XXXXXXXX")
+    # Relative paths would change meaning after cd, including in the EXIT trap.
+    TMPDIR=$(cd -- "${TMPDIR:-/tmp}" && pwd -P)
+    export TMPDIR
+    stage=$(mktemp -d "$TMPDIR/drpc-push.XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
     # A Git archive can omit tests marked export-ignore. Check out the
     # outgoing tree through a private index, leaving staged changes alone.
@@ -24,7 +27,7 @@ check_commit() (
     # Cargo can reuse a test binary for older worktree sources.
     # Keep each tip's build products private, including concurrent pushes.
     export CARGO_TARGET_DIR="$PWD/target"
-    unset CARGO_BUILD_BUILD_DIR
+    export CARGO_BUILD_BUILD_DIR="$CARGO_TARGET_DIR"
     if [[ ! -x scripts/check.sh || ! -x scripts/soak.sh ]]; then
         echo "Cannot verify $1 on macOS. This commit lacks the executable check or soak script." >&2
         exit 1
