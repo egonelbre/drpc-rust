@@ -48,8 +48,20 @@ fn main() {
                 assert_eq!(region.change().allocations, 0, "discarding stale clients");
                 pool.close();
                 let region = Region::new(GLOBAL);
-                pool.put(1, next);
+                pool.put(1, next.clone());
                 assert_eq!(region.change().allocations, 0, "refilling a closed pool");
+                // Schedule the driver abort outside the cache measurement.
+                next.abort();
+                let (io, _peer) = tokio::io::duplex(256);
+                let replacement = Client::attach(io, ConnectionOptions::default()).unwrap();
+                assert!(!replacement.is_closed());
+                let region = Region::new(GLOBAL);
+                pool.close();
+                let close_stats = region.change();
+                let region = Region::new(GLOBAL);
+                pool.put(1, replacement);
+                assert_eq!(close_stats.allocations, 0, "closing a populated pool");
+                assert_eq!(region.change().allocations, 0, "refilling after a populated close");
                 pool.close();
             }
         });

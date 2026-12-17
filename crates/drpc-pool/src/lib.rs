@@ -75,6 +75,7 @@ struct Entry<K> {
     key: K,
     client: Client,
     expires: Option<Instant>,
+    stale: bool,
 }
 
 struct Inner<K> {
@@ -220,25 +221,45 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// ```
     #[must_use = "use or return the checked-out connection"]
     pub fn take(&self, key: &K) -> Option<Client> {
-        loop {
-            let mut entries = self.inner.entries();
-            let now = Instant::now();
-            let (index, stale) = entries.iter().enumerate().find_map(|(index, entry)| {
-                if &entry.key != key {
-                    return None;
-                }
-                let stale = entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed();
-                (stale || entry.client.is_idle()).then_some((index, stale))
-            })?;
-            let entry = entries.remove(index)?;
-            drop(entries);
-            if stale {
-                entry.client.abort();
-                // Dropping the stale key can mutate the pool. Search again.
-                continue;
+        let mut entries = self.inner.entries();
+        let now = Instant::now();
+        let mut has_stale = false;
+        // Decide what to remove before changing the queue. Equality can panic.
+        let index = entries.iter_mut().position(|entry| {
+            if &entry.key != key {
+                return false;
             }
-            return Some(entry.client);
+            if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
+                entry.stale = true;
+                has_stale = true;
+                return false;
+            }
+            entry.client.is_idle()
+        });
+        let taken = index.and_then(|index| entries.remove(index));
+        // Compact once even for many stale matches. Keep the common case of
+        // a single discarded connection allocation-free.
+        let mut first = None;
+        let mut rest = Vec::new();
+        if has_stale {
+            for _ in 0..entries.len() {
+                let Some(entry) = entries.pop_front() else {
+                    break;
+                };
+                if !entry.stale {
+                    entries.push_back(entry);
+                } else if first.is_none() {
+                    first = Some(entry);
+                } else {
+                    rest.push(entry);
+                }
+            }
         }
+        drop(entries);
+        for entry in first.into_iter().chain(rest) {
+            entry.client.abort();
+        }
+        taken.map(|entry| entry.client)
     }
 
     /// Return a connection, evicting the oldest same-key entries first and then
@@ -291,6 +312,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
             key,
             client,
             expires,
+            stale: false,
         });
         drop(entries);
         if wake {
@@ -305,10 +327,16 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// leaves the cache usable. Checked-out connections are unaffected.
     /// No transport shutdown errors are returned: eviction uses hard abort.
     pub fn close(&self) {
-        let entries: Vec<_> = self.inner.entries().drain(..).collect();
-        for entry in entries {
+        let mut removed = std::mem::take(&mut *self.inner.entries());
+        for entry in removed.drain(..) {
             entry.client.abort();
         }
+        // A destructor or concurrent put may have populated the cache again.
+        let mut entries = self.inner.entries();
+        if entries.is_empty() && entries.capacity() < removed.capacity() {
+            std::mem::swap(&mut *entries, &mut removed);
+        }
+        drop(entries);
         self.inner.changed.notify_one();
     }
 }

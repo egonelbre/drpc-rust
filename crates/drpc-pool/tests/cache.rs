@@ -334,3 +334,41 @@ fn removed_keys_can_close_the_pool_on_drop() {
     wait.recv_timeout(Duration::from_secs(3))
         .expect("key destructor blocked in close");
 }
+
+#[tokio::test]
+async fn stale_lookup_only_visits_the_original_entries_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static CHECKS: AtomicUsize = AtomicUsize::new(0);
+    struct Key(bool, Option<Pool<Key>>);
+    impl Eq for Key {}
+    impl PartialEq for Key {
+        fn eq(&self, other: &Self) -> bool {
+            CHECKS.fetch_add(1, Ordering::Relaxed);
+            self.0 == other.0
+        }
+    }
+    impl Drop for Key {
+        fn drop(&mut self) {
+            if let Some(pool) = self.1.take() {
+                let (replacement, _peer) = client();
+                pool.put(Key(true, None), replacement);
+            }
+        }
+    }
+    let pool = Pool::new(Options::default()).unwrap();
+    let mut peers = Vec::new();
+    for i in 0..32 {
+        let (c, peer) = client();
+        peers.push(peer);
+        pool.put(Key(i % 2 == 1, (i == 1).then(|| pool.clone())), c.clone());
+        if i % 2 == 1 {
+            c.abort();
+        }
+    }
+    assert!(pool.take(&Key(true, None)).is_none());
+    assert!(CHECKS.load(Ordering::Relaxed) <= 32);
+    assert!(pool.take(&Key(true, None)).is_some());
+    for _ in 0..16 {
+        assert!(pool.take(&Key(false, None)).is_some());
+    }
+}
