@@ -36,7 +36,7 @@ def metadata(directory, dependencies, host):
     lines = ['[package]', 'name = "drpc-feature-check"', 'version = "0.0.0"',
              'edition = "2024"', '[workspace]', '[dependencies]']
     for name, features, defaults in dependencies:
-        path = json.dumps(str(ROOT / "crates" / name))
+        path = json.dumps(str(ROOT / "crates" / name), ensure_ascii=False)
         lines.append(f'{name} = {{ path = {path}, features = {json.dumps(features)}, '
                      f'default-features = {str(defaults).lower()} }}')
     (directory / "Cargo.toml").write_text("\n".join(lines) + "\n", encoding="utf-8")

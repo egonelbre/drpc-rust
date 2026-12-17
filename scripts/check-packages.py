@@ -68,11 +68,11 @@ def main():
         manifest = ['[package]', 'name = "drpc-package-check"', 'version = "0.0.0"',
                     'edition = "2024"', '[workspace]', '[dependencies]']
         for name, path in paths.items():
-            manifest.append(f'{name} = {{ path = {json.dumps(str(path))}, '
+            manifest.append(f'{name} = {{ path = {json.dumps(str(path), ensure_ascii=False)}, '
                             f'features = {json.dumps(features[name])} }}')
         manifest.append('[patch.crates-io]')
         for name, path in paths.items():
-            manifest.append(f'{name} = {{ path = {json.dumps(str(path))} }}')
+            manifest.append(f'{name} = {{ path = {json.dumps(str(path), ensure_ascii=False)} }}')
         (consumer / "Cargo.toml").write_text("\n".join(manifest) + "\n", encoding="utf-8")
         shutil.copyfile(ROOT / "Cargo.lock", consumer / "Cargo.lock")
         run("cargo", "check", "--offline", "--manifest-path", str(consumer / "Cargo.toml"),
