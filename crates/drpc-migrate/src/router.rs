@@ -375,8 +375,16 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
     /// Bad/slow prefixes and full-queue timeouts close only their connection.
     /// Dropping this future closes the router and listener and aborts routing tasks.
     /// Normal completion also joins those tasks before returning.
-    pub async fn run(&self, listener: tokio::net::TcpListener) -> io::Result<()> {
-        let _guard = CloseOnDrop(self.clone());
+    pub fn run(
+        &self,
+        listener: tokio::net::TcpListener,
+    ) -> impl Future<Output = io::Result<()>> + Send + 'static {
+        // The returned future owns the guard even before its first poll.
+        let guard = CloseOnDrop(self.clone());
+        async move { guard.0.run_listener(listener).await }
+    }
+
+    async fn run_listener(&self, listener: tokio::net::TcpListener) -> io::Result<()> {
         let mut tasks = JoinSet::new();
         let reading = Arc::new(Semaphore::new(self.inner.options.max_pending));
         let result = loop {

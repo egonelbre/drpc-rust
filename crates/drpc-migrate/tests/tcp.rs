@@ -66,6 +66,15 @@ async fn bounded_inspection_recovers_after_slow_prefix_and_shutdown_joins_tasks(
 }
 
 #[tokio::test(flavor = "current_thread")]
+async fn dropping_run_before_its_first_poll_closes_routes() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let (router, default) = Router::<TcpStream, 8>::new(Options::default()).unwrap();
+    drop(router.run(listener));
+    assert!(router.register(*DRPC_HEADER).is_err());
+    assert!(default.accept().await.is_err());
+}
+
+#[tokio::test(flavor = "current_thread")]
 async fn aborting_run_closes_routes_and_inflight_connections() {
     tokio::time::timeout(Duration::from_secs(2), async {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
