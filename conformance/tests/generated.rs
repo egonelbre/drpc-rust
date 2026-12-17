@@ -1272,3 +1272,31 @@ mod adapter_cleanup {
         }
     }
 }
+
+#[tokio::test]
+async fn echo_upload_limits_the_aggregate_response() {
+    tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut mux = Mux::new();
+        register(&mut mux, Arc::new(EchoService)).unwrap();
+        let (a, b) = tokio::io::duplex(64 << 10);
+        let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+        let conn = Client::attach(a, ConnectionOptions::default()).unwrap();
+        let client = EchoClient::new(&conn);
+        let mut upload = client.client_stream().await.unwrap();
+        // Both chunks fit individually. Their combined body fills the
+        // message limit even before accounting for the protobuf header.
+        let chunk = Payload {
+            body: vec![0; 2 << 20],
+        };
+        upload.send(&chunk).await.unwrap();
+        upload.send(&chunk).await.unwrap();
+        assert!(
+            matches!(upload.finish().await, Err(drpc::Error::Remote(status))
+            if status.message == "upload response too large")
+        );
+        conn.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await
+    .expect("upload limit stalled");
+}

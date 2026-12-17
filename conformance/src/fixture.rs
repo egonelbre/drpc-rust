@@ -1,5 +1,16 @@
 use crate::generated::matrix::{Payload, echo_drpc::*};
 use drpc::{Ctx, Status};
+
+/// Append one echo request while keeping the encoded reply within 4 MiB.
+/// At that boundary Payload.body needs a tag byte and four length bytes.
+pub fn append_upload(body: &mut Vec<u8>, chunk: &[u8]) -> Result<(), Status> {
+    if body.len().saturating_add(chunk.len()) > (4 << 20) - 5 {
+        return Err(Status::new(0, "upload response too large"));
+    }
+    body.extend_from_slice(chunk);
+    Ok(())
+}
+
 /// Echo fixture covering all four generated RPC shapes.
 /// Server streaming defaults to three replies; test metadata `response-count`
 /// can select zero, one or seventeen replies without changing the proto schema.
@@ -47,7 +58,7 @@ impl Echo for EchoService {
     ) -> Result<Payload, Status> {
         let mut body = Vec::new();
         while let Some(message) = input.recv().await? {
-            body.extend_from_slice(&message.body);
+            append_upload(&mut body, &message.body)?;
             if ctx
                 .metadata
                 .get(b"return-after-first".as_slice())

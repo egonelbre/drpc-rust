@@ -35,7 +35,7 @@ impl Echo for Service {
     ) -> Result<Payload, drpc::Status> {
         let mut body = Vec::new();
         while let Some(message) = input.recv().await? {
-            body.extend_from_slice(&message.body);
+            drpc_conformance::fixture::append_upload(&mut body, &message.body)?;
         }
         Ok(Payload { body })
     }
