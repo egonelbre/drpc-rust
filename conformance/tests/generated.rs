@@ -558,7 +558,7 @@ async fn generated_four_shapes_use_logical_pool_and_reuse_after_finish() {
         assert_eq!(dials.load(Ordering::SeqCst), 1);
         pool.close();
         for server in servers.into_inner().unwrap() {
-            let _ = server.await.unwrap();
+            server.await.unwrap().unwrap();
         }
     })
     .await
@@ -608,7 +608,7 @@ async fn generated_client_reuses_connection_through_pool_leases() {
         }
         lease.release().await.unwrap();
         assert!(pool.take(&"echo").is_some());
-        let _ = server.await.unwrap();
+        server.await.unwrap().unwrap();
     })
     .await
     .expect("generated lease lifecycle stalled");
@@ -656,11 +656,10 @@ async fn generated_four_shapes_and_unimplemented_default() {
     assert_eq!(count, 10);
     recv.finish().await.unwrap();
     assert!(matches!(client.r#type(&input).await,Err(drpc::Error::Remote(s)) if s.code==12));
-    assert!(
-        conn.unary("/missing", CallOptions::default(), Bytes::new())
-            .await
-            .is_err()
-    );
+    assert!(matches!(
+        conn.unary("/missing", CallOptions::default(), Bytes::new()).await,
+        Err(drpc::Error::Remote(status)) if status == drpc::Status::unknown_rpc(b"/missing")
+    ));
     conn.shutdown().await.unwrap();
     server.await.unwrap().unwrap();
 }
@@ -1104,11 +1103,12 @@ async fn failed_requests_keep_the_terminal_error_while_writes_are_blocked() {
             .expect("cleanup waited for the driver or pool monitor");
         tokio::time::pause();
         assert!(
-            matches!(
-                (reason, &observed),
-                (Error::Cancelled, Error::Cancelled) | (Error::Deadline, Error::Deadline)
-            ) || matches!(&observed,Error::Remote(status) if status.code==7),
-            "{observed:?}"
+            match (&reason, &observed) {
+                (Error::Cancelled, Error::Cancelled) | (Error::Deadline, Error::Deadline) => true,
+                (Error::Remote(expected), Error::Remote(actual)) => expected == actual,
+                _ => false,
+            },
+            "expected {reason:?}, got {observed:?}"
         );
     }
     for pooled in [false, true] {
