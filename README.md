@@ -61,8 +61,9 @@ Soft cancel is off by default. Enable `ConnectionOptions.soft_cancel` to keep
 connections after cancellation. A positive `soft_cancel_grace` lets the current
 frame finish before sending Cancel and bounds the Cancel write. With no grace,
 a busy write closes the connection; an idle Cancel write has a separate
-`cancel_write_timeout`, which defaults to 100 ms. Cancellation before Invoke
-finishes, or a transport write error, closes the connection.
+`cancel_write_timeout`, which defaults to 100 ms. Cancelling a queued call
+leaves the connection open. After the driver admits a call, cancellation
+before Invoke finishes closes the connection. A write error also closes it.
 
 `client.shutdown().await` rejects queued and new calls, then lets the active
 call finish within `shutdown_grace`. `abort()` closes immediately. On a server,

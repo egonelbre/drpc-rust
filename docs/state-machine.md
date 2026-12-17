@@ -53,9 +53,11 @@ The writer keeps headers inline and borrows packet payloads. It can resume after
 short writes or Pending without copying payloads. A packet whose bytes have all
 been written may still own a pending flush.
 
-Before Invoke finishes, cancellation closes the connection. With soft cancel
-off it always closes. With soft cancel on and zero grace, a busy write closes;
-an idle Cancel write and flush use `cancel_write_timeout` (100 ms by default).
+The driver skips cancelled opens still in the queue. Cancellation after
+admission but before Invoke flushes closes the connection. After Invoke
+flushes, cancellation still closes it unless soft cancel is enabled.
+With soft cancel and zero grace, a busy write closes the connection.
+An idle Cancel write and flush use `cancel_write_timeout` (100 ms by default).
 
 Cancellation fixes the call result before grace starts. Messages already in
 the receive queue remain readable. Later replies and half-closes are ignored.
@@ -99,7 +101,9 @@ Connections move from Running to Draining to Closed. Draining rejects new and
 queued opens and lets the active call finish within grace. Expiry closes it.
 Repeated shutdown waits share completion and do not restart the grace timer.
 Last-owner drop and dropping `serve_connection` abort the driver. Servers reject
-new calls during draining with code 0 and `server shutting down`.
+new calls during draining with code 0 and `server shutting down`. The driver
+truncates the text to fit `max_message_size` after the eight-byte code. At
+the minimum limit only the code fits.
 
 ## Tests
 
