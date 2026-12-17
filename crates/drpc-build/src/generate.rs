@@ -205,9 +205,6 @@ fn generate(
         names: HashMap::new(),
         aliases: TokenStream::new(),
     };
-    // Both streaming clients must preserve a peer's rejection or cancellation
-    // when the request write also fails. See CallState::request_error in drpc.
-    let peer_error = quote!(::drpc::Error::Remote(_) | ::drpc::Error::Cancelled);
     for method in &service.methods {
         let mut candidate = method.name.trim_start_matches("r#").to_string();
         // Prost normalizes an all-underscore method to an empty name.
@@ -429,8 +426,7 @@ fn generate(
                                 (Ok(Some(message)), _) => message,
                                 (Ok(None), Err(reason)) => return Err(reason),
                                 (Ok(None), Ok(())) => return Err(::drpc::Error::Protocol("missing response")),
-                                (Err(_), Err(peer @ (#peer_error))) => return Err(peer),
-                                (Err(error), _) => return Err(error),
+                                (Err(error), result) => return Err(error.prefer_peer(result.as_ref().err())),
                             };
                             decode(message)
                         }

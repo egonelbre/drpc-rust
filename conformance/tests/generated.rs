@@ -380,7 +380,7 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
             let mut stream = self.connection.open(path, options).await?;
             stream.close_send().await?;
             if self.wait_for_eof {
-                assert!(matches!(stream.finish().await, Err(drpc::Error::Closed)));
+                assert!(matches!(stream.recv().await, Err(drpc::Error::Closed)));
             }
             Ok(stream)
         }
@@ -431,14 +431,13 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
             // The pipe holds Invoke and CloseSend but no bytes of Close.
             let (io, mut peer) = tokio::io::duplex(SERVER_STREAM_RPC.len() + 8);
             let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+            let pool = drpc_pool::Pool::new(Default::default()).unwrap();
             let call = async {
                 if pooled {
-                    let pool = drpc_pool::Pool::new(Default::default()).unwrap();
-                    let adapter =
-                        pool.get("key", move |_| std::future::ready(Ok(connection.clone())));
+                    let adapter = pool.get("key", |_| std::future::ready(Ok(connection.clone())));
                     failed_download(adapter, eof).await
                 } else {
-                    failed_download(connection, eof).await
+                    failed_download(&connection, eof).await
                 }
             };
             let peer_task = async {
@@ -462,6 +461,13 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
                 ),
                 "{eof} {pooled} {error:?}"
             );
+            let idle =
+                tokio::time::timeout(std::time::Duration::from_secs(1), connection.wait_idle())
+                    .await
+                    .expect("failed request still active");
+            assert!(idle.is_err());
+            assert!(connection.is_closed());
+            assert!(pool.take(&"key").is_none());
         }
     }
 }
@@ -1001,4 +1007,44 @@ fn child_package_and_service_are_both_accessible() {
         "/collisions.Relative/Echo"
     );
     assert_eq!(http::_relative_drpc::ECHO_RPC, "/collisions.Relative/Echo");
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_request_cleanup_can_be_dropped_or_time_out() {
+    use drpc::{Error, RpcStream};
+    use tokio::time::{Duration, timeout};
+    for drop_cleanup in [true, false] {
+        let (io, _peer) = tokio::io::duplex(SERVER_STREAM_RPC.len() + 8);
+        let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+        timeout(Duration::from_secs(1), async {
+            let mut stream = connection
+                .open(SERVER_STREAM_RPC, CallOptions::default())
+                .await
+                .unwrap();
+            stream.close_send().await.unwrap();
+            let error = stream.send(Bytes::new()).await.unwrap_err();
+            assert!(matches!(error, Error::SendClosed));
+            if drop_cleanup {
+                assert!(
+                    timeout(
+                        Duration::from_millis(1),
+                        stream.finish_failed_request(error)
+                    )
+                    .await
+                    .is_err()
+                );
+                assert!(!connection.is_idle());
+                drop(stream);
+            } else {
+                let error = stream
+                    .finish_failed_request(Error::Protocol("adapter stopped"))
+                    .await;
+                assert!(matches!(error, Error::Protocol("adapter stopped")));
+            }
+            assert!(connection.wait_idle().await.is_err());
+            assert!(connection.is_closed());
+        })
+        .await
+        .expect("failed request left a blocked connection");
+    }
 }

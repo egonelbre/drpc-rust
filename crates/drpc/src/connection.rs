@@ -303,10 +303,7 @@ impl CallState {
     }
     /// A peer can reject or cancel a call before Invoke or the request flushes.
     pub fn request_error(&self, failure: Error) -> Error {
-        match self.terminal.get() {
-            Some(Err(peer @ (Error::Remote(_) | Error::Cancelled))) => peer.clone(),
-            _ => failure,
-        }
+        failure.prefer_peer(self.terminal.get().and_then(|result| result.as_ref().err()))
     }
     pub fn send_error(&self) -> Error {
         if self.send_closed.load(std::sync::atomic::Ordering::Acquire) {

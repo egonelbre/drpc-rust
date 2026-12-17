@@ -44,35 +44,32 @@ pub trait RpcStream: RpcSend + RpcRecv {
     fn split(self) -> (Self::SendHalf, Self::RecvHalf);
 
     /// Resolve a failed server-streaming request before returning its error.
-    /// A half-closed adapter can still be waiting for replies. Give its Close
-    /// and cleanup 100 ms before cancelling. This path requires Tokio time.
+    /// Give Close and cleanup 100 ms before requesting cancellation. This
+    /// wait requires Tokio time. Dropping the future stops waiting and leaves
+    /// any accepted Close in progress. Dropping the stream cancels the call.
     fn finish_failed_request(&mut self, error: Error) -> impl Future<Output = Error> + Send {
         async move {
-            if matches!(error, Error::SendClosed) {
-                // A peer Close or EOF already observed takes precedence. Our
-                // own Close below can also publish Closed, so check first.
-                tokio::select! {
-                    biased;
-                    result = self.finish() => return result.err().unwrap_or(error),
-                    _ = std::future::ready(()) => {}
-                }
-                let cleanup = async {
-                    let _ = self.close().await;
-                    self.finish().await
-                };
-                match tokio::time::timeout(std::time::Duration::from_millis(100), cleanup).await {
-                    Ok(Err(Error::Closed) | Ok(())) => error,
-                    Ok(Err(reason)) => reason,
-                    Err(_) => {
-                        self.cancel();
-                        error
-                    }
-                }
-            } else {
+            // Distinguish an existing peer EOF from Closed caused by our
+            // own Close. A pooled stream checks this before waiting for return.
+            tokio::select! {
+                biased;
+                result = self.finish() => return match (error, result) {
+                    (Error::SendClosed, Err(reason)) => reason,
+                    (error, result) => error.prefer_peer(result.as_ref().err()),
+                },
+                _ = std::future::ready(()) => {}
+            }
+            let cleanup = async {
                 let _ = self.close().await;
-                match self.finish().await {
-                    Err(peer @ (Error::Remote(_) | Error::Cancelled)) => peer,
-                    _ => error,
+                self.finish().await
+            };
+            match tokio::time::timeout(std::time::Duration::from_millis(100), cleanup).await {
+                Ok(Err(Error::Closed) | Ok(())) => error,
+                Ok(Err(reason)) if matches!(error, Error::SendClosed) => reason,
+                Ok(Err(reason)) => error.prefer_peer(Some(&reason)),
+                Err(_) => {
+                    self.cancel();
+                    error
                 }
             }
         }

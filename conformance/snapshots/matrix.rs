@@ -426,10 +426,9 @@ mod __echo_drpc {
                     (Ok(None), Ok(())) => {
                         return Err(::drpc::Error::Protocol("missing response"));
                     }
-                    (Err(_), Err(peer @ (::drpc::Error::Remote(_) | ::drpc::Error::Cancelled))) => {
-                        return Err(peer);
+                    (Err(error), result) => {
+                        return Err(error.prefer_peer(result.as_ref().err()));
                     }
-                    (Err(error), _) => return Err(error),
                 };
                 decode(message)
             }

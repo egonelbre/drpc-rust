@@ -135,6 +135,16 @@ pub enum Error {
     Decode(Arc<str>),
 }
 impl Error {
+    /// Resolve a request write failure against the call's terminal result.
+    /// A remote status or cancellation takes precedence over a local failure.
+    #[must_use]
+    pub fn prefer_peer(self, terminal: Option<&Self>) -> Self {
+        match terminal {
+            Some(peer @ (Self::Remote(_) | Self::Cancelled)) => peer.clone(),
+            _ => self,
+        }
+    }
+
     /// Return the peer's opaque status code, or zero for a local failure.
     ///
     /// Zero also occurs in remote statuses: use the error variant to distinguish
