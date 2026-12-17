@@ -53,20 +53,21 @@ impl Counters {
 /// Shared per-path collection. Supply clones to connection options to aggregate
 /// multiple connections, or separate instances to collect them independently.
 /// Entries persist for this collector's lifetime. Each new path allocates a
-/// counter; subsequent calls and counter updates reuse existing storage.
+/// compact key and counter. Later calls reuse both.
 /// Servers record only paths registered in their Mux, so unknown peer-supplied
 /// paths cannot grow the collection. Clients record application-selected paths;
 /// the application must bound their cardinality when retaining this collector.
 #[derive(Clone, Debug, Default)]
 pub struct Stats(Arc<Mutex<HashMap<Bytes, Arc<Counters>>>>);
 impl Stats {
-    pub(crate) fn for_rpc(&self, path: &Bytes) -> Arc<Counters> {
-        self.0
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry(path.clone())
-            .or_default()
-            .clone()
+    pub(crate) fn for_rpc(&self, path: &[u8]) -> Arc<Counters> {
+        let mut entries = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(counters) = entries.get(path) {
+            return counters.clone();
+        }
+        let counters = Arc::new(Counters::default());
+        entries.insert(Bytes::copy_from_slice(path), counters.clone());
+        counters
     }
     /// Sample one registered path without allocating. Unknown paths return None.
     pub fn get(&self, path: &[u8]) -> Option<Snapshot> {
@@ -91,6 +92,21 @@ impl Stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn stats_keys_do_not_pin_the_callers_buffer() {
+        let stats = Stats::default();
+        let path = Bytes::from(vec![42; 1 << 20]).slice(..4);
+        let counters = stats.for_rpc(&path);
+        assert!(path.is_unique());
+        let again = Bytes::from(vec![42; 4]);
+        assert!(Arc::ptr_eq(&counters, &stats.for_rpc(&again)));
+        assert!(again.is_unique());
+        assert_ne!(
+            stats.snapshot().keys().next().unwrap().as_ptr(),
+            path.as_ptr()
+        );
+    }
+
     #[test]
     fn poisoned_collection_retains_existing_counters() {
         let stats = Stats::default();
