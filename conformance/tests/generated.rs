@@ -131,64 +131,98 @@ async fn expect_packet(peer: &mut tokio::io::DuplexStream, kind: Kind) {
     assert_eq!(packet.id.stream, 1);
 }
 
-async fn reject_during_request(peer: &mut tokio::io::DuplexStream) {
+async fn reject_during_request(peer: &mut tokio::io::DuplexStream, kind: Kind) {
     use tokio::time::{Duration, sleep};
     expect_packet(peer, Kind::Invoke).await;
     // Leave the next frame blocked after one byte. Paused time advances
     // once the caller and driver can make no further progress.
     sleep(Duration::from_millis(1)).await;
-    reply(
-        peer,
-        1,
-        Kind::Error,
-        &drpc::Status::new(7, "rejected").encode(),
-    )
-    .await;
+    let status = match kind {
+        Kind::Error => drpc::Status::new(7, "rejected").encode(),
+        Kind::Cancel => Bytes::new(),
+        _ => unreachable!(),
+    };
+    reply(peer, 1, kind, &status).await;
     sleep(Duration::from_millis(1)).await;
 }
 
+#[derive(Clone, Copy, Debug)]
+enum Request {
+    Unary,
+    Download,
+    Upload,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum StopWrite {
+    Disconnect,
+    Deadline,
+    Cancel,
+    Shutdown,
+}
+
 #[tokio::test(start_paused = true)]
-async fn server_stream_preserves_rejection_when_request_write_fails() {
-    use tokio::time::{Duration, Instant, timeout};
-    #[derive(Debug)]
-    enum Stop {
-        Disconnect,
-        Deadline,
-        Cancel,
-        Shutdown,
-    }
-    for stop in [
-        Stop::Disconnect,
-        Stop::Deadline,
-        Stop::Cancel,
-        Stop::Shutdown,
-    ] {
-        let (io, peer) = tokio::io::duplex(1);
-        let mut peer = Some(peer);
-        let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
-        let mut options = CallOptions::default();
-        options.deadline = Some(Instant::now() + Duration::from_secs(2));
-        let client = EchoClient::new(&connection).with_options(options.clone());
-        let reject = async {
-            reject_during_request(peer.as_mut().unwrap()).await;
-            match stop {
-                Stop::Disconnect => drop(peer.take()),
-                Stop::Cancel => options.cancellation.cancel(),
-                Stop::Shutdown => connection.shutdown().await.unwrap(),
-                Stop::Deadline => {}
+async fn direct_and_generated_clients_preserve_peer_errors_during_failed_writes() {
+    for request in [Request::Unary, Request::Download, Request::Upload] {
+        for kind in [Kind::Error, Kind::Cancel] {
+            for stop in [
+                StopWrite::Disconnect,
+                StopWrite::Deadline,
+                StopWrite::Cancel,
+                StopWrite::Shutdown,
+            ] {
+                check_failed_write(request, kind, stop).await;
             }
-        };
-        let input = Payload { body: vec![0; 128] };
-        let (result, ()) = timeout(Duration::from_secs(3), async {
-            tokio::join!(client.server_stream(&input), reject)
-        })
+        }
+    }
+}
+
+async fn check_failed_write(request: Request, kind: Kind, stop: StopWrite) {
+    use tokio::time::{Duration, Instant, timeout};
+    let (io, mut peer) = tokio::io::duplex(1);
+    let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let mut options = CallOptions::default();
+    options.deadline = Some(Instant::now() + Duration::from_secs(2));
+    let client = EchoClient::new(&connection).with_options(options.clone());
+    let cancel = options.cancellation.clone();
+    let reject = async {
+        reject_during_request(&mut peer, kind).await;
+        match stop {
+            StopWrite::Disconnect => drop(peer),
+            StopWrite::Cancel => cancel.cancel(),
+            StopWrite::Shutdown => connection.shutdown().await.unwrap(),
+            StopWrite::Deadline => {}
+        }
+    };
+    let call = async {
+        match request {
+            Request::Unary => connection
+                .unary(UNARY_RPC, options, Bytes::from_static(b"request"))
+                .await
+                .map(drop),
+            Request::Download => client
+                .server_stream(&Payload { body: vec![0; 128] })
+                .await
+                .map(drop),
+            Request::Upload => client
+                .client_stream()
+                .await
+                .unwrap()
+                .finish()
+                .await
+                .map(drop),
+        }
+    };
+    let (result, ()) = timeout(Duration::from_secs(3), async { tokio::join!(call, reject) })
         .await
         .unwrap();
-        let Err(error) = result else {
-            panic!("request unexpectedly completed")
-        };
-        assert_eq!(error.code(), 7, "{stop:?}: {error:?}");
-    }
+    let error = result.unwrap_err();
+    assert!(
+        matches!((kind, &error), (Kind::Cancel, drpc::Error::Cancelled))
+            || matches!((kind, &error), (Kind::Error, drpc::Error::Remote(status)) if status.code == 7),
+        "{request:?} {kind:?} {stop:?}: {error:?}"
+    );
+    assert!(connection.is_closed(), "{request:?} {kind:?} {stop:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -292,25 +326,17 @@ async fn upload_preserves_failure_after_peer_half_close() {
             ),
             "{stop:?}: {error:?}"
         );
+        if matches!(stop, Stop::PeerCancel) {
+            assert!(connection.is_idle());
+            let mut next = connection
+                .open("/again", CallOptions::default())
+                .await
+                .unwrap();
+            next.close().await.unwrap();
+        } else {
+            assert!(connection.is_closed(), "{stop:?}");
+        }
     }
-}
-
-#[tokio::test(start_paused = true)]
-async fn upload_preserves_rejection_when_half_close_fails() {
-    let (io, mut peer) = tokio::io::duplex(1);
-    let client = EchoClient::new(Client::attach(io, ConnectionOptions::default()).unwrap());
-    let reject = async move {
-        reject_during_request(&mut peer).await;
-        drop(peer);
-    };
-    let finish = async { client.client_stream().await.unwrap().finish().await };
-    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(2), async {
-        tokio::join!(finish, reject)
-    })
-    .await
-    .unwrap();
-    let error = result.unwrap_err();
-    assert_eq!(error.code(), 7, "{error:?}");
 }
 
 #[tokio::test(start_paused = true)]
