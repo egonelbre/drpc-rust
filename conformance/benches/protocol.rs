@@ -116,8 +116,8 @@ fn benchmarks(c: &mut Criterion) {
         .build()
         .unwrap();
     rpc_benchmarks(c, &current, "");
-    // Go runs client and server goroutines on separate cores; compare with
-    // these when the question is drpc rather than one-thread scheduling.
+    // Go can schedule both peers concurrently. Use this runtime for
+    // comparisons when multiple processors are available.
     let multi = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .enable_all()

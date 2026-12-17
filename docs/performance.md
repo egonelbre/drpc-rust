@@ -23,8 +23,9 @@ noticing socket readiness while other tasks keep running. The protocol
 benchmarks use Tokio's default.
 
 Protocol benchmarks run on a current-thread runtime and again, with an `_mt`
-suffix, on a two-worker multi-thread runtime. Go runs client and server
-goroutines on separate cores, so the `_mt` results are its closer match.
+suffix, on a two-worker multi-thread runtime. Go can schedule the client and
+server concurrently when multiple processors are available. Record
+`GOMAXPROCS` and available CPUs when comparing against the `_mt` results.
 
 Unary benchmarks echo raw bytes over duplex and loopback TCP. Compare
 `1k` with `1k_metadata` to measure the cost of constructing and sending
