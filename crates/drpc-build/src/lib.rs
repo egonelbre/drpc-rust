@@ -19,7 +19,7 @@
 //! server-streaming HTTP; that generated code also requires `drpc-http` and a
 //! message-specific JSON codec. The default generator adds no HTTP dependency.
 #![forbid(unsafe_code)]
-use prost_build::{Module, Service};
+use prost_build::Service;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 mod generate;
@@ -28,19 +28,31 @@ pub use generate::{generate_service, generate_service_with_http};
 /// A Prost service generator. Message generation remains owned by Prost.
 #[derive(Default)]
 pub struct ServiceGenerator {
-    pending: HashMap<Module, Vec<Service>>,
+    pending: HashMap<String, Vec<Service>>,
     http: bool,
 }
 impl prost_build::ServiceGenerator for ServiceGenerator {
-    fn generate(&mut self, service: Service, _buffer: &mut String) {
-        // Prost finalizes once per Rust module, even when several proto
-        // packages map to it. Keep the original package on each service.
-        let module = Module::from_protobuf_package_name(&service.package);
-        self.pending.entry(module).or_default().push(service);
+    fn generate(&mut self, service: Service, buffer: &mut String) {
+        // Config::generate lets callers group files independently of proto
+        // packages. Prost passes us the shared output buffer but not its
+        // Module. Mark that buffer until all its message names are known.
+        if let Some(services) = buffer
+            .lines()
+            .next()
+            .and_then(|line| self.pending.get_mut(line))
+        {
+            services.push(service);
+            return;
+        }
+        let marker = format!("// drpc module {}", self.pending.len());
+        buffer.insert_str(0, &format!("{marker}\n"));
+        self.pending.insert(marker, vec![service]);
     }
-    fn finalize_package(&mut self, package: &str, buffer: &mut String) {
-        let module = Module::from_protobuf_package_name(package);
-        if let Some(services) = self.pending.remove(&module) {
+    fn finalize_package(&mut self, _package: &str, buffer: &mut String) {
+        if let Some(marker) = buffer.lines().next()
+            && let Some(services) = self.pending.remove(marker)
+        {
+            buffer.drain(..marker.len() + 1);
             write_services(&services, buffer, self.http);
         }
     }
@@ -94,6 +106,34 @@ pub fn compile_protos(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn custom_prost_modules_own_their_services() {
+        use prost_build::ServiceGenerator as _;
+        let service = |name: &str, package: &str| prost_build::Service {
+            name: name.into(),
+            proto_name: name.into(),
+            package: package.into(),
+            comments: Default::default(),
+            options: Default::default(),
+            methods: Vec::new(),
+        };
+        let mut generator = super::ServiceGenerator::default();
+        let mut first = String::new();
+        let mut second = String::new();
+        // Config::generate can merge unrelated packages and split packages
+        // with the same normalized name. Finalization order is unspecified.
+        generator.generate(service("Alpha", "mergedNames"), &mut first);
+        generator.generate(service("Beta", "merged_names"), &mut second);
+        generator.generate(service("Gamma", "other"), &mut first);
+        generator.finalize_package("merged_names", &mut second);
+        generator.finalize_package("other", &mut first);
+        assert!(first.contains("AlphaClient"));
+        assert!(first.contains("GammaClient"));
+        assert!(!first.contains("BetaClient"));
+        assert!(second.contains("BetaClient"));
+        assert!(!second.contains("AlphaClient"));
+    }
+
     #[test]
     fn pure_generation_is_deterministic_and_retains_wire_names() {
         let service = prost_build::Service {
