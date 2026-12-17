@@ -172,6 +172,7 @@ mod __echo_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait Echo: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a unary RPC.
             fn unary(
@@ -693,6 +694,7 @@ mod __other_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait Other: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a unary RPC.
             fn new_rpc(

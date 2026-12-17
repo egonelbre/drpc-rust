@@ -1,8 +1,7 @@
 use heck::{ToShoutySnakeCase, ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use std::collections::HashSet;
-use syn::visit_mut::{self, VisitMut};
+use std::collections::{HashMap, HashSet};
 
 fn ident(name: &str) -> syn::Result<syn::Ident> {
     if name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -18,37 +17,65 @@ fn ident(name: &str) -> syn::Result<syn::Ident> {
     syn::parse_str(name).or_else(|_| syn::parse_str(&format!("r#{name}")))
 }
 
-// Prost resolves extern types in the package module. Our service module
-// sits below it, even for relative arguments inside an absolute wrapper.
-struct PackagePath(syn::Path);
-impl VisitMut for PackagePath {
-    fn visit_type_path_mut(&mut self, ty: &mut syn::TypePath) {
-        visit_mut::visit_type_path_mut(self, ty);
-        let path = &mut ty.path;
-        if ty.qself.is_some() || path.leading_colon.is_some() {
-            return;
-        }
-        let first = &path.segments[0].ident;
-        match first.to_string().as_str() {
-            "crate" | "Self" | "bool" | "char" | "str" | "i8" | "i16" | "i32" | "i64" | "i128"
-            | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f32" | "f64" => return,
-            _ => {}
-        }
-        let mut resolved = self.0.clone();
-        resolved.segments.extend(
-            path.segments
-                .iter()
-                .skip(usize::from(first == "self"))
-                .cloned(),
-        );
-        *path = resolved;
-    }
+// Keep ordinary message paths readable. For compound extern types let Rust
+// resolve the entire type in Prost's package scope. Rewriting nested paths
+// cannot distinguish a package item from a prelude name or an external crate.
+struct PackageTypes {
+    module: syn::Ident,
+    parent: syn::Path,
+    names: HashMap<String, syn::Ident>,
+    aliases: TokenStream,
 }
-impl PackagePath {
+impl PackageTypes {
     fn resolve(&mut self, name: &str) -> syn::Result<syn::Type> {
-        let mut ty = syn::parse_str(name)?;
-        self.visit_type_mut(&mut ty);
-        Ok(ty)
+        let ty = syn::parse_str::<syn::Type>(name)?;
+        if matches!(
+            name,
+            "()" | "bool"
+                | "char"
+                | "str"
+                | "i8"
+                | "i16"
+                | "i32"
+                | "i64"
+                | "i128"
+                | "isize"
+                | "u8"
+                | "u16"
+                | "u32"
+                | "u64"
+                | "u128"
+                | "usize"
+                | "f32"
+                | "f64"
+        ) {
+            return Ok(ty);
+        }
+        let parent = &self.parent;
+        if let syn::Type::Path(path) = &ty
+            && path.qself.is_none()
+            && path.path.segments.iter().all(|s| s.arguments.is_none())
+        {
+            if path.path.leading_colon.is_some() || path.path.segments[0].ident == "crate" {
+                return Ok(ty);
+            }
+            let mut resolved = parent.clone();
+            let skip = usize::from(path.path.segments[0].ident == "self");
+            resolved
+                .segments
+                .extend(path.path.segments.iter().skip(skip).cloned());
+            return Ok(syn::parse_quote!(#resolved));
+        }
+        let index = self.names.len();
+        let alias = self.names.entry(name.to_owned()).or_insert_with(|| {
+            let alias = format_ident!("__{}_type_{}", self.module, index);
+            self.aliases.extend(quote! {
+                #[allow(non_camel_case_types)]
+                type #alias = #ty;
+            });
+            alias
+        });
+        Ok(syn::parse_quote!(#parent::#alias))
     }
 }
 
@@ -57,8 +84,7 @@ impl PackagePath {
 /// receive deterministic suffixes. RPC wire paths always retain their proto names.
 /// The returned source is unformatted; Prost formats package output.
 pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
-    let (_, source) = generate(service, false, &mut HashSet::new(), "super")?;
-    Ok(source.to_string())
+    generate(service, false, &mut HashSet::new(), false)
 }
 
 /// Generate opt-in HTTP registration alongside the normal DRPC bindings.
@@ -66,8 +92,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
 /// HTTP paths explicitly return code 12. JSON conversion is supplied by a codec.
 /// The returned source is unformatted; Prost formats package output.
 pub fn generate_service_with_http(service: &prost_build::Service) -> syn::Result<String> {
-    let (_, source) = generate(service, true, &mut HashSet::new(), "super")?;
-    Ok(source.to_string())
+    generate(service, true, &mut HashSet::new(), false)
 }
 
 pub(crate) fn generate_package_service(
@@ -75,18 +100,7 @@ pub(crate) fn generate_package_service(
     http: bool,
     modules: &mut HashSet<String>,
 ) -> syn::Result<String> {
-    let (module, source) = generate(service, http, modules, "super::super")?;
-    // A private module per service lets multiple generated files share a
-    // scope. A child package can shadow the glob but not the explicit alias,
-    // since Prost strips leading underscores from alphabetic package names.
-    let scope = format_ident!("__{module}");
-    let alias = format_ident!("_{module}");
-    Ok(quote! {
-        mod #scope { #source }
-        #[allow(unused_imports)]
-        pub use self::#scope::{#module as #alias, *};
-    }
-    .to_string())
+    generate(service, http, modules, true)
 }
 
 // Reserve the same identifiers that the wrapper templates interpolate.
@@ -136,8 +150,8 @@ fn generate(
     service: &prost_build::Service,
     http: bool,
     modules: &mut HashSet<String>,
-    package_path: &str,
-) -> syn::Result<(syn::Ident, TokenStream)> {
+    wrapped: bool,
+) -> syn::Result<String> {
     // Prost normalizes an all-underscore service to an empty name.
     let service_name = if service.name.trim_matches('_').is_empty() {
         "Service"
@@ -181,7 +195,16 @@ fn generate(
     let mut codec_types = HashSet::new();
     let mut wrappers = Vec::new();
     let mut constants = Vec::new();
-    let mut package = PackagePath(syn::parse_str(package_path)?);
+    let mut package = PackageTypes {
+        module: module.clone(),
+        parent: if wrapped {
+            syn::parse_quote!(super::super)
+        } else {
+            syn::parse_quote!(super)
+        },
+        names: HashMap::new(),
+        aliases: TokenStream::new(),
+    };
     // Both streaming clients must preserve a peer's rejection or cancellation
     // when the request write also fails. See CallState::request_error in drpc.
     let peer_error = quote!(::drpc::Error::Remote(_) | ::drpc::Error::Cancelled);
@@ -596,12 +619,8 @@ fn generate(
         // Every RPC borrows its service.
         let convention = (candidate.starts_with("into_") || candidate.starts_with("from_"))
             .then(|| quote!(#[allow(clippy::wrong_self_convention)]));
-        // An extern_path mapping fixes the owned input type, including Box.
-        let boxed_input = (!method.client_streaming
-            && matches!(&input, syn::Type::Path(ty) if ty.path.segments.last().is_some_and(|s| s.ident == "Box")))
-            .then(|| quote!(#[allow(clippy::boxed_local)]));
         client_methods.push(client_method);
-        trait_methods.push(quote! { #convention #boxed_input #trait_method });
+        trait_methods.push(quote! { #convention #trait_method });
         registrations.push(quote! {
             {
                 let service = service.clone();
@@ -721,6 +740,8 @@ fn generate(
                 #(#client_methods)*
             }
             #[doc = "Implement service methods. Omitted methods return code 12."]
+            // An extern_path alias can require a boxed request by value.
+            #[allow(clippy::boxed_local)]
             pub trait #trait_name: ::core::marker::Send + ::core::marker::Sync {
                 #(#trait_methods)*
             }
@@ -735,7 +756,22 @@ fn generate(
             #(#wrappers)*
         }
     };
-    Ok((module, tokens))
+    let aliases = package.aliases;
+    if !wrapped {
+        return Ok(quote!(#aliases #tokens).to_string());
+    }
+    // A private module per service lets multiple generated files share a
+    // scope. A child package can shadow the glob but not the explicit alias,
+    // since Prost strips leading underscores from alphabetic package names.
+    let scope = format_ident!("__{module}");
+    let alias = format_ident!("_{module}");
+    Ok(quote! {
+        #aliases
+        mod #scope { #tokens }
+        #[allow(unused_imports)]
+        pub use self::#scope::{#module as #alias, *};
+    }
+    .to_string())
 }
 
 fn registration_body(handlers: &[TokenStream]) -> TokenStream {

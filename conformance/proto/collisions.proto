@@ -4,7 +4,16 @@ message Payload { bytes body = 1; }
 // The build maps this wire-compatible type to self::Payload.
 message ExternalPayload { bytes body = 1; }
 message BoxedPayload { bytes body = 1; }
+message Text { string body = 1; }
+message Buffer { bytes body = 1; }
+message Shared { bytes body = 1; }
+message Associated { bytes body = 1; }
+message SizedPayload { bytes body = 1; }
+message Alias { bytes body = 1; }
 service Relative {
+  rpc Prelude(Text) returns (Buffer);
+  rpc Bytes(Shared) returns (Associated);
+  rpc Aliased(Alias) returns (SizedPayload);
   rpc Echo(ExternalPayload) returns (ExternalPayload);
   rpc Boxed(BoxedPayload) returns (BoxedPayload);
 }

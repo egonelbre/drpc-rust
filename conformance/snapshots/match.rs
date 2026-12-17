@@ -84,6 +84,7 @@ mod __match_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait Match: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a unary RPC.
             fn r#type(
@@ -164,6 +165,8 @@ mod __match_drpc {
 }
 #[allow(unused_imports)]
 pub use self::__match_drpc::{match_drpc as _match_drpc, *};
+#[allow(non_camel_case_types)]
+type __edge_cases_drpc_type_0 = ::prost::alloc::vec::Vec<u8>;
 mod __edge_cases_drpc {
     ///Typed DRPC bindings for this service.
     pub mod edge_cases_drpc {
@@ -308,7 +311,7 @@ mod __edge_cases_drpc {
             ///Invoke one request/response RPC. Dropping cancels the owned call.
             pub async fn bytes(
                 &self,
-                input: &::prost::alloc::vec::Vec<u8>,
+                input: &super::super::__edge_cases_drpc_type_0,
             ) -> ::core::result::Result<::prost::alloc::string::String, ::drpc::Error> {
                 decode(
                     self.conn
@@ -322,6 +325,7 @@ mod __edge_cases_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait EdgeCases: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a bidirectional stream.
             fn foo1(
@@ -417,7 +421,7 @@ mod __edge_cases_drpc {
             fn bytes(
                 &self,
                 _ctx: ::drpc::Ctx,
-                _input: ::prost::alloc::vec::Vec<u8>,
+                _input: super::super::__edge_cases_drpc_type_0,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<::prost::alloc::string::String, ::drpc::Status>,
             > + ::core::marker::Send {
@@ -544,7 +548,7 @@ mod __edge_cases_drpc {
                                 .await
                                 .map_err(status)?
                                 .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                            let input: ::prost::alloc::vec::Vec<u8> =
+                            let input: super::super::__edge_cases_drpc_type_0 =
                                 decode(input).map_err(status)?;
                             let output =
                                 <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;
@@ -928,6 +932,7 @@ mod __rpc_123_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait _123: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a unary RPC.
             fn _123(
@@ -1038,6 +1043,7 @@ mod __c_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait C: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a unary RPC.
             fn echo(
@@ -1148,6 +1154,7 @@ mod __t_drpc {
             }
         }
         ///Implement service methods. Omitted methods return code 12.
+        #[allow(clippy::boxed_local)]
         pub trait T: ::core::marker::Send + ::core::marker::Sync {
             ///Handle a unary RPC.
             fn echo(
