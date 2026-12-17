@@ -4,6 +4,7 @@ cd "$(dirname "$0")/.."
 
 cargo fmt --all --check
 cargo test -p drpc --lib --no-default-features --locked
+cargo clippy -p drpc --lib --tests --no-default-features --locked -- -D warnings
 cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 RUSTDOCFLAGS='-D warnings' cargo doc --locked --all-features --no-deps \
     -p drpc -p drpc-build -p drpc-pool -p drpc-migrate -p drpc-http

@@ -749,6 +749,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             return Err(Error::Deadline);
         }
+        #[cfg(feature = "server")]
         let Some(active) = self.active.as_mut() else {
             return Ok(fired);
         };
