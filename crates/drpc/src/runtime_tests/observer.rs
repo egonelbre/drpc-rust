@@ -1,5 +1,41 @@
 use super::*;
 
+#[tokio::test(start_paused = true)]
+async fn cancellation_at_call_start_prevents_invoke() {
+    let _hang = hang_guard();
+    #[derive(Debug)]
+    struct CancelAtStart(Cancellation);
+    impl observe::Observer for CancelAtStart {
+        fn event(&self, event: &observe::Event<'_>) {
+            if matches!(event, observe::Event::CallStarted { .. }) {
+                self.0.cancel();
+            }
+        }
+    }
+
+    for unary in [false, true] {
+        let (io, mut peer) = tokio::io::duplex(128);
+        let options = CallOptions::default();
+        let client = Client::attach(
+            io,
+            ConnectionOptions {
+                soft_cancel: true,
+                observer: Some(Arc::new(CancelAtStart(options.cancellation.clone()))),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let result = if unary {
+            client.unary("/rpc", options, "data".into()).await.map(drop)
+        } else {
+            client.open("/rpc", options).await.map(drop)
+        };
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(matches!(client.wait_idle().await, Err(Error::Cancelled)));
+        assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+    }
+}
+
 #[cfg(feature = "stats")]
 #[tokio::test(start_paused = true)]
 async fn stats_count_attempted_frames_once_and_skip_cancelled_suffix() {

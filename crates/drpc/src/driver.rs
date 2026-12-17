@@ -782,7 +782,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
             return Err(self.stop_reason(cancel.reason));
         }
-        if signals
+        // Admission can cancel the call synchronously in CallStarted.
+        // Check before setup and between writes until Invoke has flushed,
+        // even when a writable transport keeps making progress.
+        if (signals || !active.invoked)
             && active.soft_cancel.is_none()
             && (active.state.terminal.get().is_none() || active.pending.is_some())
         {
