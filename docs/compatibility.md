@@ -78,7 +78,11 @@ Canonical wire output matches Go. The readers differ in these cases:
   one-byte reads but fail in Go with 4096-byte reads.
 
 Metadata decoding uses the last value for duplicate keys. Encoding sorts keys;
-Go's randomized map order has the same meaning. Status messages stay as bytes,
+Go's randomized map order has the same meaning. Rust servers reject metadata
+packets with more than 4096 entries, including repeated keys, to bound work
+per packet. Go and the standalone Rust decoder have no entry-count limit.
+
+Status messages stay as bytes,
 with lossy UTF-8 only for display. Short status payloads produce Go's synthetic
 invalid-data status.
 

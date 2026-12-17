@@ -1344,7 +1344,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             Kind::InvokeMetadata => {
                 server.metadata = Some((
                     packet.id.stream,
-                    metadata::decode(&packet.data, self.options.max_message_size)?,
+                    metadata::decode_invocation(&packet.data, self.options.max_message_size)?,
                 ));
                 return Ok(());
             }

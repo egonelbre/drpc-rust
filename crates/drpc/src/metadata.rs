@@ -10,15 +10,15 @@ use std::collections::BTreeMap;
 pub type Metadata = BTreeMap<Bytes, Bytes>;
 
 /// Encode entries in deterministic key order. Go accepts any entry order.
-/// Allocates at most one output buffer. Returns an error if the encoded length
-/// cannot fit in `usize`.
+/// Allocates at most one output buffer. Returns an error if its length
+/// overflows or the buffer cannot be allocated.
 pub fn encode(metadata: &Metadata) -> Result<Bytes, Error> {
     encode_bounded(metadata, usize::MAX)
 }
 
 pub(crate) fn encode_bounded(metadata: &Metadata, max_size: usize) -> Result<Bytes, Error> {
     let len = encoded_len(metadata, max_size)?;
-    Ok(encode_sized(metadata, len))
+    encode_sized(metadata, len)
 }
 
 fn entry_len(key: &Bytes, value: &Bytes) -> Option<usize> {
@@ -44,8 +44,10 @@ fn encoded_len(metadata: &Metadata, max_size: usize) -> Result<usize, Error> {
     Ok(len)
 }
 
-fn encode_sized(metadata: &Metadata, len: usize) -> Bytes {
-    let mut out = Vec::with_capacity(len);
+fn encode_sized(metadata: &Metadata, len: usize) -> Result<Bytes, Error> {
+    let mut out = Vec::new();
+    out.try_reserve_exact(len)
+        .map_err(|_| Error::Configuration("metadata allocation failed"))?;
     for (key, value) in metadata {
         let key_len = key.len() as u64;
         let value_len = value.len() as u64;
@@ -61,7 +63,7 @@ fn encode_sized(metadata: &Metadata, len: usize) -> Bytes {
         append_varint(&mut out, value_len);
         out.extend_from_slice(value);
     }
-    out.into()
+    Ok(out.into())
 }
 
 fn varint_len(value: u64) -> usize {
@@ -85,12 +87,30 @@ fn field<'a>(input: &mut &'a [u8], tag: u8) -> Result<&'a [u8], Error> {
 
 /// Decode bounded metadata, rejecting unexpected tags, missing fields and trailing data.
 /// The input cap is checked before allocating any key or value.
-pub fn decode(mut input: &[u8], max_size: usize) -> Result<Metadata, Error> {
+pub fn decode(input: &[u8], max_size: usize) -> Result<Metadata, Error> {
+    decode_bounded(input, max_size, usize::MAX)
+}
+
+// Keep per-invocation allocations and tree insertions bounded even when a
+// packet contains many tiny entries. Duplicate fields cost work too.
+#[cfg(feature = "server")]
+pub(crate) fn decode_invocation(input: &[u8], max_size: usize) -> Result<Metadata, Error> {
+    decode_bounded(input, max_size, 4096)
+}
+
+fn decode_bounded(
+    mut input: &[u8],
+    max_size: usize,
+    mut remaining: usize,
+) -> Result<Metadata, Error> {
     if input.len() > max_size {
         return Err(Error::Protocol("metadata limit exceeded"));
     }
     let mut out = Metadata::new();
     while !input.is_empty() {
+        remaining = remaining
+            .checked_sub(1)
+            .ok_or(Error::Protocol("too many metadata entries"))?;
         let mut entry = field(&mut input, 10)?;
         let key = field(&mut entry, 10)?;
         let value = field(&mut entry, 18)?;
@@ -105,6 +125,61 @@ pub fn decode(mut input: &[u8], max_size: usize) -> Result<Metadata, Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unaddressable_metadata_does_not_panic() {
+        assert!(matches!(
+            encode_sized(&Metadata::new(), isize::MAX as usize + 1),
+            Err(Error::Configuration(_))
+        ));
+    }
+
+    #[cfg(feature = "server")]
+    #[tokio::test]
+    async fn server_counts_even_duplicate_metadata_fields() {
+        use crate::{
+            Mux, ServerOptions, serve_connection,
+            wire::{Frame, Id, Kind, append_frame},
+        };
+        use std::{sync::Arc, time::Duration};
+        use tokio::io::AsyncWriteExt;
+        for entries in [4096, 4097] {
+            let input = [10, 4, 10, 0, 18, 0].repeat(entries);
+            assert_eq!(decode(&input, input.len()).unwrap().len(), 1);
+            let mut wire = vec![];
+            append_frame(
+                &mut wire,
+                Frame {
+                    id: Id {
+                        stream: 1,
+                        message: 1,
+                    },
+                    kind: Kind::InvokeMetadata,
+                    control: false,
+                    done: true,
+                    data: &input,
+                },
+            )
+            .unwrap();
+            let (io, mut peer) = tokio::io::duplex(wire.len());
+            peer.write_all(&wire).await.unwrap();
+            drop(peer);
+            let result = tokio::time::timeout(
+                Duration::from_secs(2),
+                serve_connection(io, Arc::new(Mux::new()), ServerOptions::default()),
+            )
+            .await
+            .unwrap();
+            if entries == 4096 {
+                result.unwrap();
+            } else {
+                assert!(matches!(
+                    result,
+                    Err(Error::Protocol("too many metadata entries"))
+                ));
+            }
+        }
+    }
 
     #[test]
     fn bounded_encoding_counts_tags_and_nested_varint_boundaries() {

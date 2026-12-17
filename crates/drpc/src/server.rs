@@ -112,6 +112,8 @@ impl Drop for AbortOnDrop {
 /// Serve sequential RPCs on one transport. Dropping this future aborts the
 /// driver and its handler; shutdown drains within the configured grace.
 /// The application owns listeners and the task set for all connections.
+/// An invocation metadata packet may contain at most 4096 entries, including
+/// duplicate keys. Exceeding that limit ends the connection with a protocol error.
 ///
 /// # Panics
 /// Enable Tokio time for graceful shutdown, pending transport closes,
