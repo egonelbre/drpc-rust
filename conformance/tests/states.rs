@@ -223,18 +223,28 @@ async fn compare(vector: &Vector) {
         )
         .await;
     let finished = stream.finish().await;
+    let expected = terminal.unwrap_or_else(|| {
+        // Both half-closes end the call before the next peer event. Otherwise
+        // a nonterminal event leaves the barrier status to decide the result.
+        let (kind, code) = match kind {
+            _ if vector.send_closed && vector.recv_closed => ("ok", 0),
+            _ if vector.fatal => ("protocol", 0),
+            Kind::CloseSend if vector.send_closed => ("ok", 0),
+            Kind::Close => ("closed", 0),
+            Kind::Error => ("remote", 91),
+            Kind::Cancel => ("cancelled", 0),
+            _ => ("remote", 123),
+        };
+        Outcome {
+            kind: kind.into(),
+            code,
+        }
+    });
     assert_eq!(
-        matches!(finished, Err(Error::Protocol(_))),
-        vector.fatal,
+        outcome(finished.map(|()| Some(Bytes::new()))),
+        expected,
         "{vector:?}"
     );
-    if let Some(expected) = &terminal {
-        assert_eq!(
-            &outcome(finished.map(|()| Some(Bytes::new()))),
-            expected,
-            "{vector:?}"
-        );
-    }
     assert_eq!(outcome(stream.recv().await), vector.receive, "{vector:?}");
     assert_eq!(
         outcome(
@@ -330,7 +340,12 @@ async fn pinned_go_keeps_inflight_flush_owned() {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     assert_eq!(records.len(), 6);
-    for (record, kind) in records.iter().zip([5, 3, 4, 5, 3, 4]) {
+    let cases = [false, true]
+        .into_iter()
+        .flat_map(|fail| [5, 3, 4].map(|kind| (kind, fail)));
+    for (record, (kind, fail)) in records.iter().zip(cases) {
+        assert_eq!(record["fail"], fail);
+        assert_eq!(record["send"]["code"], 0);
         assert_eq!(record["kind"], kind);
         assert_eq!(record["finished_before"], false);
         assert_eq!(record["finished_after"], true);
@@ -338,7 +353,7 @@ async fn pinned_go_keeps_inflight_flush_owned() {
             record["send"]["kind"],
             if kind == 4 {
                 "cancelled"
-            } else if record["fail"] == true {
+            } else if fail {
                 "transport"
             } else {
                 "ok"

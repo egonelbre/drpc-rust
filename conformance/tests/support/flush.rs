@@ -226,6 +226,19 @@ pub async fn exercise(input: &[u8]) {
         let _ = client.shutdown().await;
         let (_send_result, send) = sender.await.expect("send task panicked");
         let (first, recv) = finish.await.expect("finish task panicked");
+        // Both commands become terminal before the transport parks.
+        // Later peer packets, deadline and flush failure cannot replace them.
+        match (policy >> 4) & 3 {
+            2 => assert!(
+                matches!(first, Err(drpc::Error::Closed)),
+                "{input:?}: {first:?}"
+            ),
+            3 => assert!(
+                matches!(first, Err(drpc::Error::ErrorSent)),
+                "{input:?}: {first:?}"
+            ),
+            _ => {}
+        }
         assert_eq!(format!("{first:?}"), format!("{:?}", recv.finish().await));
         drop((send, recv, write));
         reader.await.expect("peer parser or reader panicked");
