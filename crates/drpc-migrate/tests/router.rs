@@ -88,32 +88,34 @@ async fn waiting_limit_only_applies_when_the_route_is_full() {
 
 #[tokio::test(start_paused = true)]
 async fn expired_dispatch_cannot_deliver_when_the_route_becomes_ready() {
-    for full in [false, true] {
-        let mut options = Options::default();
-        options.queue_capacity = 1;
-        options.timeout = Duration::from_secs(1);
-        let (router, route) = Router::<DuplexStream, 1>::new(options).unwrap();
-        let (io, mut peer) = tokio::io::duplex(16);
-        if full {
-            router.dispatch(input(b"a").await.0).await.unwrap();
-            peer.write_all(b"b").await.unwrap();
-        }
-        let mut dispatch = std::pin::pin!(router.dispatch(io));
-        std::future::poll_fn(|cx| {
-            assert!(dispatch.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
+    // Cover both an elapsed timer and a deadline between timer ticks.
+    for timeout in [Duration::from_secs(1), Duration::from_micros(100)] {
+        for full in [false, true] {
+            let mut options = Options::default();
+            options.queue_capacity = 1;
+            options.timeout = timeout;
+            let (router, route) = Router::<DuplexStream, 1>::new(options).unwrap();
+            let (io, mut peer) = tokio::io::duplex(16);
+            if full {
+                router.dispatch(input(b"a").await.0).await.unwrap();
+                peer.write_all(b"b").await.unwrap();
+            }
+            let mut dispatch = std::pin::pin!(router.dispatch(io));
+            std::future::poll_fn(|cx| {
+                assert!(dispatch.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
 
-        // Make both the timeout and the pending operation ready before repolling.
-        tokio::time::advance(Duration::from_secs(2)).await;
-        if full {
-            assert_eq!(read(route.accept().await.unwrap()).await, b"a");
-        } else {
-            peer.write_all(b"b").await.unwrap();
+            tokio::time::advance(timeout * 2).await;
+            if full {
+                assert_eq!(read(route.accept().await.unwrap()).await, b"a");
+            } else {
+                peer.write_all(b"b").await.unwrap();
+            }
+            assert_eq!(dispatch.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+            assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
         }
-        assert_eq!(dispatch.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
-        assert_eq!(peer.read(&mut [0]).await.unwrap(), 0);
     }
 }
 
