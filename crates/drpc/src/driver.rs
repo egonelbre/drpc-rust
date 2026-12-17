@@ -966,6 +966,23 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             false
         }
     }
+    // Give a prompt peer terminal packet a chance to make Close a
+    // no-op. Bound read steps so a busy peer cannot starve the writer.
+    fn read_before_close(&mut self, cx: &mut Context<'_>) -> Result<(), Error> {
+        for _ in 0..64 {
+            let read = self.poll_read(cx)?;
+            if self.check_cancellation()?
+                || read.is_pending()
+                || self
+                    .active
+                    .as_ref()
+                    .is_none_or(|a| a.state.terminal.get().is_some())
+            {
+                break;
+            }
+        }
+        Ok(())
+    }
     fn poll_command(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), Error>> {
         if self.active.is_none() {
             if self.is_server() || self.shutdown_deadline.is_some() {
@@ -1098,20 +1115,19 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 let _ = reply.send(result);
             }
         };
-        // Go's reader runs alongside its writer, so a stream end that already
-        // arrived has usually been seen by the time Close is called, and Close
-        // then writes nothing. Read what has arrived first to keep that order.
-        if kind == Kind::Close {
-            for _ in 0..64 {
-                let read = self.poll_read(cx)?;
-                if self.check_cancellation()? {
-                    answer(reply, Ok(()));
-                    return Poll::Ready(Ok(()));
-                }
-                if read.is_pending() {
-                    break;
-                }
+        if kind == Kind::Close
+            && let Err(error) = self.read_before_close(cx)
+        {
+            // Keep the dequeued command until teardown drops the transport.
+            // Dropping its reply here would look like a terminal no-op.
+            if let Some(active) = &mut self.active {
+                active.pending = Some(Pending {
+                    kind,
+                    interrupted: false,
+                    reply,
+                });
             }
+            return Poll::Ready(Err(error));
         }
         let Some(active) = self.active.as_mut() else {
             answer(reply, Ok(()));

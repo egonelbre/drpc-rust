@@ -582,30 +582,35 @@ async fn cancel_flush_must_finish_by_its_absolute_deadline() {
     }
 }
 
+struct FailRead {
+    cancellation: Option<Cancellation>,
+    remaining: Arc<AtomicUsize>,
+}
+impl AsyncRead for FailRead {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        _: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        if self.remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+            if let Some(cancel) = &self.cancellation {
+                cancel.cancel();
+            } else {
+                return Poll::Ready(Err(std::io::ErrorKind::BrokenPipe.into()));
+            }
+        }
+        Poll::Pending
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn cancellation_from_close_read_keeps_connection_reusable() {
-    struct Reader {
-        cancellation: Cancellation,
-        remaining: Arc<AtomicUsize>,
-    }
-    impl AsyncRead for Reader {
-        fn poll_read(
-            self: Pin<&mut Self>,
-            _: &mut Context<'_>,
-            _: &mut ReadBuf<'_>,
-        ) -> Poll<std::io::Result<()>> {
-            if self.remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
-                self.cancellation.cancel();
-            }
-            Poll::Pending
-        }
-    }
     // Cancel on the outer read or the read inside Close.
     for read in 1..=2 {
         let options = CallOptions::default();
         let remaining = Arc::new(AtomicUsize::new(usize::MAX));
-        let reader = Reader {
-            cancellation: options.cancellation.clone(),
+        let reader = FailRead {
+            cancellation: Some(options.cancellation.clone()),
             remaining: remaining.clone(),
         };
         let client = Client::attach(
@@ -666,4 +671,37 @@ async fn shutdown_precedes_cancellation_in_the_same_write() {
     *observer.1.lock().unwrap() = Some(client.clone());
     assert!(client.open("/x", options).await.is_err());
     client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn live_close_reports_teardown_during_its_read_check() {
+    let _hang = hang_guard();
+    for cancel in [true, false] {
+        let options = CallOptions::default();
+        let remaining = Arc::new(AtomicUsize::new(usize::MAX));
+        let reader = FailRead {
+            cancellation: cancel.then(|| options.cancellation.clone()),
+            remaining: remaining.clone(),
+        };
+        let client = Client::attach(
+            tokio::io::join(reader, tokio::io::sink()),
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let mut stream = client.open("/rpc", options).await.unwrap();
+        // One outer read, then the read inside the dequeued Close.
+        remaining.store(2, Ordering::SeqCst);
+        for result in [stream.close().await, stream.finish().await] {
+            if cancel {
+                assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+            } else {
+                assert!(
+                    matches!(&result, Err(Error::Transport(e)) if e.kind() == std::io::ErrorKind::BrokenPipe),
+                    "{result:?}"
+                );
+            }
+        }
+        assert!(client.is_closed());
+        stream.close().await.unwrap();
+    }
 }
