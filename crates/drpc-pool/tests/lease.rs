@@ -57,6 +57,39 @@ async fn acquisition_dials_only_on_miss_and_limits_do_not_bound_checkout() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn disabled_cache_preserves_shutdown_grace_on_lease_return() {
+    for release in [false, true] {
+        let mut options = Options::default();
+        options.capacity = Some(0);
+        let pool = Pool::new(options).unwrap();
+        let (client, _peer) = connection();
+        let lease = pool.acquire(1, |_| async { Ok(client) }).await.unwrap();
+        let mut stream = lease
+            .client()
+            .open("/busy", CallOptions::default())
+            .await
+            .unwrap();
+        {
+            let mut shutdown = std::pin::pin!(lease.client().shutdown());
+            std::future::poll_fn(|cx| {
+                assert!(shutdown.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+        }
+        if release {
+            assert!(matches!(lease.release().await, Err(Error::Shutdown)));
+        } else {
+            drop(lease);
+        }
+        stream.send("still active".into()).await.unwrap();
+        stream.close().await.unwrap();
+        assert!(matches!(stream.finish().await, Err(Error::Closed)));
+        assert!(pool.take(&1).is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn dropping_active_lease_does_not_allow_eviction_to_abort_the_call() {
     tokio::time::timeout(Duration::from_secs(1), async {
         let pool = Pool::new({

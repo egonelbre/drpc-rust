@@ -242,12 +242,13 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// clones. Only return clients whose application calls have ended; pending
     /// cancellation cleanup is allowed and prevents reuse until idle.
     pub fn put(&self, key: K, client: Client) {
+        // A draining connection may still have an active call within grace.
+        if client.is_closed() {
+            return;
+        }
         let options = &self.inner.options;
         if options.capacity == Some(0) || options.key_capacity == Some(0) {
             client.abort();
-            return;
-        }
-        if client.is_closed() {
             return;
         }
         let mut entries = self.inner.entries();
