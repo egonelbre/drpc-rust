@@ -363,18 +363,25 @@ async fn upload_preserves_failure_after_peer_half_close() {
 
 #[tokio::test(start_paused = true)]
 async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
+    use drpc::{RpcRecv, RpcSend};
     #[derive(Clone)]
-    struct HalfClosed(Client);
-    impl drpc::RpcConnection for HalfClosed {
-        type Stream = drpc::RawStream;
+    struct HalfClosed<C> {
+        connection: C,
+        wait_for_eof: bool,
+    }
+    impl<C: drpc::RpcConnection> drpc::RpcConnection for HalfClosed<C> {
+        type Stream = C::Stream;
 
         async fn open(
             &self,
             path: Bytes,
             options: CallOptions,
         ) -> Result<Self::Stream, drpc::Error> {
-            let mut stream = self.0.open(path, options).await?;
+            let mut stream = self.connection.open(path, options).await?;
             stream.close_send().await?;
+            if self.wait_for_eof {
+                assert!(matches!(stream.finish().await, Err(drpc::Error::Closed)));
+            }
             Ok(stream)
         }
 
@@ -384,13 +391,16 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
             options: CallOptions,
             input: Bytes,
         ) -> Result<Bytes, drpc::Error> {
-            self.0.unary(path, options, input).await
+            self.connection.unary(path, options, input).await
         }
     }
 
     let (io, mut peer) = tokio::io::duplex(128);
     let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
-    let client = EchoClient::new(HalfClosed(connection.clone()));
+    let client = EchoClient::new(HalfClosed {
+        connection: connection.clone(),
+        wait_for_eof: false,
+    });
     tokio::time::timeout(std::time::Duration::from_secs(1), async {
         let result = client.server_stream(&Payload::default()).await;
         assert!(matches!(result, Err(drpc::Error::SendClosed)));
@@ -401,6 +411,59 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
     })
     .await
     .expect("download or expected close packet stalled");
+
+    async fn failed_download<C: drpc::RpcConnection>(
+        connection: C,
+        wait_for_eof: bool,
+    ) -> drpc::Error {
+        let client = EchoClient::new(HalfClosed {
+            connection,
+            wait_for_eof,
+        });
+        client
+            .server_stream(&Payload::default())
+            .await
+            .map(drop)
+            .unwrap_err()
+    }
+    for pooled in [false, true] {
+        for eof in [false, true] {
+            // The pipe holds Invoke and CloseSend but no bytes of Close.
+            let (io, mut peer) = tokio::io::duplex(SERVER_STREAM_RPC.len() + 8);
+            let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+            let call = async {
+                if pooled {
+                    let pool = drpc_pool::Pool::new(Default::default()).unwrap();
+                    let adapter =
+                        pool.get("key", move |_| std::future::ready(Ok(connection.clone())));
+                    failed_download(adapter, eof).await
+                } else {
+                    failed_download(connection, eof).await
+                }
+            };
+            let peer_task = async {
+                if eof {
+                    expect_packet(&mut peer, Kind::Invoke).await;
+                    expect_packet(&mut peer, Kind::CloseSend).await;
+                    None
+                } else {
+                    Some(peer)
+                }
+            };
+            let (error, _peer) = tokio::time::timeout(std::time::Duration::from_secs(1), async {
+                tokio::join!(call, peer_task)
+            })
+            .await
+            .expect("failed request cleanup hung");
+            assert!(
+                matches!(
+                    (eof, &error),
+                    (true, drpc::Error::Closed) | (false, drpc::Error::SendClosed)
+                ),
+                "{eof} {pooled} {error:?}"
+            );
+        }
+    }
 }
 
 #[tokio::test(start_paused = true)]

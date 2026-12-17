@@ -106,16 +106,7 @@ mod __echo_drpc {
                         | ::drpc::Error::Transport(_)
                         | ::drpc::Error::Protocol(_)),
                     ) => {
-                        let _ = stream.close().await;
-                        return Err(match (error, stream.finish().await) {
-                            (error, Err(::drpc::Error::Closed)) => error,
-                            (::drpc::Error::SendClosed, Err(reason)) => reason,
-                            (
-                                _,
-                                Err(peer @ (::drpc::Error::Remote(_) | ::drpc::Error::Cancelled)),
-                            ) => peer,
-                            (error, _) => error,
-                        });
+                        return Err(stream.finish_failed_request(error).await);
                     }
                     result => result?,
                 }
