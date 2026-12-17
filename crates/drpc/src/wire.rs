@@ -182,6 +182,8 @@ impl Limits {
     pub fn validate(self) -> Result<Self, Error> {
         if self.max_frame == 0
             || self.max_packet == 0
+            || self.max_packet > isize::MAX as usize
+            || self.max_buffer > isize::MAX as usize
             || self.max_frame > self.max_packet
             || self
                 .max_frame
@@ -277,7 +279,9 @@ impl Reader {
     pub fn direct_spare(&mut self) -> bytes::buf::Limit<&mut Vec<u8>> {
         use bytes::BufMut;
         let remaining = self.direct();
-        (&mut self.payload).limit(remaining)
+        // An AsyncRead may initialize every byte before a short read.
+        // Expose at most one default frame even for larger custom frames.
+        (&mut self.payload).limit(remaining.min(DEFAULT_SPLIT))
     }
     /// Account for `read` bytes received into [`Self::direct_spare`]. The next
     /// [`Self::step`] finishes the frame once all of it has arrived.
@@ -376,7 +380,9 @@ impl Reader {
         let packet = match self.partial.take() {
             Some(packet) if packet.id == id => packet,
             _ => {
-                self.payload.clear();
+                // A superseding packet must not inherit the allocation
+                // of an incomplete message that may be much larger.
+                self.payload = Vec::new();
                 self.minimum = id;
                 Packet {
                     id,
@@ -621,6 +627,51 @@ mod tests {
             reader.direct_read(n);
         }
         reader.step()
+    }
+
+    #[test]
+    fn reader_rejects_unaddressable_buffers() {
+        let huge = isize::MAX as usize + 1;
+        for limits in [
+            Limits {
+                max_packet: huge,
+                ..Limits::default()
+            },
+            Limits {
+                max_buffer: huge,
+                ..Limits::default()
+            },
+        ] {
+            assert!(matches!(Reader::new(limits), Err(Error::Configuration(_))));
+        }
+    }
+
+    #[test]
+    fn direct_reads_bound_the_uninitialized_window() {
+        use bytes::BufMut;
+        let mut reader = Reader::new(Limits::default()).unwrap();
+        reader
+            .feed(&header(1, Kind::Message, true, 4 << 20))
+            .unwrap();
+        reader.begin_direct().unwrap();
+        // An AsyncRead implementation may initialize this entire window
+        // before returning just a few bytes.
+        for _ in 0..3 {
+            let mut spare = reader.direct_spare();
+            assert!(spare.chunk_mut().len() <= DEFAULT_SPLIT);
+            spare.put_u8(42);
+            reader.direct_read(1);
+        }
+    }
+
+    #[test]
+    fn small_replacement_does_not_keep_the_discarded_allocation() {
+        let mut reader = Reader::new(Limits::default()).unwrap();
+        direct(&mut reader, &header(1, Kind::Message, false, 1 << 20)).unwrap();
+        reader.feed(&[5, 1, 2, 1, 42]).unwrap();
+        let data = reader.next_packet().unwrap().unwrap().data;
+        assert_eq!(&data[..], &[42]);
+        assert!(Vec::from(data).capacity() < 1024);
     }
 
     #[test]
