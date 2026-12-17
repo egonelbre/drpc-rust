@@ -2,7 +2,7 @@
 
 A Rust implementation of [DRPC](https://github.com/storj/drpc), using Tokio.
 Supports unary, client-streaming, server-streaming and bidirectional RPCs over
-any `AsyncRead + AsyncWrite` transport.
+transports implementing `AsyncRead + AsyncWrite + Unpin + Send + 'static`.
 
 Requires Rust 1.100 or newer. Not yet released. See the
 [documentation](docs/README.md) for guides, compatibility notes and test results.
