@@ -154,9 +154,9 @@ impl ResponseLimit {
     }
 
     /// Check the encoded size before allocating a response buffer.
-    pub fn check(self, len: usize) -> Result<(), drpc::Status> {
+    pub fn check(self, len: usize) -> Result<(), RpcError> {
         if len > self.maximum {
-            return Err(drpc::Status::new(0, self.message));
+            return Err(self.exceeded());
         }
         Ok(())
     }

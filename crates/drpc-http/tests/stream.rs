@@ -334,3 +334,23 @@ async fn twirp_retains_the_first_encoding_failure() {
             .contains("encode failed")
     );
 }
+
+#[tokio::test]
+async fn twirp_can_retry_after_an_encoder_preflight() {
+    let mut mux = Mux::new();
+    mux.register_stream("/stream", |_, _, _, mut sender| async move {
+        let limit = sender.response_limit();
+        sender
+            .send_with(|| {
+                limit.check(limit.maximum() + 1)?;
+                unreachable!()
+            })
+            .await
+            .unwrap_err();
+        sender.send("small".into()).await
+    })
+    .unwrap();
+    let mut response = mux.handle(request("application/proto")).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(next(response.body_mut()).await.unwrap(), b"small");
+}

@@ -14,9 +14,7 @@ pub trait JsonCodec<M>: Send + Sync + 'static {
     /// enforce the limit before allocating. The default checks the final bytes.
     fn encode_with_limit(message: &M, limit: ResponseLimit) -> Result<Bytes, RpcError> {
         let output = Self::encode(message)?;
-        if output.len() > limit.maximum() {
-            return Err(limit.exceeded());
-        }
+        limit.check(output.len())?;
         Ok(output)
     }
     /// Decode one complete JSON message.
