@@ -429,18 +429,20 @@ mod __echo_drpc {
                         }
                     })?;
                 }
-                mux.register(CLIENT_STREAM_RPC, |_, _, _| async {
-                    Err(::drpc_http::service::RpcError::new(
+                mux.register_rejection(
+                    CLIENT_STREAM_RPC,
+                    ::drpc_http::service::RpcError::new(
                         ::drpc::UNIMPLEMENTED,
                         "HTTP client streaming is not supported",
-                    ))
-                })?;
-                mux.register(BIDI_RPC, |_, _, _| async {
-                    Err(::drpc_http::service::RpcError::new(
+                    ),
+                )?;
+                mux.register_rejection(
+                    BIDI_RPC,
+                    ::drpc_http::service::RpcError::new(
                         ::drpc::UNIMPLEMENTED,
                         "HTTP client streaming is not supported",
-                    ))
-                })?;
+                    ),
+                )?;
                 {
                     let service = service.clone();
                     mux.register_with_limit(TYPE_RPC, move |ctx, encoding, input, limit| {

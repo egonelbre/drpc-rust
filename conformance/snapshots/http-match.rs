@@ -724,18 +724,20 @@ mod __edge_cases_drpc {
                 + ::drpc_http::encoding::JsonCodec<::prost::alloc::string::String>,
         {
             mux.register_group(|mux| {
-                mux.register(FOO1_RPC, |_, _, _| async {
-                    Err(::drpc_http::service::RpcError::new(
+                mux.register_rejection(
+                    FOO1_RPC,
+                    ::drpc_http::service::RpcError::new(
                         ::drpc::UNIMPLEMENTED,
                         "HTTP client streaming is not supported",
-                    ))
-                })?;
-                mux.register(FOO1_RPC_RPC, |_, _, _| async {
-                    Err(::drpc_http::service::RpcError::new(
+                    ),
+                )?;
+                mux.register_rejection(
+                    FOO1_RPC_RPC,
+                    ::drpc_http::service::RpcError::new(
                         ::drpc::UNIMPLEMENTED,
                         "HTTP client streaming is not supported",
-                    ))
-                })?;
+                    ),
+                )?;
                 {
                     let service = service.clone();
                     mux.register_with_limit(RPC123_RPC, move |ctx, encoding, input, limit| {

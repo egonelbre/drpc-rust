@@ -531,12 +531,13 @@ fn generate(
         if http {
             if method.client_streaming {
                 http_registrations.push(quote! {
-                    mux.register(#constant, |_, _, _| async {
-                        Err(::drpc_http::service::RpcError::new(
+                    mux.register_rejection(
+                        #constant,
+                        ::drpc_http::service::RpcError::new(
                             ::drpc::UNIMPLEMENTED,
                             "HTTP client streaming is not supported",
-                        ))
-                    })?;
+                        ),
+                    )?;
                 });
             } else {
                 for message in [&input, &output] {

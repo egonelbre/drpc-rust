@@ -103,6 +103,7 @@ type StreamingHandler = dyn Fn(Context, Encoding, Bytes, crate::stream::Sender) 
     + Send
     + Sync;
 enum Handler {
+    Reject(RpcError),
     Unary(Box<UnaryHandler>),
     Streaming(Box<StreamingHandler>),
 }
@@ -207,6 +208,16 @@ impl Mux {
         }
         self.handlers.extend(group.handlers);
         Ok(())
+    }
+
+    /// Reject requests for this path before polling the request body.
+    /// Use this for methods whose streaming shape HTTP cannot support.
+    pub fn register_rejection(
+        &mut self,
+        path: impl Into<Bytes>,
+        error: RpcError,
+    ) -> Result<(), drpc::Error> {
+        self.insert(path.into(), Handler::Reject(error))
     }
 
     /// Register a unary path. Duplicate registration leaves the original handler
@@ -315,25 +326,28 @@ impl Mux {
             let cancellation = Cancellation::new();
             let cancel = Cancel(cancellation.clone());
             let mut reader = RequestReader::new(Reader::new(body), protocol, self.options.request);
-            let input = reader
-                .read()
-                .await
-                .map_err(|_| RpcError::new(0, "invalid HTTP request body"))?
-                .ok_or_else(|| RpcError::new(0, "missing request"))?;
+            let input = async {
+                reader
+                    .read()
+                    .await
+                    .map_err(|_| RpcError::new(0, "invalid HTTP request body"))?
+                    .ok_or_else(|| RpcError::new(0, "missing request"))
+            };
             let ctx = Context {
                 metadata,
                 cancellation,
             };
             let limit = ResponseLimit::new(protocol, self.options.response_bytes);
             let output = match handler {
+                Handler::Reject(error) => return Err(error.clone()),
                 Handler::Unary(handler) => {
-                    let output = handler(ctx, protocol.encoding(), input, limit).await?;
+                    let output = handler(ctx, protocol.encoding(), input.await?, limit).await?;
                     limit.check(output.len())?;
                     output
                 }
                 Handler::Streaming(handler) => {
                     let (sender, mut receiver) = crate::stream::Sender::channel(protocol, limit);
-                    let future = handler(ctx, protocol.encoding(), input, sender);
+                    let future = handler(ctx, protocol.encoding(), input.await?, sender);
                     match protocol {
                         Protocol::GrpcWeb { text, .. } => {
                             let stream = crate::stream::StreamBody::new(

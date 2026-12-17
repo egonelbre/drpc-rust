@@ -198,22 +198,36 @@ async fn one_generated_service_implementation_serves_drpc_and_http() {
 async fn http_client_streaming_paths_are_explicitly_unimplemented() {
     let mut mux = Mux::new();
     register_http::<_, SerdeJson>(&mut mux, Arc::new(Service)).unwrap();
+    struct Unread;
+    impl http_body::Body for Unread {
+        type Data = bytes::Bytes;
+        type Error = std::convert::Infallible;
+        fn poll_frame(
+            self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Result<http_body::Frame<Self::Data>, Self::Error>>> {
+            panic!("unsupported method read its request body")
+        }
+    }
     for path in [CLIENT_STREAM_RPC, BIDI_RPC] {
-        let response = mux
-            .handle(
-                http::Request::builder()
-                    .uri(path)
-                    .body(String::new())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), 500);
-        assert!(
-            std::str::from_utf8(&collect(response.into_body()).await)
-                .unwrap()
-                .contains("drpcerr(12)")
-        );
+        for content in ["application/proto", "application/grpc-web+proto"] {
+            let request = http::Request::builder()
+                .uri(path)
+                .header("content-type", content)
+                .body(Unread)
+                .unwrap();
+            let response = mux.handle(request).await.unwrap();
+            let status = response.status();
+            let wire = collect(response.into_body()).await;
+            if content == "application/proto" {
+                assert_eq!(status, 500);
+                assert!(std::str::from_utf8(&wire).unwrap().contains("drpcerr(12)"));
+            } else {
+                assert_eq!(status, 200);
+                assert_eq!(wire[0], 128);
+                assert!(wire[5..].starts_with(b"grpc-status: 12\r\n"));
+            }
+        }
     }
 }
 
