@@ -12,6 +12,15 @@ use drpc_http::{
 use prost::Message as _;
 use std::sync::Arc;
 
+const CONTENT_TYPES: [&str; 6] = [
+    "application/proto",
+    "application/json",
+    "application/grpc-web+proto",
+    "application/grpc-web+json",
+    "application/grpc-web-text+proto",
+    "application/grpc-web-text+json",
+];
+
 struct Service;
 impl Echo for Service {
     async fn unary(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
@@ -130,14 +139,7 @@ async fn one_generated_service_implementation_serves_drpc_and_http() {
         assert_eq!(bidi.recv().await.unwrap().unwrap(), input);
         assert!(bidi.recv().await.unwrap().is_none());
         bidi.finish().await.unwrap();
-        for content_type in [
-            "application/proto",
-            "application/json",
-            "application/grpc-web+proto",
-            "application/grpc-web+json",
-            "application/grpc-web-text+proto",
-            "application/grpc-web-text+json",
-        ] {
+        for content_type in CONTENT_TYPES {
             let protocol = Protocol::from_content_type(content_type.as_bytes());
             let payload = match protocol.encoding() {
                 Encoding::Protobuf => input.encode_to_vec(),
@@ -285,12 +287,81 @@ fn normalize(input: &[u8], protocol: Protocol) -> Vec<(u8, Vec<u8>)> {
         }
     }
 }
+fn typed_cases(data: &str) -> Vec<Vector> {
+    let cases: Vec<Vector> = data
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let mut inputs = std::collections::BTreeMap::new();
+    for case in &cases {
+        let protocol = Protocol::from_content_type(case.content_type.as_bytes());
+        let distinct = inputs
+            .entry((case.content_type.as_str(), case.path.as_str()))
+            .or_insert_with(std::collections::BTreeSet::new);
+        assert!(
+            distinct.insert(normalize(&unhex(&case.input), protocol)),
+            "duplicate {case:?}"
+        );
+    }
+    assert_eq!(inputs.len(), CONTENT_TYPES.len() * 2);
+    for content_type in CONTENT_TYPES {
+        for path in [UNARY_RPC, SERVER_STREAM_RPC] {
+            assert_eq!(inputs[&(content_type, path)].len(), 3);
+        }
+    }
+    cases
+}
+
+fn assert_typed_output(v: &Vector, actual: &[u8]) {
+    let expected = unhex(&v.body);
+    if v.status != 200 {
+        assert_eq!(actual, expected, "{v:?}");
+    } else {
+        let protocol = Protocol::from_content_type(v.content_type.as_bytes());
+        assert_eq!(
+            normalize(actual, protocol),
+            normalize(&expected, protocol),
+            "{v:?}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn generated_http_matches_pinned_go_typed_service() {
+    let cases = typed_cases(include_str!("../vectors/http-typed.jsonl"));
+    if let Some(binary) = support::oracle::oracle() {
+        let output = tokio::time::timeout(
+            std::time::Duration::from_secs(30),
+            tokio::process::Command::new(binary)
+                .arg("http-typed")
+                .kill_on_drop(true)
+                .output(),
+        )
+        .await
+        .expect("Go http-typed timed out")
+        .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let live = typed_cases(std::str::from_utf8(&output.stdout).unwrap());
+        for (v, go) in cases.iter().zip(live) {
+            assert_eq!(go.content_type, v.content_type);
+            assert_eq!(go.path, v.path);
+            assert_eq!(go.status, v.status);
+            assert_eq!(go.output_type, v.output_type);
+            let protocol = Protocol::from_content_type(v.content_type.as_bytes());
+            assert_eq!(
+                normalize(&unhex(&go.input), protocol),
+                normalize(&unhex(&v.input), protocol)
+            );
+            assert_typed_output(v, &unhex(&go.body));
+        }
+    }
     let mut mux = Mux::new();
     register_http::<_, SerdeJson>(&mut mux, Arc::new(Service)).unwrap();
-    for line in include_str!("../vectors/http-typed.jsonl").lines() {
-        let v: Vector = serde_json::from_str(line).unwrap();
+    for v in cases {
         let request = http::Request::builder()
             .uri(&v.path)
             .header("content-type", &v.content_type)
@@ -300,17 +371,7 @@ async fn generated_http_matches_pinned_go_typed_service() {
         assert_eq!(response.status(), v.status, "{v:?}");
         assert_eq!(response.headers()["content-type"], v.output_type, "{v:?}");
         let actual = collect(response.into_body()).await;
-        let expected = unhex(&v.body);
-        if v.status != 200 {
-            assert_eq!(actual, expected, "{v:?}");
-        } else {
-            let protocol = Protocol::from_content_type(v.content_type.as_bytes());
-            assert_eq!(
-                normalize(&actual, protocol),
-                normalize(&expected, protocol),
-                "{v:?}"
-            );
-        }
+        assert_typed_output(&v, &actual);
     }
 }
 
