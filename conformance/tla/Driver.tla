@@ -5,7 +5,7 @@ EXTENDS Naturals, FiniteSets
 \* See README.md for the implementation mapping and excluded behavior.
 CONSTANTS Calls, Soft, Grace, Metadata, StallAt, Responds, Timeouts,
           FinishWaits, KeepAccepted, CancelAfterInvoke, CancelAtBoundary,
-          DropBeforeFinish, FirstTerminal, BoundCancel, BoundCancelFlush
+          DropBeforeFinish, FirstTerminal, BoundCancel, BoundCancelFlush, LatchCancel
 VARIABLE s
 Ids == 1..Calls
 Results == {"none", "ok", "remote", "closed", "cancel", "deadline", "transport"}
@@ -34,6 +34,7 @@ Start(x, kind) == [x EXCEPT !.pending = kind, !.phase = "boundary",
 ClearIO(x) == [x EXCEPT !.pending = "none", !.phase = "idle", !.left = 0,
                        !.ioOwner = 0, !.wireOwner = 0, !.wireKind = "none"]
 CanFinish == s.active /= 0 /\ s.calls[s.active].term /= "none"
+             /\ s.cancelling = "none"
              /\ (s.pending = "none" \/ ~FinishWaits)
 NeedsCancel == IF s.active = 0 THEN FALSE ELSE
     LET c == s.calls[s.active] IN
@@ -140,12 +141,12 @@ Cancel ==
            hard == ~Soft \/ (CancelAfterInvoke /\ ~c.opened)
                    \/ c.term /= "none" \/ (s.pending /= "none" /\ ~Grace)
        IN s' = IF hard THEN Stop(s, why)
-               ELSE [s EXCEPT !.cancelling = why, !.setup = "none"]
+               ELSE LET x == IF LatchCancel THEN Terminal(s, s.active, why) ELSE s
+                    IN [x EXCEPT !.cancelling = why, !.setup = "none"]
 WriteCancel ==
     /\ Ready /\ s.cancelling /= "none" /\ s.pending /= "cancel"
     /\ s.phase \in {"idle", "boundary"} \/ ~CancelAtBoundary
-    /\ LET x == Terminal(s, s.active, s.cancelling)
-           y == [x EXCEPT !.badCancel = @ \/ ~s.calls[s.active].seen]
+    /\ LET y == [s EXCEPT !.badCancel = @ \/ ~s.calls[s.active].seen]
        IN s' = Start(y, "cancel")
 CancelTimeout ==
     /\ BoundCancel /\ ~s.stopped /\ s.cancelling /= "none"
@@ -203,6 +204,8 @@ TypeOK ==
         /\ s.calls[i].term \in Results /\ s.calls[i].id \in 0..Calls
         /\ s.calls[i].op \in {"none", "waiting", "queued", "pending", "done", "abandoned"}
         /\ s.calls[i].sets \in 0..2 /\ s.calls[i].released \in 0..2
+CancelResult == ~s.stopped /\ s.cancelling /= "none" =>
+    s.active /= 0 /\ s.calls[s.active].term = s.cancelling
 FirstResultWins == \A i \in Ids: s.calls[i].sets <= 1
 FinishBarrier == \A i \in Ids:
     s.calls[i].status = "finished" =>

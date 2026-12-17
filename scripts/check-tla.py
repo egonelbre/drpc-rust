@@ -38,6 +38,7 @@ MUTATIONS = {
     "cancel-before-invoke": ({"CancelAfterInvoke": False}, "Invariant CancelFollowsInvoke is violated"),
     "split-frame": ({"CancelAtBoundary": False}, "Invariant WholeFrames is violated"),
     "finish-before-drop": ({"DropBeforeFinish": False}, "Invariant FinishBarrier is violated"),
+    "late-cancel-result": ({"LatchCancel": False}, "Invariant CancelResult is violated"),
     "replace-terminal": ({"FirstTerminal": False}, "Invariant FirstResultWins is violated"),
     "unbounded-cancel": ({"BoundCancel": False, "StallAt": "boundary", "Responds": False},
                          "Temporal property EventuallyDone was violated"),

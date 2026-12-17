@@ -25,7 +25,7 @@ timeout, adjustable with `--timeout`. Logs and counterexamples go to
 
 ## Checks
 
-The runner checks twelve configurations and eighteen broken variants across both
+The runner checks twelve configurations and nineteen broken variants across both
 models. Positive cases must finish exploration without an error. Each broken
 variant must fail its named property; a timeout, syntax error or unrelated
 failure does not count.
@@ -34,6 +34,7 @@ failure does not count.
 
 | Property | Requirement |
 |---|---|
+| `CancelResult` | Fix the terminal result when grace starts and keep it through the Cancel flush |
 | `FirstResultWins` | Set the terminal result at most once |
 | `FinishBarrier` | Finish only after context cancellation and I/O completion or transport drop |
 | `ReleaseOnce` | Release each finished or rejected request once |
@@ -47,6 +48,7 @@ failure does not count.
 `TypeOK` checks the state fields. The broken variants disable waiting for I/O,
 accepted-send retention, the Invoke check, frame-boundary interruption,
 transport-drop ordering, first-result retention or cancellation timeouts.
+The `late-cancel-result` variant leaves the result undecided during grace.
 The timeout checks include stalls before a write, midway through a frame and
 at flush. One variant disables the timeout only while flushing Cancel, so its
 counterexample must reach that flush.
