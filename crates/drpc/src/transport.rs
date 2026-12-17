@@ -81,10 +81,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
     pub(crate) fn has_pending_input(&self) -> bool {
         self.reader.is_partial()
     }
+    pub(crate) fn is_flushing(&self) -> bool {
+        self.writing && self.writer.is_empty()
+    }
     pub(crate) fn can_discard_packet(&self) -> bool {
         // A completed packet still owns its flush. Interrupting that phase can
         // release the connection while a buffered transport retains its bytes.
-        (!self.writing || !self.writer.is_empty()) && self.writer.at_frame_boundary()
+        !self.is_flushing() && self.writer.at_frame_boundary()
     }
     pub(crate) fn discard_at_boundary(&mut self, preserve_flush: bool) -> Result<(), Error> {
         self.writer.discard_at_boundary()?;

@@ -677,3 +677,52 @@ async fn dropping_open_after_invoke_flush_cancels_and_reuses() {
     .await
     .expect("unconsumed open reply leaked its activated stream");
 }
+
+#[tokio::test(start_paused = true)]
+async fn queued_call_rejects_a_reply_before_its_invoke_is_on_the_wire() {
+    let _hang = hang_guard();
+    let (io, peer) = tokio::io::duplex(128);
+    let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let mut peer = Peer::new(peer);
+    let first = client.open("/first", CallOptions::default()).await.unwrap();
+    assert_eq!(peer.recv().await.kind, Kind::Invoke);
+    let (reply, ()) = tokio::join!(biased;
+        client.unary("/next", CallOptions::default(), Bytes::new()),
+        async {
+            // Coalesce both packets before giving control back to the driver.
+            peer.send(1, 1, Kind::Close, Bytes::new()).await;
+            peer.send(2, 1, Kind::Message, "ok").await;
+            assert!(matches!(first.finish().await, Err(Error::Closed)));
+        }
+    );
+    assert!(matches!(reply, Err(Error::Protocol(_))), "{reply:?}");
+    assert!(client.is_closed());
+}
+
+#[tokio::test(start_paused = true)]
+async fn partial_invoke_rejects_early_responses() {
+    let _hang = hang_guard();
+    let (io, peer) = tokio::io::duplex(128);
+    let gate = Gate::new();
+    gate.allow(1);
+    let client = Client::attach(
+        Gated {
+            io,
+            gate: gate.clone(),
+        },
+        ConnectionOptions::default(),
+    )
+    .unwrap();
+    let mut peer = Peer::new(peer);
+    let (reply, ()) = tokio::join!(
+        client.unary("/rpc", CallOptions::default(), Bytes::new()),
+        async {
+            gate.blocked.notified().await;
+            peer.send(1, 1, Kind::Message, "ok").await;
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            gate.allow(usize::MAX);
+        }
+    );
+    assert!(matches!(reply, Err(Error::Protocol(_))), "{reply:?}");
+    assert!(client.is_closed());
+}

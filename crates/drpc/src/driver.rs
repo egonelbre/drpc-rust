@@ -1265,6 +1265,17 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let Some(active) = self.active.as_mut() else {
             return Ok(());
         };
+        // Reserving an ID does not make it visible to the peer. A reply
+        // is possible once the last Invoke byte leaves, even during flush.
+        if !active.invoked
+            && !(active
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.kind == Kind::Invoke)
+                && self.transport.as_ref().is_some_and(Transport::is_flushing))
+        {
+            return Err(Error::Protocol("reply before Invoke"));
+        }
         #[cfg(feature = "stats")]
         if let Some(stats) = self
             .transport
