@@ -32,12 +32,8 @@ async fn wait_returned(receiver: &watch::Receiver<bool>) {
 impl drpc::RpcStream for PooledStream {
     type SendHalf = SendHalf;
     type RecvHalf = PooledRecvHalf;
-    // The stream may have a result before the return task runs. Resolve
-    // failures on the raw stream so a pending cache return cannot hide EOF.
-    async fn finish_failed_request(&mut self, error: Error) -> Error {
-        let result = self.stream.finish_failed_request(error).await;
-        wait_returned(&self.returned).await;
-        result
+    fn terminal_error(&self) -> Option<Error> {
+        self.stream.terminal_error()
     }
     /// Transfer owned halves. The receiving half retains the cache-return wait;
     /// the sending half preserves the raw stream's cancellation-safe operations.

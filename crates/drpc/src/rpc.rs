@@ -43,34 +43,54 @@ pub trait RpcStream: RpcSend + RpcRecv {
     #[must_use = "discarding both halves drops the stream"]
     fn split(self) -> (Self::SendHalf, Self::RecvHalf);
 
-    /// Resolve a failed server-streaming request before returning its error.
-    /// Give Close and cleanup 100 ms before requesting cancellation. This
-    /// wait requires Tokio time. Dropping the future stops waiting and leaves
-    /// any accepted Close in progress. Dropping the stream cancels the call.
+    /// Return the call's terminal error, if known, without waiting for I/O.
+    /// Adapters that defer cleanup should forward this to their inner stream.
+    fn terminal_error(&self) -> Option<Error> {
+        None
+    }
+
+    /// Close a failed request and wait up to 100 ms for cleanup, including
+    /// pool return. After that, request cancellation and leave cleanup to
+    /// the driver. Dropping this wait leaves accepted output in progress.
+    /// The cleanup budget uses wall time even when Tokio time is paused.
     fn finish_failed_request(&mut self, error: Error) -> impl Future<Output = Error> + Send {
         async move {
-            // Distinguish an existing peer EOF from Closed caused by our
-            // own Close. A pooled stream checks this before waiting for return.
-            tokio::select! {
-                biased;
-                result = self.finish() => return match (error, result) {
-                    (Error::SendClosed, Err(reason)) => reason,
-                    (error, result) => error.prefer_peer(result.as_ref().err()),
-                },
-                _ = std::future::ready(()) => {}
+            let mut prior = self.terminal_error();
+            if prior.is_none() && matches!(error, Error::SendClosed) {
+                // A custom adapter may already have observed transport EOF
+                // while finish is still waiting for its own cleanup. No
+                // response will be delivered for this failed request.
+                prior = tokio::select! {
+                    biased;
+                    result = self.recv() => result.err(),
+                    _ = std::future::ready(()) => None,
+                };
             }
             let cleanup = async {
                 let _ = self.close().await;
                 self.finish().await
             };
-            match tokio::time::timeout(std::time::Duration::from_millis(100), cleanup).await {
-                Ok(Err(Error::Closed) | Ok(())) => error,
-                Ok(Err(reason)) if matches!(error, Error::SendClosed) => reason,
-                Ok(Err(reason)) => error.prefer_peer(Some(&reason)),
-                Err(_) => {
+            let finished = tokio::select! {
+                biased;
+                result = cleanup => Some(result),
+                // A failed send can require cleanup on a runtime with no
+                // time driver. Start the independent timer only if blocked.
+                _ = async { futures_timer::Delay::new(std::time::Duration::from_millis(100)).await } => None,
+            };
+            let result = match finished {
+                Some(result) => result.err(),
+                None => {
+                    let result = self.terminal_error();
                     self.cancel();
-                    error
+                    result
                 }
+            };
+            // Our own Close also produces Closed. Only a pre-existing
+            // Closed explains a failed send.
+            let terminal = prior.or_else(|| result.filter(|e| !matches!(e, Error::Closed)));
+            match (error, terminal) {
+                (Error::SendClosed, Some(reason)) => reason,
+                (error, terminal) => error.prefer_peer(terminal.as_ref()),
             }
         }
     }
@@ -133,6 +153,9 @@ impl RpcConnection for &Client {
 }
 
 impl RpcStream for RawStream {
+    fn terminal_error(&self) -> Option<Error> {
+        self.terminal_error()
+    }
     type SendHalf = SendHalf;
     type RecvHalf = RecvHalf;
     fn split(self) -> (SendHalf, RecvHalf) {

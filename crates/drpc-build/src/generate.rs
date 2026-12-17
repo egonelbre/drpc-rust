@@ -317,6 +317,7 @@ fn generate(
                 (
                     quote! {
                         #[doc = "Send one request and stream the replies."]
+                        #[doc = "Failed requests wait up to 100 ms of wall time for cleanup before cancellation."]
                         #[doc = "Dropping the future abandons a queued call or cancels an active one,"]
                         #[doc = "even while sending the request. Dropping the receiver cancels the call."]
                         pub async fn #name(
@@ -401,21 +402,23 @@ fn generate(
                         #[doc = "Half-close, receive the first response and close the stream."]
                         #[doc = "Wait for local cleanup without requiring peer EOF. Dropping cancels the call."]
                         #[doc = "A failed final Close does not replace a received response."]
+                        #[doc = "Failed requests wait up to 100 ms of wall time for cleanup before cancellation."]
                         pub async fn finish(
                             mut self,
                         ) -> ::core::result::Result<#output, ::drpc::Error> {
-                            let response = match self.inner.close_send().await {
-                                Ok(()) => self.inner.recv().await,
-                                Err(error) => Err(error),
+                            if let Err(error) = self.inner.close_send().await {
+                                return Err(self.inner.finish_failed_request(error).await);
+                            }
+                            let response = match self.inner.recv().await {
+                                Ok(response) => response,
+                                Err(error) => return Err(self.inner.finish_failed_request(error).await),
                             };
-                            // Even a failed receive can precede the Cancel flush.
-                            // A failed half-close or EOF can hide a rejection.
+                            // Peer EOF can precede a rejection.
                             let _ = self.inner.close().await;
                             let message = match (response, self.inner.finish().await) {
-                                (Ok(Some(message)), _) => message,
-                                (Ok(None), Err(reason)) => return Err(reason),
-                                (Ok(None), Ok(())) => return Err(::drpc::Error::Protocol("missing response")),
-                                (Err(error), result) => return Err(error.prefer_peer(result.as_ref().err())),
+                                (Some(message), _) => message,
+                                (None, Err(reason)) => return Err(reason),
+                                (None, Ok(())) => return Err(::drpc::Error::Protocol("missing response")),
                             };
                             decode(message)
                         }

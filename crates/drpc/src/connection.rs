@@ -644,6 +644,17 @@ pub struct RawStream {
     recv: RecvHalf,
 }
 impl RawStream {
+    pub(crate) fn terminal_error(&self) -> Option<Error> {
+        self.send
+            .lease
+            .state
+            .terminal
+            .get()?
+            .as_ref()
+            .err()
+            .cloned()
+    }
+
     pub(crate) fn new(
         state: Arc<CallState>,
         owner: Arc<Owner>,

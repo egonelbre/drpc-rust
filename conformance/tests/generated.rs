@@ -361,7 +361,7 @@ async fn upload_preserves_failure_after_peer_half_close() {
     }
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
     use drpc::{RpcRecv, RpcSend};
     #[derive(Clone)]
@@ -1009,7 +1009,7 @@ fn child_package_and_service_are_both_accessible() {
     assert_eq!(http::_relative_drpc::ECHO_RPC, "/collisions.Relative/Echo");
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn failed_request_cleanup_can_be_dropped_or_time_out() {
     use drpc::{Error, RpcStream};
     use tokio::time::{Duration, timeout};
@@ -1046,5 +1046,203 @@ async fn failed_request_cleanup_can_be_dropped_or_time_out() {
         })
         .await
         .expect("failed request left a blocked connection");
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn failed_requests_keep_the_terminal_error_while_writes_are_blocked() {
+    use drpc::{Error, RpcConnection, RpcRecv, RpcSend, RpcStream};
+    use tokio::time::{Duration, Instant, sleep, timeout};
+    async fn check<C: RpcConnection>(conn: C, mut peer: tokio::io::DuplexStream, reason: Error) {
+        let mut options = CallOptions::default();
+        if matches!(reason, Error::Deadline) {
+            options.deadline = Some(Instant::now() + Duration::from_millis(5));
+        }
+        let mut stream = conn.open(SERVER_STREAM_RPC.into(), options).await.unwrap();
+        let error = if let Error::Remote(status) = &reason {
+            assert!(
+                timeout(
+                    Duration::from_millis(1),
+                    stream.send(Bytes::from(vec![1; 128]))
+                )
+                .await
+                .is_err()
+            );
+            reply(&mut peer, 1, Kind::Error, &status.encode()).await;
+            assert!(matches!(stream.recv().await, Err(Error::Remote(_))));
+            Error::Protocol("adapter stopped")
+        } else {
+            if matches!(reason, Error::Cancelled) {
+                stream.cancel();
+            }
+            sleep(Duration::from_millis(10)).await;
+            stream.send(Bytes::new()).await.unwrap_err()
+        };
+        // The driver deadline is deterministic above. Cleanup runs on a
+        // separate clock, so resume Tokio before timing the caller's wait.
+        tokio::time::resume();
+        let observed = timeout(Duration::from_secs(1), stream.finish_failed_request(error))
+            .await
+            .expect("cleanup waited for the driver or pool monitor");
+        tokio::time::pause();
+        assert!(
+            matches!(
+                (reason, &observed),
+                (Error::Cancelled, Error::Cancelled) | (Error::Deadline, Error::Deadline)
+            ) || matches!(&observed,Error::Remote(status) if status.code==7),
+            "{observed:?}"
+        );
+    }
+    for pooled in [false, true] {
+        for reason in [
+            Error::Cancelled,
+            Error::Deadline,
+            Error::Remote(drpc::Status::new(7, "rejected")),
+        ] {
+            let capacity = SERVER_STREAM_RPC.len()
+                + 4
+                + if matches!(reason, Error::Remote(_)) {
+                    1
+                } else {
+                    0
+                };
+            let (io, peer) = tokio::io::duplex(capacity);
+            let mut config = ConnectionOptions::default();
+            config.soft_cancel = true;
+            config.cancel_write_timeout = Duration::from_secs(2);
+            let client = Client::attach(io, config).unwrap();
+            let pool = drpc_pool::Pool::new(Default::default()).unwrap();
+            if pooled {
+                check(
+                    pool.get("test", |_| std::future::ready(Ok(client.clone()))),
+                    peer,
+                    reason,
+                )
+                .await;
+            } else {
+                check(&client, peer, reason).await;
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_request_cleanup_needs_no_tokio_timer() {
+    use drpc::{Error, RpcStream};
+    use tokio::runtime::Builder;
+    for runtime in [
+        Builder::new_current_thread().build().unwrap(),
+        Builder::new_multi_thread()
+            .worker_threads(2)
+            .build()
+            .unwrap(),
+    ] {
+        runtime.block_on(async {
+            for blocked in [false, true] {
+                // In the smaller pipe Invoke and CloseSend leave no room for Close.
+                let (io, _peer) = tokio::io::duplex(if blocked { "/rpc".len() + 8 } else { 128 });
+                let client = Client::attach(io, Default::default()).unwrap();
+                let mut stream = client.open("/rpc", Default::default()).await.unwrap();
+                stream.close_send().await.unwrap();
+                let error = stream.send(Bytes::new()).await.unwrap_err();
+                assert!(matches!(
+                    stream.finish_failed_request(error).await,
+                    Error::SendClosed
+                ));
+                assert_eq!(client.wait_idle().await.is_err(), blocked);
+            }
+        });
+    }
+}
+
+mod adapter_cleanup {
+    use super::*;
+    use drpc::{Error, RpcConnection, RpcRecv, RpcSend, RpcStream, Status};
+    use tokio::time::{Duration, timeout};
+    #[derive(Clone)]
+    struct DelayedFinish<C>(C);
+    impl<C: RpcConnection> RpcConnection for DelayedFinish<C> {
+        type Stream = DelayedFinish<C::Stream>;
+        async fn open(&self, p: Bytes, o: CallOptions) -> Result<Self::Stream, Error> {
+            Ok(DelayedFinish(self.0.open(p, o).await?))
+        }
+        async fn unary(&self, p: Bytes, o: CallOptions, b: Bytes) -> Result<Bytes, Error> {
+            self.0.unary(p, o, b).await
+        }
+    }
+    impl<S: RpcStream> RpcStream for DelayedFinish<S> {
+        type SendHalf = S::SendHalf;
+        type RecvHalf = S::RecvHalf;
+        fn split(self) -> (Self::SendHalf, Self::RecvHalf) {
+            self.0.split()
+        }
+    }
+    impl<S: RpcStream> RpcSend for DelayedFinish<S> {
+        async fn send(&mut self, data: Bytes) -> Result<(), Error> {
+            self.0.send(data).await
+        }
+        async fn close_send(&mut self) -> Result<(), Error> {
+            self.0.close_send().await?;
+            Err(Error::Protocol("adapter stopped"))
+        }
+        async fn close(&mut self) -> Result<(), Error> {
+            self.0.close().await
+        }
+        async fn send_error(&mut self, status: Status) -> Result<(), Error> {
+            self.0.send_error(status).await
+        }
+        fn cancel(&self) {
+            self.0.cancel()
+        }
+    }
+    impl<S: RpcStream> RpcRecv for DelayedFinish<S> {
+        async fn recv(&mut self) -> Result<Option<Bytes>, Error> {
+            self.0.recv().await
+        }
+        async fn finish(&self) -> Result<(), Error> {
+            let result = self.0.finish().await;
+            tokio::task::yield_now().await;
+            result
+        }
+    }
+
+    #[tokio::test]
+    async fn upload_bounds_cleanup_after_adapter_failure() {
+        async fn check<C: RpcConnection>(conn: C) {
+            let client = EchoClient::new(DelayedFinish(conn));
+            let stream = client.client_stream().await.unwrap();
+            let error = timeout(Duration::from_secs(1), stream.finish())
+                .await
+                .expect("cleanup blocked")
+                .unwrap_err();
+            assert!(matches!(error, Error::Protocol("adapter stopped")));
+        }
+        for pooled in [false, true] {
+            let (io, _peer) = tokio::io::duplex(CLIENT_STREAM_RPC.len() + 8);
+            let client = Client::attach(io, Default::default()).unwrap();
+            let pool = drpc_pool::Pool::new(Default::default()).unwrap();
+            if pooled {
+                check(pool.get(1, |_| std::future::ready(Ok(client.clone())))).await;
+            } else {
+                check(&client).await;
+            }
+            assert!(client.wait_idle().await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_finish_does_not_hide_peer_eof() {
+        let (io, peer) = tokio::io::duplex(128);
+        let client = Client::attach(io, Default::default()).unwrap();
+        let mut stream = client.open("/rpc", Default::default()).await.unwrap();
+        stream.close_send().await.unwrap();
+        drop(peer);
+        assert!(matches!(stream.recv().await, Err(Error::Closed)));
+        let mut stream = DelayedFinish(stream);
+        let error = stream.send(Bytes::new()).await.unwrap_err();
+        assert!(matches!(
+            stream.finish_failed_request(error).await,
+            Error::Closed
+        ));
     }
 }

@@ -74,6 +74,7 @@ mod __echo_drpc {
                 )
             }
             ///Send one request and stream the replies.
+            ///Failed requests wait up to 100 ms of wall time for cleanup before cancellation.
             ///Dropping the future abandons a queued call or cancels an active one,
             ///even while sending the request. Dropping the receiver cancels the call.
             pub async fn server_stream(
@@ -412,22 +413,25 @@ mod __echo_drpc {
             ///Half-close, receive the first response and close the stream.
             ///Wait for local cleanup without requiring peer EOF. Dropping cancels the call.
             ///A failed final Close does not replace a received response.
+            ///Failed requests wait up to 100 ms of wall time for cleanup before cancellation.
             pub async fn finish(
                 mut self,
             ) -> ::core::result::Result<super::super::Payload, ::drpc::Error> {
-                let response = match self.inner.close_send().await {
-                    Ok(()) => self.inner.recv().await,
-                    Err(error) => Err(error),
+                if let Err(error) = self.inner.close_send().await {
+                    return Err(self.inner.finish_failed_request(error).await);
+                }
+                let response = match self.inner.recv().await {
+                    Ok(response) => response,
+                    Err(error) => {
+                        return Err(self.inner.finish_failed_request(error).await);
+                    }
                 };
                 let _ = self.inner.close().await;
                 let message = match (response, self.inner.finish().await) {
-                    (Ok(Some(message)), _) => message,
-                    (Ok(None), Err(reason)) => return Err(reason),
-                    (Ok(None), Ok(())) => {
+                    (Some(message), _) => message,
+                    (None, Err(reason)) => return Err(reason),
+                    (None, Ok(())) => {
                         return Err(::drpc::Error::Protocol("missing response"));
-                    }
-                    (Err(error), result) => {
-                        return Err(error.prefer_peer(result.as_ref().err()));
                     }
                 };
                 decode(message)

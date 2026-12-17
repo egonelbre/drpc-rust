@@ -12,6 +12,11 @@ On a manually built Tokio runtime, call `enable_time()` for deadlines, soft
 cancellation, graceful shutdown and transport closes that need to wait.
 An immediate transport close on peer EOF needs no timer.
 
+Generated streaming clients give failed requests 100 ms of wall time for
+cleanup, even on runtimes without Tokio time. If cleanup blocks, the shared
+`futures-timer` helper thread supplies the timeout. Pending writes and pool
+return can finish after the client requests cancellation and returns the error.
+
 The driver owns partial reads and writes. Dropping an accepted send future
 leaves the send running. Use `cancel()` to cancel the call. `finish()` waits
 for the call's result and pending I/O, or for the transport to be dropped if

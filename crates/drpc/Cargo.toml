@@ -19,6 +19,7 @@ stats = []
 
 [dependencies]
 bytes.workspace = true
+futures-timer = "3"
 tokio.workspace = true
 tokio-util = { workspace = true, features = ["io", "rt"] }
 
