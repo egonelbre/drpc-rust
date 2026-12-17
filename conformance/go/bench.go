@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"storj.io/drpc/drpcconn"
 	"storj.io/drpc/drpcmanager"
@@ -108,6 +109,15 @@ func benchRPC() {
 			if len(os.Args) > 2 && !strings.Contains(test.name, os.Args[2]) {
 				continue
 			}
+			transport := "net_pipe"
+			if tcp {
+				transport = "tcp"
+			}
+			// A stuck manager can block even Close. Bound the entire
+			// standalone benchmark case, including calibration and teardown.
+			watchdog := time.AfterFunc(2*time.Minute, func() {
+				panic(fmt.Sprintf("benchmark timed out: %s over %s", test.name, transport))
+			})
 			result := testing.Benchmark(func(b *testing.B) {
 				var client, server net.Conn
 				if tcp {
@@ -147,14 +157,13 @@ func benchRPC() {
 				_ = conn.Close()
 				<-done
 			})
-			transport := "net_pipe"
-			if tcp {
-				transport = "tcp"
-			}
-			_ = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
+			watchdog.Stop()
+			if err := json.NewEncoder(os.Stdout).Encode(map[string]any{
 				"name": test.name, "transport": transport, "iterations": result.N,
 				"ns_per_op": result.NsPerOp(), "allocations_per_op": result.AllocsPerOp(), "bytes_per_op": result.AllocedBytesPerOp(),
-			})
+			}); err != nil {
+				panic(err)
+			}
 		}
 	}
 }

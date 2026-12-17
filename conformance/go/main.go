@@ -197,11 +197,13 @@ func main() {
 			p := Packet{ids[i%len(ids)], ids[(i/len(ids))%len(ids)], uint8(i % 64), i%3 == 0, hex.EncodeToString(d)}
 			q := Request{Op: "encode", Packet: p, Split: 1 + i%65}
 			r := execute(q)
-			_ = enc.Encode(struct {
+			if err := enc.Encode(struct {
 				Packet Packet `json:"packet"`
 				Wire   string `json:"wire"`
 				Split  int    `json:"split"`
-			}{p, r.Wire, q.Split})
+			}{p, r.Wire, q.Split}); err != nil {
+				panic(err)
+			}
 		}
 		return
 	}

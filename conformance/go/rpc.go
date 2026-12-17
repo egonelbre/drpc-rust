@@ -275,5 +275,7 @@ func clientRPC(address string) {
 	if err = finish.Close(); err != nil {
 		panic(err)
 	}
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true})
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]bool{"ok": true}); err != nil {
+		panic(err)
+	}
 }
