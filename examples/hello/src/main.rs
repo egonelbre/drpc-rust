@@ -47,9 +47,8 @@ async fn round_trip() -> Result<String, Box<dyn Error + Send + Sync>> {
         shutdown?;
         Ok::<_, Box<dyn Error + Send + Sync>>(response.text)
     };
-    let (served, response) = tokio::join!(server, client);
-    served?;
-    response
+    let ((), response) = tokio::try_join!(server, client)?;
+    Ok(response)
 }
 
 #[tokio::main(flavor = "current_thread")]
