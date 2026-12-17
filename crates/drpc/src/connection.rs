@@ -217,6 +217,7 @@ pub(crate) struct CallState {
     context: Option<Cancellation>,
     pub send_closed: std::sync::atomic::AtomicBool,
     connection: Option<Arc<Control>>,
+    unary_claimed: std::sync::atomic::AtomicBool,
     released: std::sync::atomic::AtomicBool,
 }
 impl CallState {
@@ -229,6 +230,7 @@ impl CallState {
             context: None,
             send_closed: std::sync::atomic::AtomicBool::new(false),
             connection: None,
+            unary_claimed: std::sync::atomic::AtomicBool::new(false),
             released: std::sync::atomic::AtomicBool::new(false),
         }
     }
@@ -245,6 +247,13 @@ impl CallState {
         let mut state = Self::empty();
         state.connection = Some(control.clone());
         Arc::new(state)
+    }
+    /// Either the driver admits the unary call or the caller withdraws it
+    /// from the queue. Only the winner can proceed without waiting.
+    pub fn claim_unary(&self) -> bool {
+        !self
+            .unary_claimed
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
     }
     fn release(&self) {
         if let Some(control) = &self.connection
@@ -565,8 +574,17 @@ impl Client {
         let (done, receive_done) = oneshot::channel();
         let unary = crate::driver::Unary::new(input, response, receive_close, done);
         let reply = Reply::Unary { invoked, unary };
-        self.submit(path, options, &state, reply, receive_invoked)
-            .await?;
+        if let Err(error) = self
+            .submit(path, options, &state, reply, receive_invoked)
+            .await
+        {
+            // Cancellation can win the select with Invoke already flushed.
+            // An admitted call owns the done sender through I/O cleanup.
+            if !state.claim_unary() {
+                let _ = receive_done.await;
+            }
+            return Err(error);
+        }
         // Keep cancellation armed until the unary response and Close complete.
         let mut guard = CancelOnDrop {
             state: &state,

@@ -971,6 +971,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     return Poll::Ready(Ok(()));
                 }
             };
+            if matches!(open.reply, Reply::Unary { .. }) && !open.state.claim_unary() {
+                return Poll::Ready(Ok(()));
+            }
             self.last_stream = self
                 .last_stream
                 .checked_add(1)

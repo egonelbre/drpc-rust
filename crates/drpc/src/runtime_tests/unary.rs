@@ -1,6 +1,52 @@
 use super::*;
 
 #[tokio::test(start_paused = true)]
+async fn cancellation_waits_for_an_admitted_unary_call_only() {
+    let _hang = hang_guard();
+    let (io, peer) = tokio::io::duplex(128);
+    let mut peer = Peer::new(peer);
+    let client = Client::attach(
+        io,
+        ConnectionOptions {
+            soft_cancel: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let options = CallOptions::default();
+    let cancel = options.cancellation.clone();
+    let mut call = std::pin::pin!(client.unary("/rpc", options, "data".into()));
+    std::future::poll_fn(|cx| {
+        assert!(call.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    for kind in [Kind::Invoke, Kind::Message, Kind::CloseSend] {
+        assert_eq!(peer.recv().await.kind, kind);
+    }
+
+    // A queued timeout must not wait for the first call to finish.
+    let queued = CallOptions {
+        deadline: Some(tokio::time::Instant::now() + Duration::from_millis(10)),
+        ..Default::default()
+    };
+    assert!(matches!(
+        client.unary("/queued", queued, Bytes::new()).await,
+        Err(Error::Deadline)
+    ));
+    // The first caller still hasn't collected its Invoke acknowledgement.
+    cancel.cancel();
+    assert!(matches!(call.await, Err(Error::Cancelled)));
+    assert!(client.is_idle());
+    assert_eq!(peer.recv().await.kind, Kind::Cancel);
+    let (result, ()) = tokio::join!(
+        client.unary("/again", CallOptions::default(), "ok".into()),
+        peer.echo(2)
+    );
+    assert_eq!(result.unwrap(), "ok");
+}
+
+#[tokio::test(start_paused = true)]
 async fn peer_errors_and_cancellation_during_invoke_flush() {
     let _hang = hang_guard();
     #[derive(Debug)]
