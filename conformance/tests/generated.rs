@@ -1191,6 +1191,9 @@ mod adapter_cleanup {
     impl<S: RpcStream> RpcStream for DelayedFinish<S> {
         type SendHalf = S::SendHalf;
         type RecvHalf = S::RecvHalf;
+        fn terminal_error(&self) -> Option<Error> {
+            self.0.terminal_error()
+        }
         fn split(self) -> (Self::SendHalf, Self::RecvHalf) {
             self.0.split()
         }
@@ -1250,17 +1253,22 @@ mod adapter_cleanup {
 
     #[tokio::test]
     async fn delayed_finish_does_not_hide_peer_eof() {
-        let (io, peer) = tokio::io::duplex(128);
-        let client = Client::attach(io, Default::default()).unwrap();
-        let mut stream = client.open("/rpc", Default::default()).await.unwrap();
-        stream.close_send().await.unwrap();
-        drop(peer);
-        assert!(matches!(stream.recv().await, Err(Error::Closed)));
-        let mut stream = DelayedFinish(stream);
-        let error = stream.send(Bytes::new()).await.unwrap_err();
-        assert!(matches!(
-            stream.finish_failed_request(error).await,
-            Error::Closed
-        ));
+        for buffered in [false, true] {
+            let (io, mut peer) = tokio::io::duplex(128);
+            let client = Client::attach(io, Default::default()).unwrap();
+            let mut stream = client.open("/rpc", Default::default()).await.unwrap();
+            stream.close_send().await.unwrap();
+            if buffered {
+                reply(&mut peer, 1, Kind::Message, b"buffered").await;
+            }
+            drop(peer);
+            assert!(matches!(stream.finish().await, Err(Error::Closed)));
+            let mut stream = DelayedFinish(stream);
+            let error = stream.send(Bytes::new()).await.unwrap_err();
+            assert!(matches!(
+                stream.finish_failed_request(error).await,
+                Error::Closed
+            ));
+        }
     }
 }

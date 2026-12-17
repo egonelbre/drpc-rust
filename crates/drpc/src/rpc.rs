@@ -44,10 +44,9 @@ pub trait RpcStream: RpcSend + RpcRecv {
     fn split(self) -> (Self::SendHalf, Self::RecvHalf);
 
     /// Return the call's terminal error, if known, without waiting for I/O.
-    /// Adapters that defer cleanup should forward this to their inner stream.
-    fn terminal_error(&self) -> Option<Error> {
-        None
-    }
+    /// Wrappers must forward this to the inner stream. A buffered message
+    /// can hide EOF from recv even after the call has terminated.
+    fn terminal_error(&self) -> Option<Error>;
 
     /// Close a failed request and wait up to 100 ms for cleanup, including
     /// pool return. After that, request cancellation and leave cleanup to
@@ -55,17 +54,7 @@ pub trait RpcStream: RpcSend + RpcRecv {
     /// The cleanup budget uses wall time even when Tokio time is paused.
     fn finish_failed_request(&mut self, error: Error) -> impl Future<Output = Error> + Send {
         async move {
-            let mut prior = self.terminal_error();
-            if prior.is_none() && matches!(error, Error::SendClosed) {
-                // A custom adapter may already have observed transport EOF
-                // while finish is still waiting for its own cleanup. No
-                // response will be delivered for this failed request.
-                prior = tokio::select! {
-                    biased;
-                    result = self.recv() => result.err(),
-                    _ = std::future::ready(()) => None,
-                };
-            }
+            let prior = self.terminal_error();
             let cleanup = async {
                 let _ = self.close().await;
                 self.finish().await
