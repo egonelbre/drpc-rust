@@ -204,3 +204,31 @@ fn finish_reports_the_call_result_after_the_opening_runtime_shuts_down() {
     });
     assert!(pool.take(&1).is_none());
 }
+
+#[tokio::test]
+async fn cancellation_during_cache_lookup_prevents_dial() {
+    #[derive(Clone)]
+    struct Key(u8, Cancellation);
+    impl PartialEq for Key {
+        fn eq(&self, other: &Self) -> bool {
+            self.1.cancel();
+            self.0 == other.0
+        }
+    }
+    impl Eq for Key {}
+
+    let pool = Pool::new(Options::default()).unwrap();
+    let options = CallOptions::default();
+    let (io, _peer) = tokio::io::duplex(128);
+    pool.put(
+        Key(1, options.cancellation.clone()),
+        Client::attach(io, Default::default()).unwrap(),
+    );
+    let client = pool.get(Key(2, options.cancellation.clone()), |_| async {
+        panic!("dial after cancellation")
+    });
+    assert!(matches!(
+        client.open("/wait".into(), options).await,
+        Err(Error::Cancelled)
+    ));
+}

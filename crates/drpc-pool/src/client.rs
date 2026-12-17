@@ -75,6 +75,23 @@ where
         if self.is_closed() {
             return Err(Error::Closed);
         }
+        let check_call = || {
+            if options.cancellation.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            if options
+                .deadline
+                .is_some_and(|at| at <= tokio::time::Instant::now())
+            {
+                return Err(Error::Deadline);
+            }
+            Ok(())
+        };
+        // Key comparison and cloning can run application code on a miss.
+        let dial = |key| async move {
+            check_call()?;
+            (self.inner.dial)(key).await
+        };
         let deadline = async {
             if let Some(at) = options.deadline {
                 // A timer can round up to the next tick. An already expired
@@ -90,15 +107,9 @@ where
             biased;
             _ = options.cancellation.cancelled() => Err(Error::Cancelled),
             _ = deadline => Err(Error::Deadline),
-            lease = self.inner.pool.acquire(self.inner.key.clone(), &self.inner.dial) => {
-                // Cancellation can arrive during the dial's final poll.
-                if options.cancellation.is_cancelled() {
-                    return Err(Error::Cancelled);
-                }
-                // The dial can finish after the deadline but before the timer ticks.
-                if options.deadline.is_some_and(|at| at <= tokio::time::Instant::now()) {
-                    return Err(Error::Deadline);
-                }
+            lease = self.inner.pool.acquire(self.inner.key.clone(), dial) => {
+                // A cancellation or deadline can arrive during the final poll.
+                check_call()?;
                 lease
             }
         }
