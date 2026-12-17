@@ -17,9 +17,8 @@ fn ident(name: &str) -> syn::Result<syn::Ident> {
     syn::parse_str(name).or_else(|_| syn::parse_str(&format!("r#{name}")))
 }
 
-// Keep ordinary message paths readable. For compound extern types let Rust
-// resolve the entire type in Prost's package scope. Rewriting nested paths
-// cannot distinguish a package item from a prelude name or an external crate.
+// Resolve ambiguous paths in the package itself. Only Rust knows whether
+// a bare name refers to a package alias, primitive, prelude item or crate.
 struct PackageTypes {
     module: syn::Ident,
     parent: syn::Path,
@@ -27,44 +26,29 @@ struct PackageTypes {
     aliases: TokenStream,
 }
 impl PackageTypes {
-    fn resolve(&mut self, name: &str) -> syn::Result<syn::Type> {
+    fn resolve(&mut self, name: &str, scope: &Scope<'_>) -> syn::Result<syn::Type> {
         let ty = syn::parse_str::<syn::Type>(name)?;
-        if matches!(
-            name,
-            "()" | "bool"
-                | "char"
-                | "str"
-                | "i8"
-                | "i16"
-                | "i32"
-                | "i64"
-                | "i128"
-                | "isize"
-                | "u8"
-                | "u16"
-                | "u32"
-                | "u64"
-                | "u128"
-                | "usize"
-                | "f32"
-                | "f64"
-        ) {
-            return Ok(ty);
-        }
         let parent = &self.parent;
         if let syn::Type::Path(path) = &ty
             && path.qself.is_none()
             && path.path.segments.iter().all(|s| s.arguments.is_none())
         {
-            if path.path.leading_colon.is_some() || path.path.segments[0].ident == "crate" {
+            let first = &path.path.segments[0].ident;
+            if path.path.leading_colon.is_some() || first == "crate" {
                 return Ok(ty);
             }
-            let mut resolved = parent.clone();
-            let skip = usize::from(path.path.segments[0].ident == "self");
-            resolved
-                .segments
-                .extend(path.path.segments.iter().skip(skip).cloned());
-            return Ok(syn::parse_quote!(#resolved));
+            // Keep explicit paths and ordinary Prost messages readable.
+            if first == "self"
+                || first == "super"
+                || matches!(scope, Scope::Package(items) if items.contains(name))
+            {
+                let mut resolved = parent.clone();
+                let skip = usize::from(first == "self");
+                resolved
+                    .segments
+                    .extend(path.path.segments.iter().skip(skip).cloned());
+                return Ok(syn::parse_quote!(#resolved));
+            }
         }
         let index = self.names.len();
         let alias = self.names.entry(name.to_owned()).or_insert_with(|| {
@@ -249,8 +233,8 @@ fn generate(
             }
             candidate.push_str("rpc");
         };
-        let input = package.resolve(&method.input_type)?;
-        let output = package.resolve(&method.output_type)?;
+        let input = package.resolve(&method.input_type, &scope)?;
+        let output = package.resolve(&method.output_type, &scope)?;
         let path = format!("/{full_service}/{}", method.proto_name);
         constants.push(quote! {
             #[doc = "Canonical RPC wire path."]

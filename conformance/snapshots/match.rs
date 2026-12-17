@@ -166,7 +166,17 @@ mod __match_drpc {
 #[allow(unused_imports)]
 pub use self::__match_drpc::{match_drpc as _match_drpc, *};
 #[allow(non_camel_case_types)]
-type __edge_cases_drpc_type_0 = ::prost::alloc::vec::Vec<u8>;
+type __edge_cases_drpc_type_0 = bool;
+#[allow(non_camel_case_types)]
+type __edge_cases_drpc_type_1 = i32;
+#[allow(non_camel_case_types)]
+type __edge_cases_drpc_type_2 = u64;
+#[allow(non_camel_case_types)]
+type __edge_cases_drpc_type_3 = f32;
+#[allow(non_camel_case_types)]
+type __edge_cases_drpc_type_4 = f64;
+#[allow(non_camel_case_types)]
+type __edge_cases_drpc_type_5 = ::prost::alloc::vec::Vec<u8>;
 mod __edge_cases_drpc {
     ///Typed DRPC bindings for this service.
     pub mod edge_cases_drpc {
@@ -273,7 +283,11 @@ mod __edge_cases_drpc {
                 )
             }
             ///Invoke one request/response RPC. Dropping cancels the owned call.
-            pub async fn bool(&self, input: &bool) -> ::core::result::Result<bool, ::drpc::Error> {
+            pub async fn bool(
+                &self,
+                input: &super::super::__edge_cases_drpc_type_0,
+            ) -> ::core::result::Result<super::super::__edge_cases_drpc_type_0, ::drpc::Error>
+            {
                 decode(
                     self.conn
                         .unary(
@@ -285,7 +299,11 @@ mod __edge_cases_drpc {
                 )
             }
             ///Invoke one request/response RPC. Dropping cancels the owned call.
-            pub async fn int(&self, input: &i32) -> ::core::result::Result<u64, ::drpc::Error> {
+            pub async fn int(
+                &self,
+                input: &super::super::__edge_cases_drpc_type_1,
+            ) -> ::core::result::Result<super::super::__edge_cases_drpc_type_2, ::drpc::Error>
+            {
                 decode(
                     self.conn
                         .unary(
@@ -297,7 +315,11 @@ mod __edge_cases_drpc {
                 )
             }
             ///Invoke one request/response RPC. Dropping cancels the owned call.
-            pub async fn float(&self, input: &f32) -> ::core::result::Result<f64, ::drpc::Error> {
+            pub async fn float(
+                &self,
+                input: &super::super::__edge_cases_drpc_type_3,
+            ) -> ::core::result::Result<super::super::__edge_cases_drpc_type_4, ::drpc::Error>
+            {
                 decode(
                     self.conn
                         .unary(
@@ -311,7 +333,7 @@ mod __edge_cases_drpc {
             ///Invoke one request/response RPC. Dropping cancels the owned call.
             pub async fn bytes(
                 &self,
-                input: &super::super::__edge_cases_drpc_type_0,
+                input: &super::super::__edge_cases_drpc_type_5,
             ) -> ::core::result::Result<::prost::alloc::string::String, ::drpc::Error> {
                 decode(
                     self.conn
@@ -376,9 +398,12 @@ mod __edge_cases_drpc {
             fn bool(
                 &self,
                 _ctx: ::drpc::Ctx,
-                _input: bool,
+                _input: super::super::__edge_cases_drpc_type_0,
             ) -> impl ::core::future::Future<
-                Output = ::core::result::Result<bool, ::drpc::Status>,
+                Output = ::core::result::Result<
+                    super::super::__edge_cases_drpc_type_0,
+                    ::drpc::Status,
+                >,
             > + ::core::marker::Send {
                 async {
                     Err(::drpc::Status::new(
@@ -391,9 +416,12 @@ mod __edge_cases_drpc {
             fn int(
                 &self,
                 _ctx: ::drpc::Ctx,
-                _input: i32,
+                _input: super::super::__edge_cases_drpc_type_1,
             ) -> impl ::core::future::Future<
-                Output = ::core::result::Result<u64, ::drpc::Status>,
+                Output = ::core::result::Result<
+                    super::super::__edge_cases_drpc_type_2,
+                    ::drpc::Status,
+                >,
             > + ::core::marker::Send {
                 async {
                     Err(::drpc::Status::new(
@@ -406,9 +434,12 @@ mod __edge_cases_drpc {
             fn float(
                 &self,
                 _ctx: ::drpc::Ctx,
-                _input: f32,
+                _input: super::super::__edge_cases_drpc_type_3,
             ) -> impl ::core::future::Future<
-                Output = ::core::result::Result<f64, ::drpc::Status>,
+                Output = ::core::result::Result<
+                    super::super::__edge_cases_drpc_type_4,
+                    ::drpc::Status,
+                >,
             > + ::core::marker::Send {
                 async {
                     Err(::drpc::Status::new(
@@ -421,7 +452,7 @@ mod __edge_cases_drpc {
             fn bytes(
                 &self,
                 _ctx: ::drpc::Ctx,
-                _input: super::super::__edge_cases_drpc_type_0,
+                _input: super::super::__edge_cases_drpc_type_5,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<::prost::alloc::string::String, ::drpc::Status>,
             > + ::core::marker::Send {
@@ -495,7 +526,8 @@ mod __edge_cases_drpc {
                                 .await
                                 .map_err(status)?
                                 .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                            let input: bool = decode(input).map_err(status)?;
+                            let input: super::super::__edge_cases_drpc_type_0 =
+                                decode(input).map_err(status)?;
                             let output =
                                 <T as self::EdgeCases>::bool(&*service, ctx, input).await?;
                             stream.send(encode(&output)).await.map_err(status)?;
@@ -513,7 +545,8 @@ mod __edge_cases_drpc {
                                 .await
                                 .map_err(status)?
                                 .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                            let input: i32 = decode(input).map_err(status)?;
+                            let input: super::super::__edge_cases_drpc_type_1 =
+                                decode(input).map_err(status)?;
                             let output = <T as self::EdgeCases>::int(&*service, ctx, input).await?;
                             stream.send(encode(&output)).await.map_err(status)?;
                             Ok(())
@@ -530,7 +563,8 @@ mod __edge_cases_drpc {
                                 .await
                                 .map_err(status)?
                                 .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                            let input: f32 = decode(input).map_err(status)?;
+                            let input: super::super::__edge_cases_drpc_type_3 =
+                                decode(input).map_err(status)?;
                             let output =
                                 <T as self::EdgeCases>::float(&*service, ctx, input).await?;
                             stream.send(encode(&output)).await.map_err(status)?;
@@ -548,7 +582,7 @@ mod __edge_cases_drpc {
                                 .await
                                 .map_err(status)?
                                 .ok_or_else(|| ::drpc::Status::new(0, "missing request"))?;
-                            let input: super::super::__edge_cases_drpc_type_0 =
+                            let input: super::super::__edge_cases_drpc_type_5 =
                                 decode(input).map_err(status)?;
                             let output =
                                 <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;

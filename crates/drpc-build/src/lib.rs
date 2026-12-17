@@ -48,14 +48,17 @@ impl prost_build::ServiceGenerator for ServiceGenerator {
 // The package buffer includes nested messages but not child packages.
 // Prost declares those separately in its include file, after this hook runs.
 fn write_services(services: &[Service], buffer: &mut String, http: bool) {
-    let mut modules: HashSet<String> = buffer
+    let mut items: HashSet<String> = buffer
         .lines()
-        .filter_map(|line| line.strip_prefix("pub mod "))
+        .filter_map(|line| {
+            line.strip_prefix("pub mod ")
+                .or_else(|| line.strip_prefix("pub struct "))
+        })
         .filter_map(|rest| rest.split([' ', '{']).next())
         .map(str::to_string)
         .collect();
     for service in services {
-        match generate::generate_package_service(service, http, &mut modules) {
+        match generate::generate_package_service(service, http, &mut items) {
             Ok(source) => buffer.push_str(&source),
             Err(error) => {
                 let message = error.to_string();

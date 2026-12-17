@@ -11,6 +11,7 @@ fn main() -> std::io::Result<()> {
         "proto/keywords.proto",
         "proto/collisions.proto",
         "proto/child.proto",
+        "proto/resolution.proto",
         "proto/alpha.proto",
         "proto/beta.proto",
     ];
@@ -45,10 +46,19 @@ fn main() -> std::io::Result<()> {
             )
             .extern_path(".collisions.SizedPayload", "self::Wrapper<{self::LEN}>")
             .extern_path(".collisions.Alias", "self::BoxedMsg")
+            .extern_path(".resolution.Text", "String")
+            .extern_path(".resolution.Data", "bytes::Bytes")
+            .extern_path(".resolution.Alias", "u8")
             .extern_path(".external.Timestamp", "::prost_types::Timestamp")
             .out_dir(dir)
             .include_file("bindings.rs")
             .compile_protos(&protos, &includes)?;
+        writeln!(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(dir.join("resolution.rs"))?,
+            "#[allow(non_camel_case_types)] pub type u8 = String;"
+        )?;
         writeln!(
             std::fs::OpenOptions::new()
                 .append(true)

@@ -44,3 +44,10 @@ for a method. The same suffix rule applies to collisions.
 methods. This requires `drpc-http` and a JSON codec for the message types.
 
 Requires Rust 1.100 or newer. Not yet released. Licensed under MIT.
+
+## Regenerating HTTP clients
+
+HTTP and DRPC now use the same Rust names when an RPC would collide with
+a private HTTP enum. For example, for the streaming method `Foo` on
+`FooServerSendInner`, replace `foo_rpc`, `FOO_RPC_RPC` and `FooRpcClientRecv`
+with `foo`, `FOO_RPC` and `FooClientRecv`. The wire path stays the same.

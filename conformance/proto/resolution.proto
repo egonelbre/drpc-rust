@@ -1,0 +1,11 @@
+syntax = "proto3";
+package resolution;
+
+// build.rs maps each message to a type resolved in this package.
+message Text { string value = 1; }
+message Data { bytes value = 1; }
+message Alias { string value = 1; }
+service Resolve {
+  rpc Encode(Text) returns (Data);
+  rpc Echo(Alias) returns (Alias);
+}
