@@ -142,3 +142,37 @@ async fn full_route_and_stalled_prefix_do_not_block_other_routes() {
     .await
     .expect("a full route or stalled prefix blocked another route");
 }
+
+#[tokio::test]
+async fn listeners_share_inspection_capacity_without_reserving_it_while_idle() {
+    tokio::time::timeout(Duration::from_secs(3), async {
+        let a = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let b = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (addr_a, addr_b) = (a.local_addr().unwrap(), b.local_addr().unwrap());
+        let mut options = Options::default();
+        options.max_pending = 1;
+        let (router, route) = Router::<TcpStream, 1>::new(options).unwrap();
+        let first = tokio::spawn(router.run(a));
+        let second = tokio::spawn(router.run(b));
+        let stalled = TcpStream::connect(addr_a).await.unwrap();
+        wait_for_tasks(3).await;
+        let mut ready = TcpStream::connect(addr_b).await.unwrap();
+        ready.write_all(b"x").await.unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), route.accept())
+                .await
+                .is_err()
+        );
+        drop(stalled);
+        let accepted = route.accept().await.unwrap();
+        assert_eq!(
+            accepted.get_ref().peer_addr().unwrap(),
+            ready.local_addr().unwrap()
+        );
+        router.close();
+        first.await.unwrap().unwrap();
+        second.await.unwrap().unwrap();
+    })
+    .await
+    .expect("one listener monopolized the inspection permit");
+}

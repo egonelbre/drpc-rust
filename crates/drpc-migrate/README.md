@@ -39,10 +39,12 @@ The returned `PrefixReader` exposes its transport through `get_ref()` and
 `get_mut()`. For TCP, use `get_ref().peer_addr()`. It has no `into_inner()`,
 since unwrapping could lose bytes that have not yet been replayed.
 
-`router.run(listener)` accepts TCP connections. `max_pending` separately limits
+`router.run(listener)` accepts TCP connections and requires Tokio time support.
+All listeners on this router share prefix capacity, routes and shutdown.
+Dropping any run closes the router for all of them. `max_pending` separately limits
 connections reading a prefix and, per route, connections waiting for queue
 space. A full route spends only its own waiting slots; extra connections are
-dropped. One timeout covers prefix reading and delivery.
+dropped. One timeout runs from TCP acceptance through prefix reading and delivery.
 
 Closing the router wakes acceptors and drains queued connections. Normal
 shutdown joins routing tasks; dropping `run` aborts them and closes the

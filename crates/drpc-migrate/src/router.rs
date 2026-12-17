@@ -3,6 +3,7 @@ use std::{
     collections::{HashMap, VecDeque},
     io,
     sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
+    task::{Context, Poll, ready},
     time::Duration,
 };
 use tokio::{
@@ -11,7 +12,7 @@ use tokio::{
     task::JoinSet,
     time::Instant,
 };
-use tokio_util::sync::CancellationToken;
+use tokio_util::sync::{CancellationToken, PollSemaphore};
 
 /// Bounds for prefix inspection and routed connection delivery.
 #[derive(Clone, Debug)]
@@ -129,6 +130,7 @@ struct Entry<T, const N: usize> {
 }
 struct Inner<T, const N: usize> {
     options: Options,
+    reading: Arc<Semaphore>,
     routes: Mutex<HashMap<Option<[u8; N]>, Entry<T, N>>>,
     closed: CancellationToken,
     error: Arc<OnceLock<(io::ErrorKind, String)>>,
@@ -236,6 +238,7 @@ impl<T, const N: usize> Router<T, N> {
         }
         let router = Self {
             inner: Arc::new(Inner {
+                reading: Arc::new(Semaphore::new(options.max_pending)),
                 options,
                 routes: Mutex::new(HashMap::new()),
                 closed: CancellationToken::new(),
@@ -382,32 +385,49 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
     /// Own a TCP listener until closed or an unrecoverable accept error occurs.
     /// Aborted and reset connections are retried; descriptor exhaustion backs
     /// off from 10 ms to 1 s. Other errors are returned here and from every
-    /// blocked or later `Route::accept`. At most max_pending connections read
-    /// their prefix at once; each route then has its own
-    /// max_pending waiting bound plus its bounded queue.
+    /// blocked or later `Route::accept`. All listeners on this router share
+    /// the prefix inspection limit and shutdown. Each route then has its
+    /// own max_pending waiting bound plus its bounded queue.
     /// Bad/slow prefixes and full-queue timeouts close only their connection.
     /// Dropping this future closes the router and listener and aborts routing tasks.
     /// Normal completion also joins those tasks before returning.
+    ///
+    /// # Panics
+    /// Enable Tokio time for connection deadlines and descriptor backoff.
+    /// Without it, backoff panics and dispatch task panics stop the router.
     pub fn run(
         &self,
         listener: tokio::net::TcpListener,
     ) -> impl Future<Output = io::Result<()>> + Send + 'static {
         // The returned future owns the guard even before its first poll.
         let guard = CloseOnDrop(self.clone());
-        async move { guard.0.run_listener(listener).await }
+        async move {
+            guard
+                .0
+                .run_listener(|cx| listener.poll_accept(cx).map_ok(|(socket, _)| socket))
+                .await
+        }
     }
 
-    async fn run_listener(&self, listener: tokio::net::TcpListener) -> io::Result<()> {
+    async fn run_listener(
+        &self,
+        poll_accept: impl Fn(&mut Context<'_>) -> Poll<io::Result<tokio::net::TcpStream>>,
+    ) -> io::Result<()> {
         let mut tasks = JoinSet::new();
-        let reading = Arc::new(Semaphore::new(self.inner.options.max_pending));
         let result = 'listen: loop {
             // Reaping a completed dispatch must not restart descriptor backoff.
-            let accept = async {
-                let permit = reading.clone().acquire_owned().await.ok();
-                (permit, accept_retry(|| listener.accept()).await)
-            };
+            let accept = accept_retry(|| async {
+                let mut reading = PollSemaphore::new(self.inner.reading.clone());
+                std::future::poll_fn(|cx| {
+                    // Reserve before accepting. A pending listener releases
+                    // the permit so another listener can make progress.
+                    let permit = ready!(reading.poll_acquire(cx)).ok_or_else(closed)?;
+                    poll_accept(cx).map_ok(|io| (io, permit))
+                })
+                .await
+            });
             tokio::pin!(accept);
-            let (permit, accepted) = loop {
+            let accepted = loop {
                 tokio::select! {
                     biased;
                     _ = self.inner.closed.cancelled() => break 'listen Ok(()),
@@ -419,7 +439,7 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
                     pair = &mut accept => break pair,
                 }
             };
-            let (io, _) = match accepted {
+            let (io, permit) = match accepted {
                 Ok(value) => value,
                 Err(error) => {
                     let _ = self.inner.error.set((error.kind(), error.to_string()));
@@ -434,7 +454,7 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
             tasks.spawn(async move {
                 // A bad prefix, timeout or closed route drops this
                 // connection; it must not stop unrelated routes.
-                let _ = router.dispatch_with(io, permit, at).await;
+                let _ = router.dispatch_with(io, Some(permit), at).await;
             });
         };
         self.close();
@@ -552,6 +572,31 @@ mod tests {
         assert!(
             matches!(Router::<(), 1>::new(options), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn listener_failure_reaches_blocked_and_future_acceptors() {
+        tokio::time::timeout(Duration::from_secs(1), async {
+            let (router, default) =
+                Router::<tokio::net::TcpStream, 1>::new(Options::default()).unwrap();
+            let named = router.register(*b"x").unwrap();
+            let failure = || io::Error::new(io::ErrorKind::PermissionDenied, "listener failed");
+            let (a, b, run) = tokio::join!(biased;
+                default.accept(),
+                named.accept(),
+                router.run_listener(|_| Poll::Ready(Err(failure()))),
+            );
+            let error = run.unwrap_err();
+            assert_eq!(error.kind(), failure().kind());
+            assert_eq!(error.to_string(), failure().to_string());
+            for result in [a, b, default.accept().await, named.accept().await] {
+                let actual = result.unwrap_err();
+                assert_eq!(actual.kind(), error.kind());
+                assert_eq!(actual.to_string(), error.to_string());
+            }
+        })
+        .await
+        .expect("listener failure left a route blocked");
     }
 
     #[tokio::test]
