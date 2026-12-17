@@ -203,3 +203,90 @@ async fn long_one_byte_prefix_progress_wakes_across_poll_budgets() {
     .await
     .expect("prefix poll budget failed to wake for continuation");
 }
+
+struct Interrupted {
+    retries: usize,
+    bytes: Vec<u8>,
+}
+impl Interrupted {
+    fn step(&mut self) -> io::Result<()> {
+        if !self.bytes.is_empty() && self.retries > 0 {
+            self.retries -= 1;
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        Ok(())
+    }
+}
+impl AsyncWrite for Interrupted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        self.step()?;
+        self.bytes.push(data[0]);
+        Poll::Ready(Ok(1))
+    }
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+impl tokio::io::AsyncRead for Interrupted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        _: &mut Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        self.step()?;
+        let i = self.bytes.len();
+        self.bytes.push(DRPC_HEADER[i]);
+        buf.put_slice(&DRPC_HEADER[i..i + 1]);
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[tokio::test]
+async fn interrupted_header_resumes_and_yields_after_repeated_interruptions() {
+    for retries in [1, 128] {
+        let mut header = Header::drpc(Interrupted {
+            retries,
+            bytes: Vec::new(),
+        });
+        let result = Pin::new(&mut header)
+            .poll_write(&mut Context::from_waker(std::task::Waker::noop()), b"x");
+        if retries > 1 {
+            assert!(result.is_pending());
+            assert_eq!(header.write(b"x").await.unwrap(), 1);
+        } else {
+            assert!(matches!(result, Poll::Ready(Ok(1))));
+        }
+        assert_eq!(header.into_inner().bytes, b"DRPC!!!1x");
+    }
+}
+#[tokio::test]
+async fn interrupted_probe_can_still_reach_its_route() {
+    let (router, _default) = drpc_migrate::Router::new(Default::default()).unwrap();
+    let route = router.register(*DRPC_HEADER).unwrap();
+    router
+        .dispatch(Interrupted {
+            retries: 128,
+            bytes: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(route.accept().await.unwrap().get_ref().bytes, DRPC_HEADER);
+}
+#[tokio::test]
+async fn migration_wrappers_forward_vectored_writes() {
+    let mut output = Vec::new();
+    let mut header = Header::drpc(&mut output);
+    assert!(header.is_write_vectored());
+    let mut replay = Probe::<_, 8>::new(&mut header).into_replay();
+    assert!(replay.is_write_vectored());
+    let payload = [io::IoSlice::new(b"frame"), io::IoSlice::new(b"data")];
+    assert_eq!(replay.write_vectored(&payload).await.unwrap(), 9);
+    assert_eq!(output, b"DRPC!!!1framedata");
+}

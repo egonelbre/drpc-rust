@@ -11,7 +11,8 @@ separate, so the wrapper does not copy the payload.
 
 Dropping a write future keeps partial header progress in the wrapper. A later
 write resumes the header; the wrapper does not retain unaccepted payload bytes.
-A header write error is remembered. Reading, flushing or shutting down neither
+Prefix reads and header writes retry interruptions. The wrapper remembers
+other header write errors. Reading, flushing or shutting down neither
 starts the header nor completes a partial header left by a dropped write.
 
 ## Reading a prefix

@@ -46,6 +46,38 @@ impl<T: AsyncRead + Unpin> AsyncRead for Header<T> {
         Pin::new(&mut self.io).poll_read(cx, buf)
     }
 }
+impl<T: AsyncWrite + Unpin> Header<T> {
+    fn poll_header(&mut self, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if let Some(kind) = self.failed {
+            return Poll::Ready(Err(kind.into()));
+        }
+        // Bound short writes and repeated interruptions per poll.
+        for _ in 0..64 {
+            if self.position == self.header.len() {
+                return Poll::Ready(Ok(()));
+            }
+            match Pin::new(&mut self.io).poll_write(cx, &self.header[self.position..]) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Poll::Ready(Err(error)) => {
+                    self.failed = Some(error.kind());
+                    return Poll::Ready(Err(error));
+                }
+                Poll::Ready(Ok(0)) => {
+                    self.failed = Some(io::ErrorKind::WriteZero);
+                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
+                }
+                Poll::Ready(Ok(n)) if n <= self.header.len() - self.position => self.position += n,
+                Poll::Ready(Ok(_)) => {
+                    self.failed = Some(io::ErrorKind::InvalidData);
+                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
+                }
+            }
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
 impl<T: AsyncWrite + Unpin> AsyncWrite for Header<T> {
     fn poll_write(
         self: Pin<&mut Self>,
@@ -53,33 +85,20 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Header<T> {
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        if let Some(kind) = this.failed {
-            return Poll::Ready(Err(kind.into()));
-        }
-        // A maliciously short-writing transport must not monopolize a poll.
-        for _ in 0..64 {
-            if this.position == this.header.len() {
-                return Pin::new(&mut this.io).poll_write(cx, data);
-            }
-            match Pin::new(&mut this.io).poll_write(cx, &this.header[this.position..]) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => {
-                    this.failed = Some(error.kind());
-                    return Poll::Ready(Err(error));
-                }
-                Poll::Ready(Ok(0)) => {
-                    this.failed = Some(io::ErrorKind::WriteZero);
-                    return Poll::Ready(Err(io::ErrorKind::WriteZero.into()));
-                }
-                Poll::Ready(Ok(n)) if n <= this.header.len() - this.position => this.position += n,
-                Poll::Ready(Ok(_)) => {
-                    this.failed = Some(io::ErrorKind::InvalidData);
-                    return Poll::Ready(Err(io::ErrorKind::InvalidData.into()));
-                }
-            }
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
+        std::task::ready!(this.poll_header(cx))?;
+        Pin::new(&mut this.io).poll_write(cx, data)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+    fn poll_write_vectored(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        let this = self.get_mut();
+        std::task::ready!(this.poll_header(cx))?;
+        Pin::new(&mut this.io).poll_write_vectored(cx, data)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.io).poll_flush(cx)

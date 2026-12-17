@@ -52,6 +52,9 @@ impl<T: AsyncRead + Unpin, const N: usize> Probe<T, N> {
                 let mut buf = ReadBuf::new(&mut self.prefix[self.filled..]);
                 match Pin::new(&mut self.io).poll_read(cx, &mut buf) {
                     Poll::Pending => return Poll::Pending,
+                    Poll::Ready(Err(error)) if error.kind() == io::ErrorKind::Interrupted => {
+                        continue;
+                    }
                     Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
                     Poll::Ready(Ok(())) => {
                         let n = buf.filled().len();
@@ -126,6 +129,16 @@ impl<T: AsyncWrite + Unpin, const N: usize> AsyncWrite for PrefixReader<T, N> {
         data: &[u8],
     ) -> Poll<io::Result<usize>> {
         Pin::new(&mut self.io).poll_write(cx, data)
+    }
+    fn is_write_vectored(&self) -> bool {
+        self.io.is_write_vectored()
+    }
+    fn poll_write_vectored(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[io::IoSlice<'_>],
+    ) -> Poll<io::Result<usize>> {
+        Pin::new(&mut self.io).poll_write_vectored(cx, data)
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.io).poll_flush(cx)
