@@ -153,6 +153,8 @@ fn status_and_strict_metadata_match_go() {
         vec![],
         vec![255],
         vec![0; 7],
+        0_u64.to_be_bytes().to_vec(),
+        77_u64.to_be_bytes().to_vec(),
         Status::new(u64::MAX, Bytes::from_static(b"\xff\0hello"))
             .encode()
             .to_vec(),

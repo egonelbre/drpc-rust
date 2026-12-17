@@ -36,7 +36,7 @@ type Response struct {
 	Packets  []Packet          `json:"packets,omitempty"`
 	Error    bool              `json:"error,omitempty"`
 	Code     uint64            `json:"code,omitempty"`
-	Message  string            `json:"message,omitempty"`
+	Message  string            `json:"message"`
 	Metadata map[string]string `json:"metadata"`
 }
 
