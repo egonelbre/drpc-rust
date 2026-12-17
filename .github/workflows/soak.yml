@@ -44,7 +44,7 @@ jobs:
           jq --arg revision "$revision" '.go_revision = $revision' \
             conformance/compatibility.json > target/compatibility.json
           mv target/compatibility.json conformance/compatibility.json
-      - run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh
+      - run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh --update-deps
       - run: cargo test --workspace
         env:
           DRPC_INTEROP: required

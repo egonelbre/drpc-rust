@@ -7,10 +7,13 @@ Tests against a pinned Go DRPC implementation. Run from the repository root:
 DRPC_INTEROP=required cargo test -p drpc-conformance
 ```
 
-The setup script archives the revision in `go-pin` from `../drpc` or
-`DRPC_GO_SOURCE`, then builds `target/conformance/go-oracle`. It does not modify
-the Go checkout. `DRPC_INTEROP=required` makes missing oracle binaries an error.
-Saved fixtures run even without Go.
+Both setup and `scripts/generate-go.sh` use Python 3 to check out `go-pin`
+from `../drpc` or `DRPC_GO_SOURCE` through a private Git index. Go builds a
+copy of the module without editing either checkout. The tests check
+`target/conformance/go-oracle`, the pin and Go sources against a digest
+recorded at build time.
+`DRPC_INTEROP=required` makes a missing binary an error. Saved fixtures
+run even without Go.
 
 The oracle selects Go 1.27.2 when the installed compiler is older. Go 1.26
 escapes invalid UTF-8 differently in JSON, so its HTTP status output does not

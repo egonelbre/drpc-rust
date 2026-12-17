@@ -18,13 +18,12 @@ pub fn oracle() -> Option<PathBuf> {
         eprintln!("Skipping live Go comparison; run scripts/prepare-go.sh");
         return None;
     }
-    assert_eq!(
-        std::fs::read_to_string(root.join("target/conformance/go-pin"))
-            .unwrap()
-            .trim(),
-        include_str!("../../go-pin").trim(),
-        "Go oracle revision differs from the conformance pin"
-    );
+    let verified = std::process::Command::new("python3")
+        .arg(root.join("scripts/go-reference.py"))
+        .arg("verify")
+        .status()
+        .expect("could not check Go oracle provenance");
+    assert!(verified.success(), "run scripts/prepare-go.sh");
     Some(binary)
 }
 
