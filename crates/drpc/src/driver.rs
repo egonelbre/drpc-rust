@@ -1,6 +1,9 @@
 use crate::{
     Error, Status,
-    connection::{CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream, Reply},
+    connection::{
+        CallState, Command, ConnectionOptions, Control, Open, Owner, RawStream, Reply,
+        checked_deadline,
+    },
     metadata,
     observe::{CancelOutcome, Event, Observer, Role, emit},
     transition::{self, Effect, Event as StreamEvent},
@@ -98,6 +101,11 @@ impl<F: Future + Unpin> Signal<F> {
     }
 }
 impl Timer {
+    fn after(delay: std::time::Duration) -> Result<Self, Error> {
+        let deadline = checked_deadline(Instant::now(), delay)?;
+        Ok(Self::new(Box::pin(tokio::time::sleep_until(deadline))))
+    }
+
     fn expired(&mut self, signals: &Signals) -> bool {
         // I/O can resume after the absolute deadline but before Tokio wakes
         // the rounded timer.
@@ -582,7 +590,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let idle = driver
             .options
             .inactivity_timeout
-            .map(|d| Signal::new(Box::pin(tokio::time::sleep(d))));
+            .map(Timer::after)
+            .transpose()?;
         driver.server = Some(Server {
             mux,
             metadata: None,
@@ -603,7 +612,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         // flush a failed or cancelled active stream through this path.
         if self.active.is_none() && matches!(reason, Error::Closed | Error::Shutdown) {
             let deadline = self.shutdown_deadline.as_ref().map_or_else(
-                || Instant::now() + self.options.shutdown_grace,
+                || {
+                    checked_deadline(Instant::now(), self.options.shutdown_grace)
+                        .unwrap_or_else(|_| Instant::now())
+                },
                 |timer| timer.future.deadline(),
             );
             if self.shutdown_deadline.is_none() {
@@ -703,9 +715,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             && self.draining.poll(&self.signals).is_ready()
         {
             fired = true;
-            self.shutdown_deadline = Some(Signal::new(Box::pin(tokio::time::sleep(
-                self.options.shutdown_grace,
-            ))));
+            self.shutdown_deadline = Some(Timer::after(self.options.shutdown_grace)?);
             self.opens.close();
         }
         if let Some(timer) = &mut self.shutdown_deadline {
@@ -776,9 +786,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 .is_err_and(|error| error.is_panic() || !terminal)
             {
                 // Include any queued output ahead of the panic status.
-                active.fatal_deadline = Some(Signal::new(Box::pin(tokio::time::sleep(
-                    self.options.shutdown_grace,
-                ))));
+                active.fatal_deadline = Some(Timer::after(self.options.shutdown_grace)?);
             }
             if !terminal {
                 let (kind, status) = match result {
@@ -874,7 +882,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 server.idle = self
                     .options
                     .inactivity_timeout
-                    .map(|d| Signal::new(Box::pin(tokio::time::sleep(d))));
+                    .map(Timer::after)
+                    .transpose()?;
             }
             cx.waker().wake_by_ref();
         }
@@ -938,7 +947,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 } else {
                     self.options.soft_cancel_grace
                 };
-                let mut timer = Signal::new(Box::pin(tokio::time::sleep(grace)));
+                let mut timer = Timer::after(grace)?;
                 let _ = timer.poll(&self.signals); // Register even if the first Cancel write never wakes.
                 // Grace lets the writer reach a frame boundary. It must not
                 // let a later message or half-close decide the call result.
@@ -1272,8 +1281,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         active.remote_stop = true;
                         // This packet blocks further reads, including EOF.
                         // Bound the old call's remaining I/O and cleanup.
-                        let timer = tokio::time::sleep(self.options.shutdown_grace);
-                        server.deferred = Some((packet, Signal::new(Box::pin(timer))));
+                        let timer = Timer::after(self.options.shutdown_grace)?;
+                        server.deferred = Some((packet, timer));
                         return Ok(());
                     }
                     return self.accept(packet);

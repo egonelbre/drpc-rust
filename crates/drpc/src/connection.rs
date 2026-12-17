@@ -124,6 +124,14 @@ impl Default for ConnectionOptions {
         }
     }
 }
+// Tokio rounds absolute deadlines up before converting to clock ticks.
+// Check again at scheduling time since the clock can advance after setup.
+pub(crate) fn checked_deadline(now: Instant, delay: Duration) -> Result<Instant, Error> {
+    now.checked_add(delay)
+        .filter(|at| at.checked_add(Duration::from_nanos(999_999)).is_some())
+        .ok_or(Error::Configuration("duration exceeds clock range"))
+}
+
 impl ConnectionOptions {
     pub(crate) fn limits(&self) -> Result<Limits, Error> {
         if self.max_message_size < 8 {
@@ -149,9 +157,7 @@ impl ConnectionOptions {
         .into_iter()
         .flatten()
         {
-            if now.checked_add(duration).is_none() {
-                return Err(Error::Configuration("duration exceeds clock range"));
-            }
+            checked_deadline(now, duration)?;
         }
         Limits {
             max_frame: self.max_frame_size,
@@ -491,11 +497,11 @@ impl Client {
         if options.cancellation.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if options
-            .deadline
-            .is_some_and(|deadline| deadline <= Instant::now())
-        {
-            return Err(Error::Deadline);
+        if let Some(deadline) = options.deadline {
+            if deadline <= Instant::now() {
+                return Err(Error::Deadline);
+            }
+            checked_deadline(deadline, Duration::ZERO)?;
         }
         Ok(())
     }

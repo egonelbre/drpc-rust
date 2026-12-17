@@ -750,3 +750,40 @@ async fn releasing_the_last_call_on_disconnect_never_reports_idle() {
         assert!(!client.is_idle());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn timer_rounding_cannot_overflow_the_clock() {
+    let _hang = hang_guard();
+    let now = tokio::time::Instant::now();
+    let mut last = Duration::ZERO;
+    let mut step = Duration::MAX;
+    while !step.is_zero() {
+        if let Some(next) = last.checked_add(step)
+            && now.checked_add(next).is_some()
+        {
+            last = next;
+        }
+        step /= 2;
+    }
+    let (io, _peer) = tokio::io::duplex(128);
+    let options = ConnectionOptions {
+        shutdown_grace: last,
+        ..Default::default()
+    };
+    assert!(matches!(
+        Client::attach(io, options),
+        Err(Error::Configuration(_))
+    ));
+
+    let (io, _peer) = tokio::io::duplex(128);
+    let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let options = CallOptions {
+        deadline: Some(now + last),
+        ..Default::default()
+    };
+    assert!(matches!(
+        client.open("/rpc", options).await,
+        Err(Error::Configuration(_))
+    ));
+    assert!(client.is_idle());
+}
