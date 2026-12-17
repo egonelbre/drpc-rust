@@ -25,7 +25,7 @@ timeout, adjustable with `--timeout`. Logs and counterexamples go to
 
 ## Checks
 
-The runner checks twelve configurations and nineteen broken variants across both
+The runner checks thirteen configurations and twenty-one broken variants across both
 models. Positive cases must finish exploration without an error. Each broken
 variant must fail its named property; a timeout, syntax error or unrelated
 failure does not count.
@@ -58,6 +58,7 @@ counterexample must reach that flush.
 | Property | Requirement |
 |---|---|
 | `HandlerRunsToCompletion` | Abort a handler only after teardown drops the transport |
+| `OneDeferred` | Hold at most one Invoke while awaiting acceptance |
 | `OneHandler` | Start the next handler only after the previous one returns |
 | `AcceptedBeforeAuto` | Write accepted handler output before the automatic CloseSend or Error |
 | `OneCloseSend` | Skip automatic CloseSend after an explicit half-close |
@@ -69,10 +70,14 @@ that never return, and server shutdown. With handlers that never return, only
 the shutdown grace abort finishes them. In `server-stalled-io`, an unread
 request can block delivery and hide a peer Cancel while the handler waits
 for a write that never flushes. Local shutdown must still finish after grace
-expires. The broken variants check for regressions in these rules.
+expires. In `server-stalled-panic`, the handler panics without issuing a
+command. The error write cannot flush and no external shutdown is required.
+The fatal timer alone must allow teardown.
 
 | Variant | Fault | Fails |
 |---|---|---|
+| `server-double-invoke` | Read a second Invoke before accepting the first | `OneDeferred` |
+| `server-no-fatal-timer` | Wait indefinitely for a panic status to flush | `EventuallyDone` |
 | `server-repeat-close-send` | Write an automatic CloseSend after an explicit one | `OneCloseSend` |
 | `server-wait-for-io` | Delay grace expiry while both delivery and writing are blocked | `EventuallyDone` |
 | `server-abort-on-terminal` | Abort the handler once its stream is terminal | `HandlerRunsToCompletion` |
@@ -109,7 +114,7 @@ Server model:
 | `HCommand`, `HReplied`, `HDrop`, `EndedReply` | `SendHalf::command` checks for a terminal stream, enqueues and waits for the reply or `finished` | `commands_queued_before_a_peer_terminal_are_answered` |
 | `StartCommand`, `StartAuto`, `Flushed` | `Driver::poll_command`; accepted commands precede the handler's automatic CloseSend or Error | `handler_completion_does_not_overtake_an_enqueued_send`, `handler_return_does_not_repeat_close_send` |
 | `BlockDelivery`, `DeliveryDone` | `Driver::poll_read` holds a packet until the handler receives or drops its receiver | `shutdown_interrupts_blocked_delivery_and_write` |
-| `Join`, `Fatal` | `Driver::tick` sets `fatal_deadline` on panic or an abort before the terminal result | `handler_panic_reports_status_and_closes_connection`, `handler_cleanup_panic_after_terminal_still_closes_connection`, `handler_panic_cannot_wait_forever_for_an_unread_status` |
+| `Join`, `Fatal`, `FatalExpire` | `Driver::tick` sets `fatal_deadline` on panic or an abort before the terminal result | `handler_panic_reports_status_and_closes_connection`, `handler_cleanup_panic_after_terminal_still_closes_connection`, `handler_panic_cannot_wait_forever_for_an_unread_status` |
 | `HAwait`, `HAwaitDone`, `Finish`, `Release` | `Driver::tick` marks the call finished after I/O drains and keeps the slot until the handler returns | `handler_finish_waits_for_io_but_not_its_own_return`, `terminal_handler_can_await_cleanup` |
 | `Drain`, `StopIdle`, `GraceExpire` | `shutdown_deadline` in `Driver::tick`; draining Invokes get an immediate error | `draining_server_rejects_new_invoke_without_running_handler`, `server_shutdown_aborts_a_wedged_handler` |
 | `DropTransport`, `AbortHandler`, `FinishStopped` | `Driver::run` drops the transport, then aborts and joins the handler | `aborted_server_future_drops_transport_and_handler` |

@@ -6,7 +6,7 @@ EXTENDS Naturals, FiniteSets
 CONSTANTS Calls, Responds, HandlersReturn, Drains,
           AbortOnTerminal, WaitForReturn, AcceptedFirst, PanicFatal,
           EndedReplies, FinishBeforeReturn, GraceAbort, RepeatCloseSend,
-          Backpressure, StallWrites, WaitForIO
+          Backpressure, StallWrites, WaitForIO, SingleDeferred, PanicOnly, FatalTimer
 VARIABLE s
 Ids == 1..Calls
 \* Terminal results only matter as success, failure or none here.
@@ -41,6 +41,7 @@ Running(c) == c.pc \in {"run", "wait", "await"}
 PeerInvoke(i) ==
     /\ ~s.stopped /\ s.delivery /= "blocked" /\ s.calls[i].status = "new"
     /\ \A j \in 1..(i-1): s.calls[j].status /= "new"
+    /\ ~SingleDeferred \/ (\A j \in Ids: s.calls[j].status /= "invoked")
     /\ LET x == IF s.active /= 0 THEN Terminal(s, s.active, "ended") ELSE s
        IN s' = [x EXCEPT !.calls[i].status = "invoked"]
 PeerTerminal(k) ==
@@ -71,6 +72,7 @@ Drain == ~s.stopped /\ ~s.draining /\ s' = [s EXCEPT !.draining = TRUE]
 \* Only the first call explores commands and cleanup waits; later calls start
 \* and return, which is enough to check slot handoff, interruption and panics.
 HCommand(i, k) ==
+    /\ ~PanicOnly
     /\ i = 1 /\ s.calls[i].pc = "run" /\ ~s.calls[i].used
     /\ s' = IF s.calls[i].term /= "none"
             THEN [s EXCEPT !.calls[i].used = TRUE, !.calls[i].cmd = k,
@@ -89,6 +91,7 @@ HAwaitDone(i) ==
     /\ s.calls[i].pc = "await" /\ s.calls[i].finished
     /\ s' = [s EXCEPT !.calls[i].pc = "run"]
 HReturn(i, r) ==
+    /\ ~PanicOnly \/ r = "panic"
     /\ s.calls[i].pc = "run"
     /\ s' = [s EXCEPT !.calls[i].pc = "returned", !.calls[i].result = r]
 \* A command the driver never takes is answered once the call has finished.
@@ -151,6 +154,10 @@ Fatal ==
     /\ ~s.stopped /\ PanicFatal /\ s.fatal /\ i /= 0
     /\ s.calls[i].term /= "none" /\ s.pending = "none" /\ s.delivery /= "blocked"
     /\ s' = Stop(s)
+\* Panic cleanup has its own timer, independent of server shutdown.
+FatalExpire ==
+    /\ FatalTimer /\ PanicFatal /\ ~s.stopped /\ s.fatal
+    /\ s' = Stop(s)
 \* The connection admits the next call only after the handler returns.
 Release ==
     LET i == s.active IN
@@ -191,7 +198,7 @@ Next ==
         \/ \E r \in Returns: HReturn(i, r)
     \/ \E k \in Peer: PeerTerminal(k)
     \/ BlockDelivery \/ DeliveryDone \/ TransportError \/ Drain
-    \/ StartCommand \/ StartAuto \/ Flushed \/ Join \/ Finish \/ Fatal \/ Release
+    \/ StartCommand \/ StartAuto \/ Flushed \/ Join \/ Finish \/ Fatal \/ FatalExpire \/ Release
     \/ StopIdle \/ GraceExpire \/ DropTransport \/ AbortHandler \/ FinishStopped
     \/ (Done /\ UNCHANGED s)
 
@@ -207,11 +214,12 @@ Fair ==
     /\ Responds => WF_s(\E k \in Peer: PeerTerminal(k))
     /\ Drains => WF_s(Drain)
     /\ WF_s(StartCommand) /\ WF_s(StartAuto) /\ WF_s(Flushed) /\ WF_s(Join)
-    /\ WF_s(Finish) /\ WF_s(Fatal) /\ WF_s(Release) /\ WF_s(StopIdle)
+    /\ WF_s(Finish) /\ WF_s(Fatal) /\ WF_s(FatalExpire) /\ WF_s(Release) /\ WF_s(StopIdle)
     /\ WF_s(DeliveryDone) /\ WF_s(GraceExpire) /\ WF_s(DropTransport) /\ WF_s(AbortHandler)
     /\ WF_s(FinishStopped)
 Spec == Init /\ [][Next]_s /\ Fair
 
+OneDeferred == Cardinality({i \in Ids : s.calls[i].status = "invoked"}) <= 1
 TypeOK ==
     /\ s.delivery \in {"none", "blocked", "done"}
     /\ s.active \in 0..Calls /\ s.pending \in {"none", "cmd", "auto"}

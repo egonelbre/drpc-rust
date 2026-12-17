@@ -24,7 +24,9 @@ CASES = {
 }
 STALLED_SERVER = {"Calls": 1, "Backpressure": True, "StallWrites": True,
                   "HandlersReturn": False, "Drains": True}
+STALLED_PANIC = {"Calls": 1, "PanicOnly": True, "StallWrites": True, "Responds": False}
 SERVER_CASES = {
+    "server-stalled-panic": STALLED_PANIC,
     "server-stalled-io": STALLED_SERVER,
     "server": {},
     "server-shutdown": {"Drains": True},
@@ -48,6 +50,9 @@ MUTATIONS = {
                                "Temporal property EventuallyDone was violated"),
 }
 SERVER_MUTATIONS = {
+    "server-double-invoke": ({"Calls": 2, "SingleDeferred": False}, "Invariant OneDeferred is violated"),
+    "server-no-fatal-timer": ({**STALLED_PANIC, "FatalTimer": False},
+                              "Temporal property EventuallyDone was violated"),
     "server-repeat-close-send": ({"RepeatCloseSend": True}, "Invariant OneCloseSend is violated"),
     "server-wait-for-io": ({**STALLED_SERVER, "WaitForIO": True},
                            "Temporal property EventuallyDone was violated"),
