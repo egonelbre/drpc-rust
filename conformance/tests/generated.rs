@@ -314,6 +314,49 @@ async fn upload_preserves_rejection_when_half_close_fails() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
+    #[derive(Clone)]
+    struct HalfClosed(Client);
+    impl drpc::RpcConnection for HalfClosed {
+        type Stream = drpc::RawStream;
+
+        async fn open(
+            &self,
+            path: Bytes,
+            options: CallOptions,
+        ) -> Result<Self::Stream, drpc::Error> {
+            let mut stream = self.0.open(path, options).await?;
+            stream.close_send().await?;
+            Ok(stream)
+        }
+
+        async fn unary(
+            &self,
+            path: Bytes,
+            options: CallOptions,
+            input: Bytes,
+        ) -> Result<Bytes, drpc::Error> {
+            self.0.unary(path, options, input).await
+        }
+    }
+
+    let (io, mut peer) = tokio::io::duplex(128);
+    let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let client = EchoClient::new(HalfClosed(connection.clone()));
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(1),
+        client.server_stream(&Payload::default()),
+    )
+    .await
+    .expect("download waited for the silent peer");
+    assert!(matches!(result, Err(drpc::Error::SendClosed)));
+    assert!(connection.is_idle());
+    for kind in [Kind::Invoke, Kind::CloseSend, Kind::Close] {
+        expect_packet(&mut peer, kind).await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn server_stream_returns_local_send_errors_without_waiting_for_a_reply() {
     let (io, _peer) = tokio::io::duplex(128);
     let mut options = ConnectionOptions::default();

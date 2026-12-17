@@ -106,7 +106,9 @@ mod __echo_drpc {
                         | ::drpc::Error::Transport(_)
                         | ::drpc::Error::Protocol(_)),
                     ) => {
+                        let _ = stream.close().await;
                         return Err(match (error, stream.finish().await) {
+                            (error, Err(::drpc::Error::Closed)) => error,
                             (::drpc::Error::SendClosed, Err(reason)) => reason,
                             (
                                 _,

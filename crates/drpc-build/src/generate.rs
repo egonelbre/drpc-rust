@@ -305,9 +305,10 @@ fn generate(
                                 Ok(()) => stream.close_send().await,
                                 Err(error) => Err(error),
                             };
-                            // A peer may reject the request and disconnect mid-write.
-                            // Only wait on terminal failures. Local validation errors
-                            // leave the stream open and the peer waiting for input.
+                            // A peer can reject the request mid-write. An adapter
+                            // can also fail a send while still open for replies.
+                            // Close before waiting, preserving the original error
+                            // if our own Close ends the stream.
                             match sent {
                                 Err(error @ (
                                     ::drpc::Error::SendClosed
@@ -317,11 +318,15 @@ fn generate(
                                         | ::drpc::Error::Shutdown
                                         | ::drpc::Error::Transport(_)
                                         | ::drpc::Error::Protocol(_)
-                                )) => return Err(match (error, stream.finish().await) {
-                                    (::drpc::Error::SendClosed, Err(reason)) => reason,
-                                    (_, Err(peer @ (#peer_error))) => peer,
-                                    (error, _) => error,
-                                }),
+                                )) => {
+                                    let _ = stream.close().await;
+                                    return Err(match (error, stream.finish().await) {
+                                        (error, Err(::drpc::Error::Closed)) => error,
+                                        (::drpc::Error::SendClosed, Err(reason)) => reason,
+                                        (_, Err(peer @ (#peer_error))) => peer,
+                                        (error, _) => error,
+                                    });
+                                }
                                 result => result?,
                             }
                             let (_, inner) = stream.split();
