@@ -152,7 +152,7 @@ async fn prefixed_transport_carries_reused_drpc_calls() {
             );
         }
         client.shutdown().await.unwrap();
-        let _ = server.await.unwrap();
+        server.await.unwrap().unwrap();
     })
     .await
     .expect("migration prefix corrupted DRPC framing");
