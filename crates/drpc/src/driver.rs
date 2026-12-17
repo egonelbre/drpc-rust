@@ -97,6 +97,13 @@ impl<F: Future + Unpin> Signal<F> {
         poll
     }
 }
+impl Timer {
+    fn expired(&mut self, signals: &Signals) -> bool {
+        // I/O can resume after the absolute deadline but before Tokio wakes
+        // the rounded timer.
+        self.future.deadline() <= Instant::now() || self.poll(signals).is_ready()
+    }
+}
 struct Pending {
     kind: Kind,
     // True only when a remote terminal event discarded an unsent suffix.
@@ -634,11 +641,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             self.started = true;
             emit(&mut self.options.observer, Event::Connected);
         }
-        // Timers and cancellation signals keep their wakers once polled, so
-        // check them on the first pass and again before sleeping rather than
-        // on every pass. The final check also registers anything created
-        // during this wakeup, such as a newly admitted call's signals. Each
-        // check skips signals that have not fired since they registered.
+        // Check shutdown, idle timers and handlers on entry and before sleep.
+        // Call cancellation also runs between writes. Registered signals skip
+        // polling until their shared waker fires.
         let mut signals = true;
         for _ in 0..64 {
             if let Err(e) = self.tick(cx, signals) {
@@ -785,74 +790,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         {
             return Err(Error::Protocol("handler panicked"));
         }
-        if signals
-            && let Some(cancel) = active
-                .soft_cancel
-                .take_if(|cancel| cancel.deadline.poll(&self.signals).is_ready())
-        {
-            active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
-            return Err(self.stop_reason(cancel.reason));
-        }
-        // Admission can cancel the call synchronously in CallStarted.
-        // Check before setup and between writes until Invoke has flushed,
-        // even when a writable transport keeps making progress.
-        if (signals || !active.invoked)
-            && active.soft_cancel.is_none()
-            && (active.state.terminal.get().is_none() || active.pending.is_some())
-        {
-            // Timing out an open can drop a stream waiting in its reply
-            // channel. Check expiry before treating that drop as abandonment.
-            let reason = if active
-                .cancel
-                .as_mut()
-                .is_some_and(|cancel| cancel.poll(&self.signals).is_ready())
-            {
-                Some(Error::Cancelled)
-            } else if active.deadline.as_mut().is_some_and(|timer| {
-                // I/O can wake the driver after the absolute deadline but
-                // before Tokio wakes the rounded timer.
-                timer.future.deadline() <= Instant::now() || timer.poll(&self.signals).is_ready()
-            }) {
-                Some(Error::Deadline)
-            } else if active.abandoned.poll(&self.signals).is_ready() {
-                Some(Error::Cancelled)
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
-                fired = true;
-                if !self.options.soft_cancel
-                    || !active.invoked
-                    || active.state.terminal.get().is_some()
-                    || (active.pending.is_some() && self.options.soft_cancel_grace.is_zero())
-                {
-                    if self.options.soft_cancel {
-                        active.report_cancel(
-                            &mut self.options.observer,
-                            if !active.invoked {
-                                CancelOutcome::BeforeInvoke
-                            } else {
-                                CancelOutcome::Busy
-                            },
-                        );
-                    }
-                    return Err(self.stop_reason(reason));
-                }
-                let grace = if self.options.soft_cancel_grace.is_zero() {
-                    self.options.cancel_write_timeout
-                } else {
-                    self.options.soft_cancel_grace
-                };
-                let mut timer = Signal::new(Box::pin(tokio::time::sleep(grace)));
-                let _ = timer.poll(&self.signals); // Register even if the first Cancel write never wakes.
-                active.soft_cancel = Some(SoftCancel {
-                    reason,
-                    deadline: timer,
-                });
-                active.setup = None;
-                active.invoke = None;
-            }
-        }
+        fired |= self.check_cancellation()?;
+        let Some(active) = self.active.as_mut() else {
+            return Ok(fired);
+        };
         let cancel = active
             .soft_cancel
             .as_ref()
@@ -933,6 +874,77 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             cx.waker().wake_by_ref();
         }
         Ok(fired)
+    }
+    // A transport or observer can cancel synchronously. Check between ready
+    // writes and again before acknowledging a flush, including Invoke.
+    fn check_cancellation(&mut self) -> Result<bool, Error> {
+        let Some(active) = self.active.as_mut() else {
+            return Ok(false);
+        };
+        if let Some(cancel) = active
+            .soft_cancel
+            .take_if(|cancel| cancel.deadline.expired(&self.signals))
+        {
+            active.report_cancel(&mut self.options.observer, CancelOutcome::TimedOut);
+            return Err(self.stop_reason(cancel.reason));
+        }
+        if active.soft_cancel.is_none()
+            && (active.state.terminal.get().is_none() || active.pending.is_some())
+        {
+            // Timing out an open can drop a stream waiting in its reply
+            // channel. Check expiry before treating that drop as abandonment.
+            let reason = if active
+                .cancel
+                .as_mut()
+                .is_some_and(|cancel| cancel.poll(&self.signals).is_ready())
+            {
+                Some(Error::Cancelled)
+            } else if active
+                .deadline
+                .as_mut()
+                .is_some_and(|timer| timer.expired(&self.signals))
+            {
+                Some(Error::Deadline)
+            } else if active.abandoned.poll(&self.signals).is_ready() {
+                Some(Error::Cancelled)
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                if !self.options.soft_cancel
+                    || !active.invoked
+                    || active.state.terminal.get().is_some()
+                    || (active.pending.is_some() && self.options.soft_cancel_grace.is_zero())
+                {
+                    if self.options.soft_cancel {
+                        active.report_cancel(
+                            &mut self.options.observer,
+                            if !active.invoked {
+                                CancelOutcome::BeforeInvoke
+                            } else {
+                                CancelOutcome::Busy
+                            },
+                        );
+                    }
+                    return Err(self.stop_reason(reason));
+                }
+                let grace = if self.options.soft_cancel_grace.is_zero() {
+                    self.options.cancel_write_timeout
+                } else {
+                    self.options.soft_cancel_grace
+                };
+                let mut timer = Signal::new(Box::pin(tokio::time::sleep(grace)));
+                let _ = timer.poll(&self.signals); // Register even if the first Cancel write never wakes.
+                active.soft_cancel = Some(SoftCancel {
+                    reason,
+                    deadline: timer,
+                });
+                active.setup = None;
+                active.invoke = None;
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
     fn is_server(&self) -> bool {
         #[cfg(feature = "server")]
@@ -1128,6 +1140,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 Poll::Ready(Ok(()))
             }
             Poll::Ready(Ok(WriteProgress::Flushed)) => {
+                self.check_cancellation()?;
                 let active = self
                     .active
                     .as_mut()

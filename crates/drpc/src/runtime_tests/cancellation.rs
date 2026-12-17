@@ -467,3 +467,117 @@ async fn cancellation_is_seen_while_the_driver_never_idles() {
     .await
     .expect("cancellation was not observed during continuous writes");
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_inside_ready_io_stops_request_frames() {
+    let _hang = hang_guard();
+    struct CancelWriter {
+        io: tokio::io::WriteHalf<DuplexStream>,
+        token: Cancellation,
+        during_flush: bool,
+        invoked: bool,
+    }
+    impl AsyncWrite for CancelWriter {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<std::io::Result<usize>> {
+            if self.invoked && !self.during_flush {
+                self.token.cancel();
+            }
+            Pin::new(&mut self.io).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+            if self.during_flush {
+                self.token.cancel();
+            }
+            self.invoked = true;
+            Pin::new(&mut self.io).poll_flush(cx)
+        }
+        fn poll_shutdown(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+    for during_flush in [true, false] {
+        for grace in [Duration::ZERO, Duration::from_secs(1)] {
+            let (io, mut peer) = tokio::io::duplex(128);
+            let options = CallOptions::default();
+            let (reader, io) = tokio::io::split(io);
+            let writer = CancelWriter {
+                io,
+                token: options.cancellation.clone(),
+                during_flush,
+                invoked: false,
+            };
+            let client = Client::attach(
+                tokio::io::join(reader, writer),
+                ConnectionOptions {
+                    soft_cancel: true,
+                    soft_cancel_grace: grace,
+                    split_size: 4,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            assert!(matches!(
+                client.unary("/rpc", options, "abcdefghijkl".into()).await,
+                Err(Error::Cancelled)
+            ));
+            let mut buf = [0; 128];
+            let n = peer.read(&mut buf).await.unwrap();
+            let (_, invoke_len) = wire::parse_frame(&buf[..n], 128).unwrap().unwrap();
+            if during_flush {
+                assert_eq!(n, invoke_len);
+                assert!(client.is_closed());
+            } else if grace.is_zero() {
+                assert!(client.is_closed());
+                assert!(n < invoke_len + 8);
+            } else {
+                let (message, len) = wire::parse_frame(&buf[invoke_len..n], 128)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(message.kind, Kind::Message);
+                let (cancel, tail) = wire::parse_frame(&buf[invoke_len + len..n], 128)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(cancel.kind, Kind::Cancel);
+                assert_eq!(n, invoke_len + len + tail);
+                assert!(client.is_idle());
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_flush_must_finish_by_its_absolute_deadline() {
+    let _hang = hang_guard();
+    for grace in [Duration::ZERO, Duration::from_micros(100)] {
+        let gate = Gate::new();
+        let (io, _peer) = tokio::io::duplex(128);
+        let client = Client::attach(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            ConnectionOptions {
+                soft_cancel: true,
+                soft_cancel_grace: grace,
+                cancel_write_timeout: Duration::from_micros(100),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let stream = client.open("/rpc", CallOptions::default()).await.unwrap();
+        gate.block_flush();
+        stream.cancel();
+        gate.blocked.notified().await;
+        tokio::time::advance(Duration::from_micros(500)).await;
+        gate.release_flush();
+        assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
+        assert!(client.is_closed());
+    }
+}
