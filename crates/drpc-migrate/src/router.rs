@@ -376,35 +376,38 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
     async fn run_listener(&self, listener: tokio::net::TcpListener) -> io::Result<()> {
         let mut tasks = JoinSet::new();
         let reading = Arc::new(Semaphore::new(self.inner.options.max_pending));
-        let result = loop {
-            tokio::select! {
-                biased;
-                _ = self.inner.closed.cancelled() => break Ok(()),
-                result = tasks.join_next(), if !tasks.is_empty() => {
-                    if let Some(Err(error)) = result {
-                        break Err(io::Error::other(error));
-                    }
-                }
-                (permit, accepted) = async {
-                    let permit = reading.clone().acquire_owned().await;
-                    (permit, accept_retry(|| listener.accept()).await)
-                } => {
-                    let (io, _) = match accepted {
-                        Ok(value) => value,
-                        Err(error) => {
-                            let _ = self.inner.error.set((error.kind(), error.to_string()));
-                            break Err(error);
+        let result = 'listen: loop {
+            // Reaping a completed dispatch must not restart descriptor backoff.
+            let accept = async {
+                let permit = reading.clone().acquire_owned().await.ok();
+                (permit, accept_retry(|| listener.accept()).await)
+            };
+            tokio::pin!(accept);
+            let (permit, accepted) = loop {
+                tokio::select! {
+                    biased;
+                    _ = self.inner.closed.cancelled() => break 'listen Ok(()),
+                    result = tasks.join_next(), if !tasks.is_empty() => {
+                        if let Some(Err(error)) = result {
+                            break 'listen Err(io::Error::other(error));
                         }
-                    };
-                    let router = self.clone();
-                    let permit = permit.ok();
-                    tasks.spawn(async move {
-                        // A bad prefix, timeout or closed route drops this
-                        // connection; it must not stop unrelated routes.
-                        let _ = router.dispatch_with(io, permit).await;
-                    });
+                    }
+                    pair = &mut accept => break pair,
                 }
-            }
+            };
+            let (io, _) = match accepted {
+                Ok(value) => value,
+                Err(error) => {
+                    let _ = self.inner.error.set((error.kind(), error.to_string()));
+                    break Err(error);
+                }
+            };
+            let router = self.clone();
+            tasks.spawn(async move {
+                // A bad prefix, timeout or closed route drops this
+                // connection; it must not stop unrelated routes.
+                let _ = router.dispatch_with(io, permit).await;
+            });
         };
         self.close();
         tasks.abort_all();
