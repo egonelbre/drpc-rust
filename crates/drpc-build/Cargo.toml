@@ -14,7 +14,7 @@ readme = "README.md"
 prost-build.workspace = true
 proc-macro2 = "1"
 quote = "1"
-syn = { workspace = true, features = ["full"] }
+syn = { workspace = true, features = ["full", "visit-mut"] }
 heck = "0.5"
 
 [lints]

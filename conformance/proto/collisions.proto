@@ -3,7 +3,11 @@ package collisions;
 message Payload { bytes body = 1; }
 // The build maps this wire-compatible type to self::Payload.
 message ExternalPayload { bytes body = 1; }
-service Relative { rpc Echo(ExternalPayload) returns (ExternalPayload); }
+message BoxedPayload { bytes body = 1; }
+service Relative {
+  rpc Echo(ExternalPayload) returns (ExternalPayload);
+  rpc Boxed(BoxedPayload) returns (BoxedPayload);
+}
 service Send {
   rpc Unary(Payload) returns (Payload);
   rpc ServerStream(Payload) returns (stream Payload);

@@ -2,6 +2,7 @@ use heck::{ToShoutySnakeCase, ToSnakeCase, ToUpperCamelCase};
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use std::collections::HashSet;
+use syn::visit_mut::{self, VisitMut};
 
 fn ident(name: &str) -> syn::Result<syn::Ident> {
     if name.starts_with(|c: char| c.is_ascii_digit()) {
@@ -16,18 +17,38 @@ fn ident(name: &str) -> syn::Result<syn::Ident> {
     }
     syn::parse_str(name).or_else(|_| syn::parse_str(&format!("r#{name}")))
 }
-fn resolve_message_type(name: &str, package_path: &str) -> syn::Result<syn::Type> {
-    if name.starts_with("::")
-        || name.starts_with("crate::")
-        || matches!(
-            name,
-            "()" | "bool" | "i32" | "i64" | "u32" | "u64" | "f32" | "f64"
-        )
-    {
-        syn::parse_str(name)
-    } else {
-        let name = name.strip_prefix("self::").unwrap_or(name);
-        syn::parse_str(&format!("{package_path}::{name}"))
+
+// Prost resolves extern types in the package module. Our service module
+// sits below it, even for relative arguments inside an absolute wrapper.
+struct PackagePath(syn::Path);
+impl VisitMut for PackagePath {
+    fn visit_type_path_mut(&mut self, ty: &mut syn::TypePath) {
+        visit_mut::visit_type_path_mut(self, ty);
+        let path = &mut ty.path;
+        if ty.qself.is_some() || path.leading_colon.is_some() {
+            return;
+        }
+        let first = &path.segments[0].ident;
+        match first.to_string().as_str() {
+            "crate" | "Self" | "bool" | "char" | "str" | "i8" | "i16" | "i32" | "i64" | "i128"
+            | "isize" | "u8" | "u16" | "u32" | "u64" | "u128" | "usize" | "f32" | "f64" => return,
+            _ => {}
+        }
+        let mut resolved = self.0.clone();
+        resolved.segments.extend(
+            path.segments
+                .iter()
+                .skip(usize::from(first == "self"))
+                .cloned(),
+        );
+        *path = resolved;
+    }
+}
+impl PackagePath {
+    fn resolve(&mut self, name: &str) -> syn::Result<syn::Type> {
+        let mut ty = syn::parse_str(name)?;
+        self.visit_type_mut(&mut ty);
+        Ok(ty)
     }
 }
 
@@ -160,6 +181,7 @@ fn generate(
     let mut codec_types = HashSet::new();
     let mut wrappers = Vec::new();
     let mut constants = Vec::new();
+    let mut package = PackagePath(syn::parse_str(package_path)?);
     // Both streaming clients must preserve a peer's rejection or cancellation
     // when the request write also fails. See CallState::request_error in drpc.
     let peer_error = quote!(::drpc::Error::Remote(_) | ::drpc::Error::Cancelled);
@@ -199,8 +221,8 @@ fn generate(
             }
             candidate.push_str("rpc");
         };
-        let input = resolve_message_type(&method.input_type, package_path)?;
-        let output = resolve_message_type(&method.output_type, package_path)?;
+        let input = package.resolve(&method.input_type)?;
+        let output = package.resolve(&method.output_type)?;
         let path = format!("/{full_service}/{}", method.proto_name);
         constants.push(quote! {
             #[doc = "Canonical RPC wire path."]
@@ -571,8 +593,12 @@ fn generate(
         // Every RPC borrows its service.
         let convention = (candidate.starts_with("into_") || candidate.starts_with("from_"))
             .then(|| quote!(#[allow(clippy::wrong_self_convention)]));
+        // An extern_path mapping fixes the owned input type, including Box.
+        let boxed_input = (!method.client_streaming
+            && matches!(&input, syn::Type::Path(ty) if ty.path.segments.last().is_some_and(|s| s.ident == "Box")))
+            .then(|| quote!(#[allow(clippy::boxed_local)]));
         client_methods.push(client_method);
-        trait_methods.push(quote! { #convention #trait_method });
+        trait_methods.push(quote! { #convention #boxed_input #trait_method });
         registrations.push(quote! {
             {
                 let service = service.clone();
