@@ -8,24 +8,17 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # The local pre-push hook covers macOS while hosted runs are paused.
+        exclude:
+          - os: macos-latest
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Repeat core, adapter and generated client lifecycle suites
+      - name: Run lifecycle, stress and resource checks
         shell: bash
-        run: |
-          set -euo pipefail
-          for attempt in {1..20}; do
-            echo "Lifecycle repetition ${attempt}/20"
-            cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked
-            cargo test -p drpc-conformance --test generated --locked -- --skip generated_api_matches_formatted_snapshots
-          done
-      - run: cargo test -p drpc-conformance --test stress --release -- --include-ignored
-        env:
-          STRESS_ITERATIONS: '3000'
-      - run: cargo bench -p drpc-conformance --bench resources
+        run: ./scripts/soak.sh
   upstream-main:
     # Informational drift detector; this never changes the checked-in pin.
     continue-on-error: true

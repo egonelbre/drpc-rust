@@ -48,15 +48,24 @@ for unpublished sibling crates and the workspace lockfile/cache. Pass
 `--allow-dirty` only when intentionally verifying uncommitted changes. This check
 does not publish packages and does not certify a release.
 
-The scheduled platform jobs run the core, adapter and generated client tests
-20 times before the million-call stress and TCP resource checks.
+## macOS pre-push checks
+
+GitHub Actions runs the workspace and scheduled checks on Linux and Windows.
+On macOS, install the hook once per clone. With the default Git hooks directory
+and no existing pre-push hook, run this from the repository root.
 
 ```sh
-for attempt in $(seq 1 20); do
-    cargo test -p drpc -p drpc-pool -p drpc-migrate -p drpc-http --all-features --tests --locked || exit
-    cargo test -p drpc-conformance --test generated --locked -- --skip generated_api_matches_formatted_snapshots || exit
-done
+install -m 755 scripts/pre-push "$(git rev-parse --git-path hooks/pre-push)"
 ```
 
-The loop stops on the first failure. The regular CI jobs check formatted
-snapshots, Go interoperability and documentation separately.
+Keep a Go DRPC checkout containing the pinned revision at `../drpc` or set
+`DRPC_GO_SOURCE` to its path. The hook runs `scripts/check.sh` and
+`scripts/soak.sh` from a temporary copy of each distinct outgoing commit
+at a branch or tag tip. Uncommitted edits stay out of the checks. Deleting a
+ref requires no tests. A failed check blocks the push, as does a tip that
+predates the two scripts.
+
+Allow several minutes for the workspace checks, 20 lifecycle repetitions,
+million-call stress test and TCP resource checks. To run them directly, use
+`./scripts/check.sh && ./scripts/soak.sh`. Reinstall the hook if
+`scripts/pre-push` changes.

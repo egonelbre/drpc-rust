@@ -8,6 +8,9 @@ jobs:
     strategy:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
+        # The local pre-push hook covers macOS while hosted runs are paused.
+        exclude:
+          - os: macos-latest
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -22,21 +25,11 @@ jobs:
           repository: storj/drpc
           ref: 8bb742481cf5b1b30e73287e61a75173b81f4a39
           path: target/upstream-drpc
-      - run: cargo fmt --all --check
-      - run: cargo test -p drpc --lib --no-default-features --locked
-      - run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
-      - run: cargo doc -p drpc -p drpc-build -p drpc-pool -p drpc-migrate -p drpc-http --all-features --no-deps
+      - name: Run workspace checks
+        shell: bash
+        run: ./scripts/check.sh
         env:
-          RUSTDOCFLAGS: -D warnings
-      - shell: bash
-        run: DRPC_GO_SOURCE=target/upstream-drpc ./scripts/prepare-go.sh
-      - run: cargo test --workspace --all-features
-        env:
-          DRPC_INTEROP: required
-      - run: python3 scripts/check-features.py
-      - run: python3 scripts/check-packages.py
-      - run: cargo bench --workspace --bench allocations --locked
-      - run: cargo test -p drpc-conformance --example tls
+          DRPC_GO_SOURCE: target/upstream-drpc
   msrv:
     runs-on: ubuntu-latest
     steps:

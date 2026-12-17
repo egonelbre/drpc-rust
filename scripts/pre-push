@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Install as .git/hooks/pre-push in the macOS checkout.
+set -euo pipefail
+
+check_commit() (
+    # Keep builds warm but isolate the source and Go oracle from local edits.
+    export CARGO_TARGET_DIR="$PWD/target"
+    source=${DRPC_GO_SOURCE:-../drpc}
+    if [[ $source != /* ]]; then source="$PWD/$source"; fi
+    export DRPC_GO_SOURCE="$source"
+
+    stage=$(mktemp -d "${TMPDIR:-/tmp}/drpc-push.XXXXXXXX")
+    trap 'rm -rf "$stage"' EXIT
+    # Give sources fresh mtimes even when pushing an older commit.
+    git archive "$1" | tar -xmf - -C "$stage"
+    # Git sets repository variables for hooks. The Go checkout is a
+    # separate repository and must resolve the pin in its own object store.
+    unset $(git rev-parse --local-env-vars)
+    cd "$stage"
+    if [[ ! -x scripts/check.sh || ! -x scripts/soak.sh ]]; then
+        echo "Cannot verify $1 on macOS. This commit lacks the executable check or soak script." >&2
+        exit 1
+    fi
+    ./scripts/check.sh
+    ./scripts/soak.sh
+)
+
+# Git supplies one update per line. A tag and branch can share a commit.
+checked=" "
+while read -r local_ref oid remote_ref remote_oid; do
+    if [[ $oid =~ ^0+$ ]]; then continue; fi
+    commit=$(git rev-parse --verify "$oid^{commit}")
+    if [[ $checked == *" $commit "* ]]; then continue; fi
+    echo "Running macOS checks for $local_ref ($commit)" >&2
+    check_commit "$commit" </dev/null >&2
+    checked+="$commit "
+done
