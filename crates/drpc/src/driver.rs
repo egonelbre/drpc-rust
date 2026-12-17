@@ -691,8 +691,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         cx.waker().wake_by_ref();
         Poll::Pending
     }
-    /// Advance call state. With `signals`, also poll timers, cancellation and
-    /// handler completion, and report whether any of them changed state.
+    /// Check absolute deadlines on every turn. With `signals`, also poll
+    /// shutdown and handler completion and report changes before sleeping.
     fn tick(&mut self, cx: &mut Context<'_>, signals: bool) -> Result<bool, Error> {
         let mut fired = false;
         if let Some(reason) = self.control.reason.get() {
@@ -736,17 +736,16 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                         .as_ref()
                         .is_some_and(Transport::has_pending_input);
             }
-            if drained || (signals && timer.poll(&self.signals).is_ready()) {
+            if drained || timer.expired(&self.signals) {
                 return Err(Error::Shutdown);
             }
         }
         #[cfg(feature = "server")]
-        if signals
-            && self.shutdown_deadline.is_none()
+        if self.shutdown_deadline.is_none()
             && self.active.is_none()
             && let Some(server) = &mut self.server
             && let Some(idle) = &mut server.idle
-            && idle.poll(&self.signals).is_ready()
+            && idle.expired(&self.signals)
         {
             return Err(Error::Deadline);
         }
@@ -792,9 +791,8 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
         }
         #[cfg(feature = "server")]
-        if signals
-            && let Some(timer) = &mut active.fatal_deadline
-            && timer.poll(&self.signals).is_ready()
+        if let Some(timer) = &mut active.fatal_deadline
+            && timer.expired(&self.signals)
         {
             return Err(Error::Protocol("handler panicked"));
         }
@@ -1333,6 +1331,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             }
             Kind::Invoke => {}
             _ => return Err(Error::Protocol("expected invoke")),
+        }
+        // The last read may have crossed the deadline since tick.
+        if self.shutdown_deadline.is_none()
+            && let Some(idle) = &mut server.idle
+            && idle.expired(&self.signals)
+        {
+            return Err(Error::Deadline);
         }
         let metadata = server
             .metadata

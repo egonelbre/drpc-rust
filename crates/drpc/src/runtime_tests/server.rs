@@ -782,3 +782,75 @@ async fn newer_invoke_waits_for_interrupted_handler_cleanup() {
     .await
     .expect("replacement Invoke leaked or overtook the old handler");
 }
+
+#[tokio::test(start_paused = true)]
+async fn expired_idle_timer_precedes_an_invoke_before_the_next_timer_tick() {
+    let _hang = hang_guard();
+    let mut mux = Mux::new();
+    let started = Cancellation::new();
+    mux.register("/late", {
+        let started = started.clone();
+        move |_, _| {
+            started.cancel();
+            async { Ok(()) }
+        }
+    })
+    .unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    let mut options = ServerOptions::default();
+    options.connection.inactivity_timeout = Some(Duration::from_micros(100));
+    let server = tokio::spawn(serve_connection(io, Arc::new(mux), options));
+    let mut peer = Peer::new(peer);
+    tokio::task::yield_now().await;
+    tokio::time::advance(Duration::from_micros(500)).await;
+    peer.send(1, 1, Kind::Invoke, "/late").await;
+    tokio::select! {
+        biased;
+        _ = started.cancelled() => panic!("late invocation reached the handler"),
+        result = server => assert!(matches!(result.unwrap(), Err(Error::Deadline))),
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn expired_grace_precedes_server_output_before_the_next_timer_tick() {
+    let _hang = hang_guard();
+    for panics in [false, true] {
+        let mut mux = Mux::new();
+        mux.register("/fail", move |_, _| async move {
+            assert!(!panics, "test handler panic");
+            Err(Status::new(1, "failed"))
+        })
+        .unwrap();
+        let gate = Gate::new();
+        gate.allow(0);
+        let (io, peer) = tokio::io::duplex(128);
+        let mut options = ServerOptions::default();
+        options.connection.shutdown_grace = Duration::from_micros(100);
+        let shutdown = options.shutdown.clone();
+        let task = tokio::spawn(serve_connection(
+            Gated {
+                io,
+                gate: gate.clone(),
+            },
+            Arc::new(mux),
+            options,
+        ));
+        let mut rpc = Peer::new(peer);
+        rpc.send(1, 1, Kind::Invoke, "/fail").await;
+        gate.blocked.notified().await;
+        if !panics {
+            shutdown.cancel();
+            gate.blocked.notified().await;
+        }
+        tokio::time::advance(Duration::from_micros(500)).await;
+        gate.allow(usize::MAX);
+        let result = task.await.unwrap();
+        if panics {
+            assert!(matches!(result, Err(Error::Protocol("handler panicked"))));
+        } else {
+            result.unwrap();
+        }
+        let mut peer = rpc.into_io();
+        assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0, "panics={panics}");
+    }
+}
