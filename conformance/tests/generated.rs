@@ -32,6 +32,16 @@ fn packages_sharing_a_rust_module_keep_both_services_and_wire_paths() {
 }
 
 #[test]
+fn enabling_http_keeps_the_same_rpc_names() {
+    use drpc_conformance::generated::collisions::fetch_server_send_inner_drpc as raw;
+    use drpc_conformance::http_generated::collisions::fetch_server_send_inner_drpc as http;
+    assert_eq!(raw::FETCH_RPC, "/collisions.FetchServerSendInner/Fetch");
+    assert_eq!(raw::FETCH_RPC, http::FETCH_RPC);
+    let _ = raw::FetchServerSendInnerClient::<Client>::fetch;
+    let _ = http::FetchServerSendInnerClient::<Client>::fetch;
+}
+
+#[test]
 fn service_modules_can_share_a_namespace() {
     assert_eq!(combined::echo_drpc::UNARY_RPC, facade::echo_drpc::UNARY_RPC);
     assert_eq!(combined::match_drpc::TYPE_RPC, facade::match_drpc::TYPE_RPC);

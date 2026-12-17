@@ -100,6 +100,9 @@ service Keywords {
   rpc CRATE(Payload) returns (Payload);
 }
 service Empty {}
+service FetchServerSendInner {
+  rpc Fetch(Payload) returns (stream Payload);
+}
 service OnlyUploads {
   rpc Upload(stream Payload) returns (Payload);
 }

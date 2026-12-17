@@ -115,7 +115,7 @@ impl StreamNames {
         }
     }
 
-    fn reserved(&self, http: bool) -> impl Iterator<Item = &syn::Ident> {
+    fn reserved(&self) -> impl Iterator<Item = &syn::Ident> {
         [
             &self.client_recv,
             &self.client_send,
@@ -124,9 +124,9 @@ impl StreamNames {
             &self.server_recv,
             &self.server_send,
             &self.server_bidi,
+            &self.http_inner,
         ]
         .into_iter()
-        .chain(http.then_some(&self.http_inner))
     }
 }
 
@@ -200,18 +200,21 @@ fn generate(
             if prefix.is_empty() || prefix.starts_with(|c: char| c.is_ascii_digit()) {
                 prefix.insert_str(0, "Rpc");
             }
-            let streams = StreamNames::new(&prefix);
+            let mut streams = StreamNames::new(&prefix);
+            // The HTTP-only enum is private. Rename it before considering
+            // a suffix for the public RPC in either generation mode.
+            if type_names.contains(&streams.http_inner) {
+                streams.http_inner = format_ident!("_{}", streams.http_inner);
+            }
             let constant = format!("{}_RPC", prefix.to_shouty_snake_case());
             if !names.contains(&name.to_string())
                 && !prefixes.contains(&prefix)
                 && !constant_names.contains(&constant)
-                && streams
-                    .reserved(http)
-                    .all(|name| !type_names.contains(name))
+                && streams.reserved().all(|name| !type_names.contains(name))
             {
                 names.insert(name.to_string());
                 prefixes.insert(prefix);
-                type_names.extend(streams.reserved(http).cloned());
+                type_names.extend(streams.reserved().cloned());
                 constant_names.insert(constant.clone());
                 break (name, streams, format_ident!("{constant}"));
             }
