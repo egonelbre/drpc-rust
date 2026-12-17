@@ -75,7 +75,7 @@ async fn unary_and_streaming_agree_on_the_four_mib_boundary() {
         let mut body = mux.handle(grpc).await.unwrap().into_body();
         let trailer = next(&mut body).await.unwrap();
         assert_eq!(trailer[0], 128);
-        assert!(trailer.ends_with(b"grpc-message: response message too large\r\n"));
+        assert!(trailer.ends_with(b"grpc-message: message too large\r\n"));
     }
 }
 

@@ -118,7 +118,10 @@ enum Dispatch {
 pub(crate) fn check_response_size(len: usize, maximum: usize, twirp: bool) -> Result<(), RpcError> {
     // Twirp accepts exactly 4 MiB. grpc-web requires a smaller payload.
     let limit = crate::grpc_web::MAX_MESSAGE_SIZE;
-    if len > maximum || len > limit || (!twirp && len == limit) {
+    if len > limit || (!twirp && len == limit) {
+        return Err(RpcError::new(0, "message too large"));
+    }
+    if len > maximum {
         return Err(RpcError::new(0, "response message too large"));
     }
     Ok(())

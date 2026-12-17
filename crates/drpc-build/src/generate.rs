@@ -649,7 +649,7 @@ fn generate(
                 match encoding {
                     ::drpc_http::protocol::Encoding::Protobuf => {
                         if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                            return Err(::drpc::Status::new(0, "response message too large"));
+                            return Err(::drpc::Status::new(0, "message too large"));
                         }
                         Ok(encode(message))
                     }

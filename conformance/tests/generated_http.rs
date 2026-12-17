@@ -47,6 +47,34 @@ impl Echo for Service {
     }
 }
 #[tokio::test]
+async fn oversized_protobuf_preflight_matches_the_grpc_web_trailer() {
+    struct Oversized;
+    impl Echo for Oversized {
+        async fn unary(&self, _: drpc::Ctx, _: Payload) -> Result<Payload, drpc::Status> {
+            // The body alone fills the limit, before the field tag and length.
+            Ok(Payload {
+                body: vec![0; drpc_http::grpc_web::MAX_MESSAGE_SIZE],
+            })
+        }
+    }
+
+    let mut mux = Mux::new();
+    register_http::<_, SerdeJson>(&mut mux, Arc::new(Oversized)).unwrap();
+    let request = http::Request::builder()
+        .uri(UNARY_RPC)
+        .header("content-type", "application/grpc-web+proto")
+        .body(Input(Some(vec![0; 5].into())))
+        .unwrap();
+    let response = mux.handle(request).await.unwrap();
+    let trailer = collect(response.into_body()).await;
+    assert_eq!(trailer[0], 128);
+    assert_eq!(
+        &trailer[5..],
+        b"grpc-status: 2\r\ngrpc-code: unknown\r\ngrpc-message: message too large\r\n"
+    );
+}
+
+#[tokio::test]
 async fn duplicate_method_leaves_both_routers_unchanged() {
     // The generator registers Unary before ServerStream.
     let mut raw = drpc::Mux::new();
