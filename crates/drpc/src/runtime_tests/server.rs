@@ -525,7 +525,7 @@ async fn handler_panic_reports_status_and_closes_connection() {
 async fn peer_reset_reads_as_closed_like_go() {
     // Yields `data`, then a connection reset (or EOF when `.1` is false), like
     // a peer that closed TCP with our last packet unread.
-    struct ResetAfter(&'static [u8], bool);
+    struct ResetAfter(Bytes, bool);
     impl AsyncRead for ResetAfter {
         fn poll_read(
             mut self: Pin<&mut Self>,
@@ -539,8 +539,7 @@ async fn peer_reset_reads_as_closed_like_go() {
                 });
             }
             let n = self.0.len().min(buf.remaining());
-            buf.put_slice(&self.0[..n]);
-            self.0 = &self.0[n..];
+            buf.put_slice(&self.0.split_to(n));
             Poll::Ready(Ok(()))
         }
     }
@@ -567,11 +566,11 @@ async fn peer_reset_reads_as_closed_like_go() {
         )
     };
     // An idle reset is a close, as Go's manager reports it.
-    serve(b"", true).await.unwrap();
+    serve(Bytes::new(), true).await.unwrap();
     // So is a reset inside a packet, unlike EOF there.
-    serve(b"\x05", true).await.unwrap();
+    serve(Bytes::from_static(b"\x05"), true).await.unwrap();
     assert!(matches!(
-        serve(b"\x05", false).await,
+        serve(Bytes::from_static(b"\x05"), false).await,
         Err(Error::Protocol("truncated packet"))
     ));
     // The same holds while a large payload is read straight into its packet.
@@ -590,8 +589,8 @@ async fn peer_reset_reads_as_closed_like_go() {
     };
     crate::wire::append_frame(&mut large, frame).unwrap();
     large.truncate(large.len() - 90_000);
-    let large: &'static [u8] = Box::leak(large.into_boxed_slice());
-    serve(large, true).await.unwrap();
+    let large = Bytes::from(large);
+    serve(large.clone(), true).await.unwrap();
     assert!(matches!(
         serve(large, false).await,
         Err(Error::Protocol("truncated packet"))
