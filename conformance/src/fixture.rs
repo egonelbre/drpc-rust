@@ -96,3 +96,17 @@ pub fn raw_router() -> std::sync::Arc<drpc::Mux> {
     .unwrap();
     std::sync::Arc::new(mux)
 }
+
+/// Finish an echo exchange before testing orderly shutdown. A unary call can
+/// return after the reply while the server is still writing CloseSend.
+pub async fn drain_echo(client: &drpc::Client, payload: &bytes::Bytes) {
+    let mut stream = client
+        .open("/echo", drpc::CallOptions::default())
+        .await
+        .unwrap();
+    stream.send(payload.clone()).await.unwrap();
+    stream.close_send().await.unwrap();
+    assert_eq!(stream.recv().await.unwrap().as_ref(), Some(payload));
+    assert_eq!(stream.recv().await.unwrap(), None);
+    stream.finish().await.unwrap();
+}

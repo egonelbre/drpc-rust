@@ -5,7 +5,7 @@ mod shared;
 
 use bytes::Bytes;
 use drpc::{CallOptions, Client, ConnectionOptions, ServerOptions, serve_connection};
-use drpc_conformance::fixture::raw_router;
+use drpc_conformance::fixture::{drain_echo, raw_router};
 use std::time::Duration;
 
 /// Long-running gate, kept separate from the quick unit suite.
@@ -28,7 +28,7 @@ async fn repeated_calls_cancel_and_reconnect() {
                 options
             })
             .unwrap();
-            for call in 0..10_000 {
+            for call in 0..9_999 {
                 if (call + connection) % 17 == 0 {
                     let mut stream = client.open("/echo", CallOptions::default()).await.unwrap();
                     // Exercise cancellation after Invoke, after a write, and after
@@ -55,6 +55,7 @@ async fn repeated_calls_cancel_and_reconnect() {
                     );
                 }
             }
+            drain_echo(&client, &payload).await;
             let (first, second) = tokio::join!(client.shutdown(), client.shutdown());
             first.unwrap();
             second.unwrap();
@@ -90,6 +91,7 @@ async fn cloned_clients_share_one_active_call_under_contention() {
         while let Some(task) = tasks.join_next().await {
             task.unwrap();
         }
+        drain_echo(&client, &Bytes::from_static(b"done")).await;
         client.shutdown().await.unwrap();
         server.await.unwrap().unwrap();
     })

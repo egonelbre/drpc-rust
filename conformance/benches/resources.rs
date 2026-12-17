@@ -5,7 +5,7 @@ use drpc::{
     observe::{CancelOutcome, Event, Observer},
     serve_connection,
 };
-use drpc_conformance::fixture::raw_router;
+use drpc_conformance::fixture::{drain_echo, raw_router};
 use stats_alloc::{INSTRUMENTED_SYSTEM, Region, StatsAlloc};
 use std::{
     alloc::System,
@@ -135,13 +135,7 @@ async fn connections(
             assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
         }
         let payload = Bytes::from_static(b"socket reuse after cancel");
-        assert_eq!(
-            client
-                .unary("/echo", CallOptions::default(), payload.clone())
-                .await
-                .unwrap(),
-            payload
-        );
+        drain_echo(&client, &payload).await;
         let mut pre_invoke_close = false;
         if index == 99 {
             active.before_invoke.store(false, Ordering::SeqCst);
@@ -183,13 +177,7 @@ async fn connections(
                 other => panic!("unexpected deadline cleanup: {other:?}"),
             }
             if !pre_invoke_close {
-                assert_eq!(
-                    client
-                        .unary("/echo", CallOptions::default(), payload.clone())
-                        .await
-                        .unwrap(),
-                    payload
-                );
+                drain_echo(&client, &payload).await;
             }
         }
         if index % 3 == 1 {
