@@ -115,7 +115,7 @@ struct Server {
     mux: Arc<crate::server::Mux>,
     metadata: Option<(u64, crate::metadata::Metadata)>,
     idle: Option<Timer>,
-    deferred: Option<Packet>,
+    deferred: Option<(Packet, Timer)>,
 }
 /// Who learns that a call's Invoke has flushed.
 enum Opened {
@@ -750,6 +750,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             return Err(Error::Deadline);
         }
         #[cfg(feature = "server")]
+        if let Some(server) = &mut self.server
+            && let Some((_, timer)) = &mut server.deferred
+            && timer.expired(&self.signals)
+        {
+            return Err(self.stop_reason(Error::Deadline));
+        }
+        #[cfg(feature = "server")]
         let Some(active) = self.active.as_mut() else {
             return Ok(fired);
         };
@@ -1212,7 +1219,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             if self.active.is_some() {
                 return Poll::Pending;
             }
-            if let Some(packet) = server.deferred.take() {
+            if let Some((packet, _)) = server.deferred.take() {
                 return Poll::Ready(self.accept(packet));
             }
         }
@@ -1263,7 +1270,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     if let Some(active) = &mut self.active {
                         active.terminate(Err(Error::Cancelled));
                         active.remote_stop = true;
-                        server.deferred = Some(packet);
+                        // This packet blocks further reads, including EOF.
+                        // Bound the old call's remaining I/O and cleanup.
+                        let timer = tokio::time::sleep(self.options.shutdown_grace);
+                        server.deferred = Some((packet, Signal::new(Box::pin(timer))));
                         return Ok(());
                     }
                     return self.accept(packet);

@@ -15,7 +15,10 @@ finish waiters, releasing pool accounting or replying to pending commands.
 A terminal call signals the handler's cancellation token. The handler can
 still process buffered requests or await `finish()` during cleanup. The
 connection waits for the handler to return before running another call.
-Connection teardown, including shutdown grace expiry, aborts the handler.
+A newer RPC can wait up to `shutdown_grace` for the previous call's I/O and
+handler cleanup. During this wait the driver holds the new packet and stops
+reading, so it cannot detect peer EOF. Expiry closes the connection with
+`Deadline`. Connection teardown aborts the handler.
 
 | Event | Live call | Terminal call |
 |---|---|---|

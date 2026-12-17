@@ -55,8 +55,9 @@ impl Mux {
     /// a peer-visible status. A handler panic terminates the connection
     /// after at most [`ConnectionOptions::shutdown_grace`] for pending writes.
     /// A terminal stream signals cancellation but lets the handler finish,
-    /// including async cleanup. Connection teardown or shutdown grace expiry
-    /// aborts a handler that is still running.
+    /// including async cleanup. When a newer RPC is waiting, cleanup
+    /// gets at most [`ConnectionOptions::shutdown_grace`]. Expiry aborts
+    /// the handler and fails the connection with [`Error::Deadline`].
     ///
     /// Unread request messages eventually backpressure the connection reader,
     /// including later Close and Cancel packets. A handler that stops receiving
@@ -114,8 +115,8 @@ impl Drop for AbortOnDrop {
 ///
 /// # Panics
 /// Enable Tokio time for graceful shutdown, pending transport closes,
-/// handler panic cleanup and configured timeouts. These waits panic if
-/// the runtime has no time driver.
+/// interrupted or panicking handlers and configured timeouts. These
+/// waits panic if the runtime has no time driver.
 /// Propagates panics from the connection driver, including transport panics.
 /// Handler panics instead fail the connection as described by [`Mux::register`].
 pub async fn serve_connection<T>(io: T, mux: Arc<Mux>, options: ServerOptions) -> Result<(), Error>

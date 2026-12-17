@@ -93,7 +93,9 @@ pub struct ConnectionOptions {
     /// Defaults to 100 ms, matching Go's soft-cancel write timeout.
     pub cancel_write_timeout: Duration,
     /// Allow the active RPC to finish during graceful shutdown.
-    /// Also bounds the server's attempt to flush a handler panic status.
+    /// Also bounds panic status writes and the time a newer server RPC
+    /// waits for the interrupted handler and its I/O to finish. Expiry
+    /// closes the connection and aborts the handler.
     pub shutdown_grace: Duration,
     /// Server wait for the next invoke, excluding time inside an active RPC.
     pub inactivity_timeout: Option<Duration>,

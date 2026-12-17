@@ -854,3 +854,40 @@ async fn expired_grace_precedes_server_output_before_the_next_timer_tick() {
         assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0, "panics={panics}");
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn deferred_invoke_bounds_interrupted_handler_cleanup_after_disconnect() {
+    let _hang = hang_guard();
+    let mut mux = Mux::new();
+    let entered = Cancellation::new();
+    let cleanup = Cancellation::new();
+    mux.register("/old", {
+        let entered = entered.clone();
+        let cleanup = cleanup.clone();
+        move |ctx, _| {
+            let cleanup = cleanup.clone();
+            entered.cancel();
+            async move {
+                ctx.cancellation.cancelled().await;
+                cleanup.cancel();
+                std::future::pending().await
+            }
+        }
+    })
+    .unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    let mut options = ServerOptions::default();
+    options.connection.shutdown_grace = Duration::from_millis(10);
+    let server = tokio::spawn(serve_connection(io, Arc::new(mux), options));
+    let mut peer = Peer::new(peer);
+    peer.send(1, 1, Kind::Invoke, "/old").await;
+    entered.cancelled().await;
+    peer.send(2, 1, Kind::Invoke, "/new").await;
+    cleanup.cancelled().await;
+    drop(peer);
+    let result = tokio::time::timeout(Duration::from_millis(20), server)
+        .await
+        .expect("stuck cleanup retained a disconnected peer")
+        .unwrap();
+    assert!(matches!(result, Err(Error::Deadline)), "{result:?}");
+}
