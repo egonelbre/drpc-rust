@@ -9,6 +9,14 @@ use std::sync::Arc;
 use drpc_conformance::fixture::EchoService;
 use drpc_conformance::generated::shared;
 
+const WATCHDOG: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn bounded(scenario: impl Future<Output = ()>) {
+    tokio::time::timeout(WATCHDOG, scenario)
+        .await
+        .expect("generated RPC lifecycle stalled");
+}
+
 /// Two generated files included directly into the same Rust module.
 #[expect(missing_docs, reason = "proto fixtures omit API documentation")]
 pub mod combined {
@@ -245,120 +253,129 @@ async fn check_failed_write(request: Request, kind: Kind, stop: StopWrite) {
 
 #[tokio::test(start_paused = true)]
 async fn upload_checks_for_rejection_after_peer_half_close() {
-    for rejected in [false, true] {
-        let mut mux = Mux::new();
-        mux.register(CLIENT_STREAM_RPC, move |_, mut stream| async move {
-            stream.close_send().await.unwrap();
+    bounded(async {
+        for rejected in [false, true] {
+            let mut mux = Mux::new();
+            mux.register(CLIENT_STREAM_RPC, move |_, mut stream| async move {
+                stream.close_send().await.unwrap();
+                if rejected {
+                    return Err(drpc::Status::new(7, "rejected"));
+                }
+                Ok(())
+            })
+            .unwrap();
+            let (io, peer) = tokio::io::duplex(128);
+            let server = tokio::spawn(serve_connection(
+                peer,
+                Arc::new(mux),
+                ServerOptions::default(),
+            ));
+            let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+            let upload = EchoClient::new(&connection).client_stream().await.unwrap();
+            // Let the client process the peer's packets before closing its send half.
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let error = upload.finish().await.unwrap_err();
             if rejected {
-                return Err(drpc::Status::new(7, "rejected"));
+                assert_eq!(error.code(), 7, "{error:?}");
+            } else {
+                assert!(matches!(error, drpc::Error::Protocol("missing response")));
             }
-            Ok(())
-        })
-        .unwrap();
-        let (io, peer) = tokio::io::duplex(128);
-        let server = tokio::spawn(serve_connection(
-            peer,
-            Arc::new(mux),
-            ServerOptions::default(),
-        ));
-        let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
-        let upload = EchoClient::new(&connection).client_stream().await.unwrap();
-        // Let the client process the peer's packets before closing its send half.
-        tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        let error = upload.finish().await.unwrap_err();
-        if rejected {
-            assert_eq!(error.code(), 7, "{error:?}");
-        } else {
-            assert!(matches!(error, drpc::Error::Protocol("missing response")));
+            connection.shutdown().await.unwrap();
+            server.await.unwrap().unwrap();
         }
-        connection.shutdown().await.unwrap();
-        server.await.unwrap().unwrap();
-    }
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn upload_keeps_the_response_when_final_close_fails() {
-    let (reader, mut responses) = tokio::io::duplex(128);
-    let (writer, mut requests) = tokio::io::duplex(128);
-    let connection = Client::attach(
-        tokio::io::join(reader, writer),
-        ConnectionOptions::default(),
-    )
-    .unwrap();
-    let upload = EchoClient::new(&connection).client_stream().await.unwrap();
-    let respond = async {
-        expect_packet(&mut requests, Kind::Invoke).await;
-        expect_packet(&mut requests, Kind::CloseSend).await;
-        // Break only the client's write path before it sends Close.
-        drop(requests);
-        reply(&mut responses, 1, Kind::Message, &[]).await;
-    };
-    let (result, ()) = tokio::join!(upload.finish(), respond);
-    assert_eq!(result.unwrap(), Payload::default());
-    assert!(matches!(
-        connection.wait_idle().await,
-        Err(drpc::Error::Transport(_))
-    ));
+    bounded(async {
+        let (reader, mut responses) = tokio::io::duplex(128);
+        let (writer, mut requests) = tokio::io::duplex(128);
+        let connection = Client::attach(
+            tokio::io::join(reader, writer),
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let upload = EchoClient::new(&connection).client_stream().await.unwrap();
+        let respond = async {
+            expect_packet(&mut requests, Kind::Invoke).await;
+            expect_packet(&mut requests, Kind::CloseSend).await;
+            // Break only the client's write path before it sends Close.
+            drop(requests);
+            reply(&mut responses, 1, Kind::Message, &[]).await;
+        };
+        let (result, ()) = tokio::join!(upload.finish(), respond);
+        assert_eq!(result.unwrap(), Payload::default());
+        assert!(matches!(
+            connection.wait_idle().await,
+            Err(drpc::Error::Transport(_))
+        ));
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
 async fn upload_preserves_failure_after_peer_half_close() {
-    use drpc::Error;
-    use tokio::time::{Duration, Instant, sleep};
-    #[derive(Debug)]
-    enum Stop {
-        PeerCancel,
-        LocalCancel,
-        Deadline,
-        Disconnect,
-    }
+    bounded(async {
+        use drpc::Error;
+        use tokio::time::{Duration, Instant, sleep};
+        #[derive(Debug)]
+        enum Stop {
+            PeerCancel,
+            LocalCancel,
+            Deadline,
+            Disconnect,
+        }
 
-    for stop in [
-        Stop::PeerCancel,
-        Stop::LocalCancel,
-        Stop::Deadline,
-        Stop::Disconnect,
-    ] {
-        let (io, mut peer) = tokio::io::duplex(128);
-        let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
-        let mut options = CallOptions::default();
-        options.deadline = Some(Instant::now() + Duration::from_secs(2));
-        let client = EchoClient::new(&connection).with_options(options.clone());
-        let upload = client.client_stream().await.unwrap();
-        reply(&mut peer, 1, Kind::CloseSend, &[]).await;
-        sleep(Duration::from_millis(1)).await;
-        match stop {
-            Stop::PeerCancel => reply(&mut peer, 2, Kind::Cancel, &[]).await,
-            Stop::LocalCancel => options.cancellation.cancel(),
-            Stop::Deadline => tokio::time::sleep_until(options.deadline.unwrap()).await,
-            Stop::Disconnect => drop(peer),
+        for stop in [
+            Stop::PeerCancel,
+            Stop::LocalCancel,
+            Stop::Deadline,
+            Stop::Disconnect,
+        ] {
+            let (io, mut peer) = tokio::io::duplex(128);
+            let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
+            let mut options = CallOptions::default();
+            options.deadline = Some(Instant::now() + Duration::from_secs(2));
+            let client = EchoClient::new(&connection).with_options(options.clone());
+            let upload = client.client_stream().await.unwrap();
+            reply(&mut peer, 1, Kind::CloseSend, &[]).await;
+            sleep(Duration::from_millis(1)).await;
+            match stop {
+                Stop::PeerCancel => reply(&mut peer, 2, Kind::Cancel, &[]).await,
+                Stop::LocalCancel => options.cancellation.cancel(),
+                Stop::Deadline => tokio::time::sleep_until(options.deadline.unwrap()).await,
+                Stop::Disconnect => drop(peer),
+            }
+            sleep(Duration::from_millis(1)).await;
+            let error = upload.finish().await.unwrap_err();
+            assert!(
+                matches!(
+                    (&stop, &error),
+                    (Stop::PeerCancel | Stop::LocalCancel, Error::Cancelled)
+                        | (Stop::Deadline, Error::Deadline)
+                        | (Stop::Disconnect, Error::Closed)
+                ),
+                "{stop:?}: {error:?}"
+            );
+            if matches!(stop, Stop::PeerCancel) {
+                assert!(connection.is_idle());
+                tokio::time::timeout(Duration::from_secs(1), async {
+                    let mut next = connection
+                        .open("/again", CallOptions::default())
+                        .await
+                        .unwrap();
+                    next.close().await.unwrap();
+                })
+                .await
+                .expect("reuse after peer cancel stalled");
+            } else {
+                assert!(connection.is_closed(), "{stop:?}");
+            }
         }
-        sleep(Duration::from_millis(1)).await;
-        let error = upload.finish().await.unwrap_err();
-        assert!(
-            matches!(
-                (&stop, &error),
-                (Stop::PeerCancel | Stop::LocalCancel, Error::Cancelled)
-                    | (Stop::Deadline, Error::Deadline)
-                    | (Stop::Disconnect, Error::Closed)
-            ),
-            "{stop:?}: {error:?}"
-        );
-        if matches!(stop, Stop::PeerCancel) {
-            assert!(connection.is_idle());
-            tokio::time::timeout(Duration::from_secs(1), async {
-                let mut next = connection
-                    .open("/again", CallOptions::default())
-                    .await
-                    .unwrap();
-                next.close().await.unwrap();
-            })
-            .await
-            .expect("reuse after peer cancel stalled");
-        } else {
-            assert!(connection.is_closed(), "{stop:?}");
-        }
-    }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -474,37 +491,40 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
 
 #[tokio::test(start_paused = true)]
 async fn server_stream_returns_local_send_errors_without_waiting_for_a_reply() {
-    use drpc::{Error, RpcConnection};
-    async fn reject<C: RpcConnection>(connection: C) {
-        let client = EchoClient::new(connection);
-        let input = Payload { body: vec![0; 256] };
-        let result = tokio::time::timeout(
-            std::time::Duration::from_secs(1),
-            client.server_stream(&input),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(result, Err(Error::Configuration(_))));
-    }
-    for pooled in [false, true] {
-        let (io, mut peer) = tokio::io::duplex(128);
-        let mut options = ConnectionOptions::default();
-        options.max_frame_size = 128;
-        options.max_message_size = 128;
-        let connection = Client::attach(io, options).unwrap();
-        if pooled {
-            let pool = drpc_pool::Pool::new(Default::default()).unwrap();
-            reject(pool.get("test", |_| std::future::ready(Ok(connection.clone())))).await;
-            assert!(pool.take(&"test").is_some());
-        } else {
-            reject(&connection).await;
+    bounded(async {
+        use drpc::{Error, RpcConnection};
+        async fn reject<C: RpcConnection>(connection: C) {
+            let client = EchoClient::new(connection);
+            let input = Payload { body: vec![0; 256] };
+            let result = tokio::time::timeout(
+                std::time::Duration::from_secs(1),
+                client.server_stream(&input),
+            )
+            .await
+            .unwrap();
+            assert!(matches!(result, Err(Error::Configuration(_))));
         }
-        assert!(connection.is_idle());
-        expect_packet(&mut peer, Kind::Invoke).await;
-        expect_packet(&mut peer, Kind::Close).await;
-        let mut next = connection.open("/again", Default::default()).await.unwrap();
-        next.close().await.unwrap();
-    }
+        for pooled in [false, true] {
+            let (io, mut peer) = tokio::io::duplex(128);
+            let mut options = ConnectionOptions::default();
+            options.max_frame_size = 128;
+            options.max_message_size = 128;
+            let connection = Client::attach(io, options).unwrap();
+            if pooled {
+                let pool = drpc_pool::Pool::new(Default::default()).unwrap();
+                reject(pool.get("test", |_| std::future::ready(Ok(connection.clone())))).await;
+                assert!(pool.take(&"test").is_some());
+            } else {
+                reject(&connection).await;
+            }
+            assert!(connection.is_idle());
+            expect_packet(&mut peer, Kind::Invoke).await;
+            expect_packet(&mut peer, Kind::Close).await;
+            let mut next = connection.open("/again", Default::default()).await.unwrap();
+            next.close().await.unwrap();
+        }
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -616,52 +636,55 @@ async fn generated_client_reuses_connection_through_pool_leases() {
 
 #[tokio::test]
 async fn generated_four_shapes_and_unimplemented_default() {
-    let mut mux = Mux::new();
-    register(&mut mux, Arc::new(EchoService)).unwrap();
-    let (a, b) = tokio::io::duplex(17);
-    let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
-    let conn = Client::attach(a, ConnectionOptions::default()).unwrap();
-    let client = EchoClient::new(conn.clone());
-    let input = Payload {
-        body: b"hello".to_vec(),
-    };
-    assert_eq!(client.unary(&input).await.unwrap(), input);
-    let mut stream = client.server_stream(&input).await.unwrap();
-    let mut count = 0;
-    while let Some(message) = stream.recv().await.unwrap() {
-        assert_eq!(message, input);
-        count += 1;
-    }
-    assert_eq!(count, 3);
-    stream.finish().await.unwrap();
-    let mut stream = client.client_stream().await.unwrap();
-    stream.send(&input).await.unwrap();
-    stream.send(&input).await.unwrap();
-    assert_eq!(stream.finish().await.unwrap().body, b"hellohello");
-    let stream = client.bidi().await.unwrap();
-    let (mut send, mut recv) = stream.split();
-    let source = input.clone();
-    let sender = tokio::spawn(async move {
-        for _ in 0..10 {
-            send.send(&source).await.unwrap();
+    bounded(async {
+        let mut mux = Mux::new();
+        register(&mut mux, Arc::new(EchoService)).unwrap();
+        let (a, b) = tokio::io::duplex(17);
+        let server = tokio::spawn(serve_connection(b, Arc::new(mux), ServerOptions::default()));
+        let conn = Client::attach(a, ConnectionOptions::default()).unwrap();
+        let client = EchoClient::new(conn.clone());
+        let input = Payload {
+            body: b"hello".to_vec(),
+        };
+        assert_eq!(client.unary(&input).await.unwrap(), input);
+        let mut stream = client.server_stream(&input).await.unwrap();
+        let mut count = 0;
+        while let Some(message) = stream.recv().await.unwrap() {
+            assert_eq!(message, input);
+            count += 1;
         }
-        send.close_send().await.unwrap();
-    });
-    let mut count = 0;
-    while let Some(message) = recv.recv().await.unwrap() {
-        assert_eq!(message, input);
-        count += 1;
-    }
-    sender.await.unwrap();
-    assert_eq!(count, 10);
-    recv.finish().await.unwrap();
-    assert!(matches!(client.r#type(&input).await,Err(drpc::Error::Remote(s)) if s.code==12));
-    assert!(matches!(
-        conn.unary("/missing", CallOptions::default(), Bytes::new()).await,
-        Err(drpc::Error::Remote(status)) if status == drpc::Status::unknown_rpc(b"/missing")
-    ));
-    conn.shutdown().await.unwrap();
-    server.await.unwrap().unwrap();
+        assert_eq!(count, 3);
+        stream.finish().await.unwrap();
+        let mut stream = client.client_stream().await.unwrap();
+        stream.send(&input).await.unwrap();
+        stream.send(&input).await.unwrap();
+        assert_eq!(stream.finish().await.unwrap().body, b"hellohello");
+        let stream = client.bidi().await.unwrap();
+        let (mut send, mut recv) = stream.split();
+        let source = input.clone();
+        let sender = tokio::spawn(async move {
+            for _ in 0..10 {
+                send.send(&source).await.unwrap();
+            }
+            send.close_send().await.unwrap();
+        });
+        let mut count = 0;
+        while let Some(message) = recv.recv().await.unwrap() {
+            assert_eq!(message, input);
+            count += 1;
+        }
+        sender.await.unwrap();
+        assert_eq!(count, 10);
+        recv.finish().await.unwrap();
+        assert!(matches!(client.r#type(&input).await,Err(drpc::Error::Remote(s)) if s.code==12));
+        assert!(matches!(
+            conn.unary("/missing", CallOptions::default(), Bytes::new()).await,
+            Err(drpc::Error::Remote(status)) if status == drpc::Status::unknown_rpc(b"/missing")
+        ));
+        conn.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await;
 }
 
 #[test]
@@ -732,59 +755,66 @@ async fn keyword_service_preserves_its_escaped_public_names() {
 
 #[tokio::test]
 async fn client_helpers_prelude_traits_and_keywords_do_not_hide_rpcs() {
-    use drpc_conformance::generated::collisions::{Payload, prelude_drpc};
-    struct Service;
-    impl prelude_drpc::Prelude for Service {
-        async fn clone_rpc(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
-            Ok(input)
+    bounded(async {
+        use drpc_conformance::generated::collisions::{Payload, prelude_drpc};
+        struct Service;
+        impl prelude_drpc::Prelude for Service {
+            async fn clone_rpc(
+                &self,
+                _: drpc::Ctx,
+                input: Payload,
+            ) -> Result<Payload, drpc::Status> {
+                Ok(input)
+            }
+            async fn r#gen(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
+                Ok(input)
+            }
+            async fn into_rpc(
+                &self,
+                _: drpc::Ctx,
+                input: Payload,
+                mut output: prelude_drpc::IntoRpcServerSend,
+            ) -> Result<(), drpc::Status> {
+                output.send(&input).await
+            }
+            async fn try_into_rpc(
+                &self,
+                _: drpc::Ctx,
+                input: Payload,
+            ) -> Result<Payload, drpc::Status> {
+                Ok(input)
+            }
         }
-        async fn r#gen(&self, _: drpc::Ctx, input: Payload) -> Result<Payload, drpc::Status> {
-            Ok(input)
-        }
-        async fn into_rpc(
-            &self,
-            _: drpc::Ctx,
-            input: Payload,
-            mut output: prelude_drpc::IntoRpcServerSend,
-        ) -> Result<(), drpc::Status> {
-            output.send(&input).await
-        }
-        async fn try_into_rpc(
-            &self,
-            _: drpc::Ctx,
-            input: Payload,
-        ) -> Result<Payload, drpc::Status> {
-            Ok(input)
-        }
-    }
-    let mut mux = drpc::Mux::new();
-    prelude_drpc::register(&mut mux, std::sync::Arc::new(Service)).unwrap();
-    let (io, peer) = tokio::io::duplex(64);
-    let server = tokio::spawn(drpc::serve_connection(
-        peer,
-        std::sync::Arc::new(mux),
-        ServerOptions::default(),
-    ));
-    let conn = drpc::Client::attach(io, ConnectionOptions::default()).unwrap();
-    let client = prelude_drpc::PreludeClient::new(conn.clone()).clone();
-    let message = Payload {
-        body: b"echo".to_vec(),
-    };
-    assert_eq!(client.clone_rpc(&message).await.unwrap(), message);
-    assert_eq!(client.r#gen(&message).await.unwrap(), message);
-    let mut replies = client.into_rpc(&message).await.unwrap();
-    assert_eq!(replies.recv().await.unwrap().as_ref(), Some(&message));
-    replies.finish().await.unwrap();
-    assert_eq!(client.try_into_rpc(&message).await.unwrap(), message);
-    assert_eq!(prelude_drpc::CLONE_RPC_RPC, "/collisions.Prelude/Clone");
-    assert_eq!(prelude_drpc::GEN_RPC, "/collisions.Prelude/Gen");
-    assert_eq!(prelude_drpc::INTO_RPC_RPC, "/collisions.Prelude/Into");
-    assert_eq!(
-        prelude_drpc::TRY_INTO_RPC_RPC,
-        "/collisions.Prelude/TryInto"
-    );
-    conn.shutdown().await.unwrap();
-    server.await.unwrap().unwrap();
+        let mut mux = drpc::Mux::new();
+        prelude_drpc::register(&mut mux, std::sync::Arc::new(Service)).unwrap();
+        let (io, peer) = tokio::io::duplex(64);
+        let server = tokio::spawn(drpc::serve_connection(
+            peer,
+            std::sync::Arc::new(mux),
+            ServerOptions::default(),
+        ));
+        let conn = drpc::Client::attach(io, ConnectionOptions::default()).unwrap();
+        let client = prelude_drpc::PreludeClient::new(conn.clone()).clone();
+        let message = Payload {
+            body: b"echo".to_vec(),
+        };
+        assert_eq!(client.clone_rpc(&message).await.unwrap(), message);
+        assert_eq!(client.r#gen(&message).await.unwrap(), message);
+        let mut replies = client.into_rpc(&message).await.unwrap();
+        assert_eq!(replies.recv().await.unwrap().as_ref(), Some(&message));
+        replies.finish().await.unwrap();
+        assert_eq!(client.try_into_rpc(&message).await.unwrap(), message);
+        assert_eq!(prelude_drpc::CLONE_RPC_RPC, "/collisions.Prelude/Clone");
+        assert_eq!(prelude_drpc::GEN_RPC, "/collisions.Prelude/Gen");
+        assert_eq!(prelude_drpc::INTO_RPC_RPC, "/collisions.Prelude/Into");
+        assert_eq!(
+            prelude_drpc::TRY_INTO_RPC_RPC,
+            "/collisions.Prelude/TryInto"
+        );
+        conn.shutdown().await.unwrap();
+        server.await.unwrap().unwrap();
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -1146,6 +1176,20 @@ async fn failed_requests_keep_the_terminal_error_while_writes_are_blocked() {
 
 #[test]
 fn failed_request_cleanup_needs_no_tokio_timer() {
+    // These runtimes deliberately have no time driver. Watch from the
+    // test thread so a broken fallback timer cannot stall the suite.
+    let (done, completion) = std::sync::mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        check_cleanup_without_timer();
+        let _ = done.send(());
+    });
+    if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) = completion.recv_timeout(WATCHDOG) {
+        panic!("timerless cleanup stalled");
+    }
+    worker.join().unwrap();
+}
+
+fn check_cleanup_without_timer() {
     use drpc::{Error, RpcStream};
     use tokio::runtime::Builder;
     for runtime in [
@@ -1253,23 +1297,26 @@ mod adapter_cleanup {
 
     #[tokio::test]
     async fn delayed_finish_does_not_hide_peer_eof() {
-        for buffered in [false, true] {
-            let (io, mut peer) = tokio::io::duplex(128);
-            let client = Client::attach(io, Default::default()).unwrap();
-            let mut stream = client.open("/rpc", Default::default()).await.unwrap();
-            stream.close_send().await.unwrap();
-            if buffered {
-                reply(&mut peer, 1, Kind::Message, b"buffered").await;
+        bounded(async {
+            for buffered in [false, true] {
+                let (io, mut peer) = tokio::io::duplex(128);
+                let client = Client::attach(io, Default::default()).unwrap();
+                let mut stream = client.open("/rpc", Default::default()).await.unwrap();
+                stream.close_send().await.unwrap();
+                if buffered {
+                    reply(&mut peer, 1, Kind::Message, b"buffered").await;
+                }
+                drop(peer);
+                assert!(matches!(stream.finish().await, Err(Error::Closed)));
+                let mut stream = DelayedFinish(stream);
+                let error = stream.send(Bytes::new()).await.unwrap_err();
+                assert!(matches!(
+                    stream.finish_failed_request(error).await,
+                    Error::Closed
+                ));
             }
-            drop(peer);
-            assert!(matches!(stream.finish().await, Err(Error::Closed)));
-            let mut stream = DelayedFinish(stream);
-            let error = stream.send(Bytes::new()).await.unwrap_err();
-            assert!(matches!(
-                stream.finish_failed_request(error).await,
-                Error::Closed
-            ));
-        }
+        })
+        .await;
     }
 }
 
