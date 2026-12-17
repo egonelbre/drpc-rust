@@ -193,16 +193,19 @@ async fn check_failed_write(request: Request, kind: Kind, stop: StopWrite) {
     let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
     let mut options = CallOptions::default();
     options.deadline = Some(Instant::now() + Duration::from_secs(2));
+    let deadline = options.deadline.unwrap();
     let client = EchoClient::new(&connection).with_options(options.clone());
     let cancel = options.cancellation.clone();
     let reject = async {
         reject_during_request(&mut peer, kind).await;
         match stop {
-            StopWrite::Disconnect => drop(peer),
+            StopWrite::Disconnect => return None,
             StopWrite::Cancel => cancel.cancel(),
             StopWrite::Shutdown => connection.shutdown().await.unwrap(),
             StopWrite::Deadline => {}
         }
+        // Keep the blocked write alive until the selected signal ends it.
+        Some(peer)
     };
     let call = async {
         match request {
@@ -223,9 +226,14 @@ async fn check_failed_write(request: Request, kind: Kind, stop: StopWrite) {
                 .map(drop),
         }
     };
-    let (result, ()) = timeout(Duration::from_secs(3), async { tokio::join!(call, reject) })
+    let (result, _peer) = timeout(Duration::from_secs(3), async { tokio::join!(call, reject) })
         .await
         .unwrap();
+    assert_eq!(
+        Instant::now() >= deadline,
+        matches!(stop, StopWrite::Deadline),
+        "{request:?} {kind:?} {stop:?}"
+    );
     let error = result.unwrap_err();
     assert!(
         matches!((kind, &error), (Kind::Cancel, drpc::Error::Cancelled))
@@ -338,11 +346,15 @@ async fn upload_preserves_failure_after_peer_half_close() {
         );
         if matches!(stop, Stop::PeerCancel) {
             assert!(connection.is_idle());
-            let mut next = connection
-                .open("/again", CallOptions::default())
-                .await
-                .unwrap();
-            next.close().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(1), async {
+                let mut next = connection
+                    .open("/again", CallOptions::default())
+                    .await
+                    .unwrap();
+                next.close().await.unwrap();
+            })
+            .await
+            .expect("reuse after peer cancel stalled");
         } else {
             assert!(connection.is_closed(), "{stop:?}");
         }
@@ -379,17 +391,16 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
     let (io, mut peer) = tokio::io::duplex(128);
     let connection = Client::attach(io, ConnectionOptions::default()).unwrap();
     let client = EchoClient::new(HalfClosed(connection.clone()));
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        client.server_stream(&Payload::default()),
-    )
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        let result = client.server_stream(&Payload::default()).await;
+        assert!(matches!(result, Err(drpc::Error::SendClosed)));
+        assert!(connection.is_idle());
+        for kind in [Kind::Invoke, Kind::CloseSend, Kind::Close] {
+            expect_packet(&mut peer, kind).await;
+        }
+    })
     .await
-    .expect("download waited for the silent peer");
-    assert!(matches!(result, Err(drpc::Error::SendClosed)));
-    assert!(connection.is_idle());
-    for kind in [Kind::Invoke, Kind::CloseSend, Kind::Close] {
-        expect_packet(&mut peer, kind).await;
-    }
+    .expect("download or expected close packet stalled");
 }
 
 #[tokio::test(start_paused = true)]
