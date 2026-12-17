@@ -75,6 +75,9 @@ where
         if self.is_closed() {
             return Err(Error::Closed);
         }
+        if options.deadline.is_some_and(|at| !crate::timer_fits(at)) {
+            return Err(Error::Configuration("deadline exceeds clock range"));
+        }
         let check_call = || {
             if options.cancellation.is_cancelled() {
                 return Err(Error::Cancelled);

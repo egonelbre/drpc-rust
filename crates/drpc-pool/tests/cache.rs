@@ -86,24 +86,41 @@ async fn disabled_cache_and_final_owner_drop_abort_connections() {
 }
 
 #[test]
-fn expiration_requires_runtime_and_rejects_overflow() {
+fn expiration_requires_runtime() {
     assert!(Pool::<u8>::new(Options::default()).is_ok());
-    assert!(
-        Pool::<u8>::new({
-            let mut options = Options::default();
-            options.expiration = Some(Duration::from_secs(1));
-            options
-        })
-        .is_err()
-    );
-    assert!(
-        Pool::<u8>::new({
-            let mut options = Options::default();
-            options.expiration = Some(Duration::MAX);
-            options
-        })
-        .is_err()
-    );
+    let mut options = Options::default();
+    options.expiration = Some(Duration::from_secs(1));
+    assert!(matches!(
+        Pool::<u8>::new(options),
+        Err(drpc::Error::Configuration("pool expiration requires Tokio"))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn expiration_leaves_room_for_timer_rounding() {
+    // Find the clock boundary without assuming a platform-specific range.
+    let now = tokio::time::Instant::now();
+    let mut last = Duration::ZERO;
+    let mut step = Duration::MAX;
+    while !step.is_zero() {
+        if let Some(next) = last.checked_add(step)
+            && now.checked_add(next).is_some()
+        {
+            last = next;
+        }
+        step /= 2;
+    }
+    for duration in [Duration::MAX, last] {
+        let mut options = Options::default();
+        options.expiration = Some(duration);
+        assert!(
+            matches!(
+                Pool::<u8>::new(options),
+                Err(drpc::Error::Configuration("pool expiration is too large"))
+            ),
+            "{duration:?}"
+        );
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -414,4 +431,16 @@ async fn unwinding_does_not_run_key_equality_again() {
         .is_err()
     );
     assert_eq!(key.0.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn returning_from_a_thread_uses_the_pool_clock() {
+    let mut options = Options::default();
+    options.expiration = Some(Duration::from_secs(10));
+    let pool = Pool::new(options).unwrap();
+    let (a, _a) = client();
+    let lease = pool.acquire(1, |_| async { Ok(a) }).await.unwrap();
+    tokio::time::advance(Duration::from_secs(60)).await;
+    std::thread::spawn(move || drop(lease)).join().unwrap();
+    assert!(pool.take(&1).is_some());
 }

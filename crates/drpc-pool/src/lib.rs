@@ -83,9 +83,21 @@ struct Inner<K> {
     entries: Mutex<VecDeque<Entry<K>>>,
     changed: Arc<Notify>,
     timer: Mutex<Option<AbortHandle>>,
+    clock: Option<tokio::runtime::Handle>,
+}
+
+// Tokio rounds deadlines up to a millisecond before converting to ticks.
+fn timer_fits(at: Instant) -> bool {
+    at.checked_add(Duration::from_nanos(999_999)).is_some()
 }
 
 impl<K> Inner<K> {
+    fn now(&self) -> Instant {
+        // A lease can return on a thread with a different (or no) clock.
+        let _entered = self.clock.as_ref().map(tokio::runtime::Handle::enter);
+        Instant::now()
+    }
+
     // Equality runs between queue mutations, so a panic leaves the queue valid.
     fn entries(&self) -> MutexGuard<'_, VecDeque<Entry<K>>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
@@ -138,6 +150,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
         let runtime = if let Some(expiration) = options.expiration {
             Instant::now()
                 .checked_add(expiration)
+                .filter(|at| timer_fits(*at))
                 .ok_or(Error::Configuration("pool expiration is too large"))?;
             Some(
                 tokio::runtime::Handle::try_current()
@@ -151,6 +164,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
             entries: Mutex::new(VecDeque::new()),
             changed: Arc::new(Notify::new()),
             timer: Mutex::new(None),
+            clock: runtime.clone(),
         });
         if let Some(runtime) = runtime {
             // Construct here so a missing time driver fails at construction,
@@ -222,7 +236,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
     #[must_use = "use or return the checked-out connection"]
     pub fn take(&self, key: &K) -> Option<Client> {
         let mut entries = self.inner.entries();
-        let now = Instant::now();
+        let now = self.inner.now();
         let mut has_stale = false;
         // Decide what to remove before changing the queue. Equality can panic.
         let index = entries.iter_mut().position(|entry| {
@@ -279,7 +293,12 @@ impl<K: Eq + Send + 'static> Pool<K> {
         let mut entries = self.inner.entries();
         let expires = match options.expiration {
             Some(duration) => {
-                let Some(at) = Instant::now().checked_add(duration) else {
+                let Some(at) = self
+                    .inner
+                    .now()
+                    .checked_add(duration)
+                    .filter(|at| timer_fits(*at))
+                else {
                     drop(entries);
                     client.abort();
                     return;
