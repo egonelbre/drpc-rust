@@ -82,3 +82,18 @@ fn compatibility_manifest_matches_build_and_oracle_metadata() {
     assert!(manifest.release_supported_platforms.is_empty());
     assert!(root.join(manifest.deviations_document).is_file());
 }
+
+#[test]
+fn documented_http_fixture_counts_match_saved_cases() {
+    let docs = include_str!("../README.md");
+    let vectors = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("vectors");
+    for entry in std::fs::read_dir(vectors).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        if name.starts_with("http-") {
+            let count = std::fs::read_to_string(&path).unwrap().lines().count();
+            let row = format!("| `{name}` | {count} |");
+            assert!(docs.contains(&row), "expected fixture table row {row}");
+        }
+    }
+}

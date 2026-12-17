@@ -48,7 +48,7 @@ DRPC_INTEROP=required cargo test -p drpc-conformance
 | `http-metadata` | 269 | Binary metadata, duplicate keys and invalid escapes |
 | `http-framing` | 50 | Content types, binary frames and base64 output |
 | `http-status` | 117 | Twirp and grpc-web errors, including all 23 named codes |
-| `http-request` | 260 | Short reads, lengths, flags and malformed base64 |
+| `http-request` | 265 | Short reads, lengths, flags and malformed base64 |
 | `http-service` | 72 | Unary routing, metadata and errors |
 | `http-stream` | 36 | Zero, one and three replies followed by success or error |
 | `http-typed` | 36 | Generated protobuf and JSON unary/streaming methods |
