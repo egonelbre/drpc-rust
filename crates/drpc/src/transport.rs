@@ -30,6 +30,21 @@ fn io_failure(e: std::io::Error) -> Error {
     }
 }
 
+// Interrupted means no bytes moved. Keep the current frame and retry on
+// another poll so persistent interruptions cannot monopolize the driver.
+fn retry_interrupted<T>(
+    result: Poll<std::io::Result<T>>,
+    cx: &Context<'_>,
+) -> Poll<std::io::Result<T>> {
+    match result {
+        Poll::Ready(Err(e)) if e.kind() == std::io::ErrorKind::Interrupted => {
+            cx.waker().wake_by_ref();
+            Poll::Pending
+        }
+        other => other,
+    }
+}
+
 pub(crate) struct Transport<T> {
     io: T,
     reader: Reader,
@@ -111,7 +126,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             return Poll::Pending;
         }
         if self.writer.is_empty() {
-            return match Pin::new(&mut self.io).poll_flush(cx) {
+            return match retry_interrupted(Pin::new(&mut self.io).poll_flush(cx), cx) {
                 Poll::Pending => Poll::Pending,
                 Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
                 Poll::Ready(Ok(())) => {
@@ -145,7 +160,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         } else {
             Pin::new(&mut self.io).poll_write(cx, self.writer.remaining())
         };
-        match written {
+        match retry_interrupted(written, cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
             Poll::Ready(Ok(n)) => match self.writer.advance(n) {
@@ -180,7 +195,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         }
         if self.reader.direct() > 0 {
             let mut spare = self.reader.direct_spare();
-            return match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
+            return match retry_interrupted(
+                tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare),
+                cx,
+            ) {
                 Poll::Pending => Poll::Pending,
                 Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
                 Poll::Ready(Ok(0)) => {
@@ -198,7 +216,10 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
         // Read straight into the reader's buffer instead of copying from a
         // stack chunk, so large frames arrive in large reads.
         let mut spare = self.reader.spare();
-        match tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare) {
+        match retry_interrupted(
+            tokio_util::io::poll_read_buf(Pin::new(&mut self.io), cx, &mut spare),
+            cx,
+        ) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Err(e)) => Poll::Ready(Err(self.fail(io_failure(e)))),
             Poll::Ready(Ok(0)) => {
@@ -210,5 +231,82 @@ impl<T: AsyncRead + AsyncWrite + Unpin> Transport<T> {
             }
             Poll::Ready(Ok(n)) => Poll::Ready(Ok(ReadProgress::Progress(n))),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Client, runtime_tests::Peer};
+    use bytes::Bytes;
+    use std::{io, time::Duration};
+    use tokio::io::{DuplexStream, ReadBuf};
+
+    struct Interrupted {
+        io: DuplexStream,
+        read: bool,
+        write: bool,
+        flush: bool,
+    }
+
+    impl AsyncRead for Interrupted {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<io::Result<()>> {
+            self.read = !self.read;
+            if self.read {
+                return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+            }
+            Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+    impl AsyncWrite for Interrupted {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            if std::mem::take(&mut self.write) {
+                return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+            }
+            Pin::new(&mut self.io).poll_write(cx, buf)
+        }
+        fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            if std::mem::take(&mut self.flush) {
+                return Poll::Ready(Err(io::ErrorKind::Interrupted.into()));
+            }
+            Pin::new(&mut self.io).poll_flush(cx)
+        }
+        fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Pin::new(&mut self.io).poll_shutdown(cx)
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_transport_keeps_request_and_response_progress() {
+        tokio::time::timeout(Duration::from_secs(2), async {
+            let (io, peer) = tokio::io::duplex(128);
+            let mut peer = Peer::new(peer);
+            let client = Client::attach(
+                Interrupted {
+                    io,
+                    read: false,
+                    write: true,
+                    flush: true,
+                },
+                Default::default(),
+            )
+            .unwrap();
+            let (result, ()) = tokio::join!(
+                client.unary("/rpc", Default::default(), Bytes::from_static(b"echo")),
+                peer.echo(1)
+            );
+            assert_eq!(result.unwrap(), "echo");
+            client.shutdown().await.unwrap();
+        })
+        .await
+        .unwrap()
     }
 }
