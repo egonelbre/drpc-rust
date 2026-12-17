@@ -1,13 +1,13 @@
 use crate::{PrefixReader, Probe};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     io,
     sync::{Arc, Mutex, OnceLock, PoisonError, Weak},
     time::Duration,
 };
 use tokio::{
     io::AsyncRead,
-    sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc},
+    sync::{Notify, OwnedSemaphorePermit, Semaphore, SemaphorePermit, TryAcquireError},
     task::JoinSet,
     time::Instant,
 };
@@ -21,9 +21,9 @@ pub struct Options {
     pub queue_capacity: usize,
     /// Maximum connections `run` holds while reading their prefix, and,
     /// separately, maximum inspected connections waiting for space in each
-    /// route queue. A stalled prefix reader or a full route therefore cannot
-    /// block delivery to other routes; a route over its waiting bound drops the
-    /// new connection.
+    /// route queue. Incomplete prefixes share the inspection limit and can
+    /// delay new accepts. Full routes have independent waiting limits. A route
+    /// over its waiting limit drops the new connection.
     pub max_pending: usize,
     /// Whole inspection-and-delivery timeout for each connection.
     pub timeout: Duration,
@@ -39,20 +39,20 @@ impl Default for Options {
 }
 
 struct State<T, const N: usize> {
-    sender: mpsc::Sender<PrefixReader<T, N>>,
+    queue: Mutex<VecDeque<PrefixReader<T, N>>>,
+    slots: Semaphore,
     closed: CancellationToken,
     arrived: Notify,
-    delivery: Mutex<()>,
     waiting: Semaphore,
 }
 impl<T, const N: usize> State<T, N> {
     fn deliver(
         &self,
-        permit: mpsc::Permit<'_, PrefixReader<T, N>>,
+        permit: SemaphorePermit<'_>,
         io: PrefixReader<T, N>,
         deadline: Instant,
     ) -> io::Result<()> {
-        let _delivery = self.delivery.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut queue = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
         if self.closed.is_cancelled() {
             return Err(closed());
         }
@@ -60,13 +60,15 @@ impl<T, const N: usize> State<T, N> {
         if Instant::now() >= deadline {
             return Err(io::ErrorKind::TimedOut.into());
         }
-        permit.send(io);
+        queue.push_back(io);
+        permit.forget();
+        // Both notifications and returning a slot can run user wakers inline.
+        drop(queue);
         self.arrived.notify_waiters();
         Ok(())
     }
 }
 struct Owner<T, const N: usize> {
-    receiver: Mutex<Option<mpsc::Receiver<PrefixReader<T, N>>>>,
     state: Arc<State<T, N>>,
     router: Weak<Inner<T, N>>,
     key: Option<[u8; N]>,
@@ -74,17 +76,14 @@ struct Owner<T, const N: usize> {
 impl<T, const N: usize> Owner<T, N> {
     fn close(&self) {
         self.state.closed.cancel();
-        let delivery = self
-            .state
-            .delivery
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        let queue = self
-            .receiver
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .take();
-        drop(delivery);
+        self.state.slots.close();
+        let queue = std::mem::take(
+            &mut *self
+                .state
+                .queue
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+        );
         if let Some(router) = self.router.upgrade() {
             let mut routes = router.routes.lock().unwrap_or_else(PoisonError::into_inner);
             if routes
@@ -161,18 +160,15 @@ impl<T, const N: usize> Route<T, N> {
             tokio::pin!(notified);
             notified.as_mut().enable();
             {
-                let mut receiver = self
-                    .owner
-                    .receiver
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner);
-                if self.closed.is_cancelled() || self.owner.state.closed.is_cancelled() {
+                let state = &self.owner.state;
+                let mut queue = state.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                if self.closed.is_cancelled() || state.closed.is_cancelled() {
                     return Err(stopped());
                 }
-                match receiver.as_mut().ok_or_else(stopped)?.try_recv() {
-                    Ok(io) => return Ok(io),
-                    Err(mpsc::error::TryRecvError::Disconnected) => return Err(stopped()),
-                    Err(mpsc::error::TryRecvError::Empty) => {}
+                if let Some(io) = queue.pop_front() {
+                    drop(queue);
+                    state.slots.add_permits(1);
+                    return Ok(io);
                 }
             }
             tokio::select! {
@@ -248,16 +244,14 @@ impl<T, const N: usize> Router<T, N> {
                 error: self.inner.error.clone(),
             });
         }
-        let (sender, receiver) = mpsc::channel(self.inner.options.queue_capacity);
         let state = Arc::new(State {
-            sender,
+            slots: Semaphore::new(self.inner.options.queue_capacity),
             closed: CancellationToken::new(),
             arrived: Notify::new(),
-            delivery: Mutex::new(()),
+            queue: Mutex::new(VecDeque::new()),
             waiting: Semaphore::new(self.inner.options.max_pending),
         });
         let owner = Arc::new(Owner {
-            receiver: Mutex::new(Some(receiver)),
             state: state.clone(),
             router: Arc::downgrade(&self.inner),
             key,
@@ -333,22 +327,17 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
             };
             // A woken waiter can still hold its quota after an acceptor
             // frees another slot. Only charge dispatches that need to wait.
-            match state.sender.try_reserve() {
+            match state.slots.try_acquire() {
                 Ok(permit) => return state.deliver(permit, io, deadline),
-                Err(mpsc::error::TrySendError::Closed(_)) => return Err(closed()),
-                Err(mpsc::error::TrySendError::Full(_)) => {}
+                Err(TryAcquireError::Closed) => return Err(closed()),
+                Err(TryAcquireError::NoPermits) => {}
             }
             let _waiting = state
                 .waiting
                 .try_acquire()
                 .map_err(|_| io::Error::from(io::ErrorKind::QuotaExceeded))?;
-            tokio::select! {
-                biased;
-                _=state.closed.cancelled()=>Err(closed()),
-                permit=state.sender.reserve()=>{
-                    state.deliver(permit.map_err(|_|closed())?, io, deadline)
-                }
-            }
+            let permit = state.slots.acquire().await.map_err(|_| closed())?;
+            state.deliver(permit, io, deadline)
         };
         tokio::select! {
             biased;
@@ -506,8 +495,7 @@ mod tests {
         impl Drop for Transport {
             fn drop(&mut self) {
                 // Fail immediately instead of blocking on a recursive lock.
-                assert!(self.0.owner.state.delivery.try_lock().is_ok());
-                assert!(self.0.owner.receiver.try_lock().is_ok());
+                assert!(self.0.owner.state.queue.try_lock().is_ok());
                 self.0.close();
             }
         }
@@ -515,11 +503,12 @@ mod tests {
         let (_router, route) = Router::<Transport, 1>::new(Options::default()).unwrap();
         let state = &route.owner.state;
         state
-            .sender
-            .reserve()
-            .await
-            .unwrap()
-            .send(PrefixReader::without_prefix(Transport(route.clone())));
+            .deliver(
+                state.slots.acquire().await.unwrap(),
+                PrefixReader::without_prefix(Transport(route.clone())),
+                tokio::time::Instant::now() + Duration::from_secs(10),
+            )
+            .unwrap();
         route.close();
         assert!(route.accept().await.is_err());
     }
@@ -531,8 +520,7 @@ mod tests {
             Router::<tokio::io::DuplexStream, 1>::new(Options::default()).unwrap();
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _routes = router.inner.routes.lock().unwrap();
-            let _delivery = route.owner.state.delivery.lock().unwrap();
-            let _receiver = route.owner.receiver.lock().unwrap();
+            let _queue = route.owner.state.queue.lock().unwrap();
             panic!("poison route locks");
         }));
         let (io, mut peer) = tokio::io::duplex(8);
@@ -552,7 +540,7 @@ mod tests {
         let (_router, route) =
             Router::<tokio::io::DuplexStream, 8>::new(Options::default()).unwrap();
         let state = route.owner.state.clone();
-        let permit = state.sender.reserve().await.unwrap();
+        let permit = state.slots.acquire().await.unwrap();
         let (io, mut peer) = tokio::io::duplex(16);
         route.close();
         assert!(

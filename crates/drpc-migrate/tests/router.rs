@@ -252,3 +252,63 @@ async fn abandoned_full_queue_dispatch_drops_only_its_transport() {
         .expect("abandoned dispatch leaked a transport or delivery slot");
     }
 }
+
+#[test]
+fn route_wakeups_can_close_the_route_inline() {
+    use drpc_migrate::Route;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::{Context, Wake, Waker};
+    type T = &'static [u8];
+    struct Close(Route<T, 1>, AtomicBool);
+    impl Wake for Close {
+        fn wake(self: Arc<Self>) {
+            if self.1.swap(true, Ordering::Relaxed) {
+                return;
+            }
+            self.0.close();
+        }
+    }
+
+    for full in [false, true] {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            tokio::runtime::Builder::new_current_thread()
+                .enable_time()
+                .build()
+                .unwrap()
+                .block_on(async {
+                    let mut opts = drpc_migrate::Options::default();
+                    opts.queue_capacity = 1;
+                    let (r, d) = Router::<T, 1>::new(opts).unwrap();
+                    let w = Waker::from(Arc::new(Close(d.clone(), AtomicBool::new(false))));
+                    if full {
+                        r.dispatch(b"a").await.unwrap();
+                        let mut dispatch = std::pin::pin!(r.dispatch(b"b"));
+                        assert!(
+                            dispatch
+                                .as_mut()
+                                .poll(&mut Context::from_waker(&w))
+                                .is_pending()
+                        );
+                        d.accept().await.unwrap();
+                    } else {
+                        let mut accept = std::pin::pin!(d.accept());
+                        assert!(
+                            accept
+                                .as_mut()
+                                .poll(&mut Context::from_waker(&w))
+                                .is_pending()
+                        );
+                        r.dispatch(b"a").await.unwrap();
+                    }
+                    assert!(d.accept().await.is_err());
+                });
+            tx.send(()).unwrap();
+        });
+        rx.recv_timeout(Duration::from_secs(3))
+            .expect("route wakeup blocked in close");
+    }
+}
