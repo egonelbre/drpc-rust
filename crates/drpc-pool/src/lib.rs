@@ -85,8 +85,7 @@ struct Inner<K> {
 }
 
 impl<K> Inner<K> {
-    // A panicking `K::eq` or `K::drop` unwinds before or after a whole
-    // VecDeque operation, never inside one, so a poisoned queue is still valid.
+    // Equality runs between queue mutations, so a panic leaves the queue valid.
     fn entries(&self) -> MutexGuard<'_, VecDeque<Entry<K>>> {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -111,7 +110,8 @@ impl<K> Drop for Inner<K> {
 /// per returned connection after reaching its high-water capacity. Lookup and
 /// per-key eviction are linear in cached connections. Prefer bounded caches.
 /// A key whose equality panics propagates the panic to the caller, but leaves
-/// the cache usable.
+/// the cache usable. Equality runs under the cache lock and must not call
+/// back into this pool. Removed keys are dropped after unlocking.
 pub struct Pool<K> {
     inner: Arc<Inner<K>>,
 }
@@ -170,7 +170,10 @@ impl<K: Eq + Send + 'static> Pool<K> {
                         while let Some(entry) =
                             entries.pop_front_if(|entry| entry.expires.is_some_and(|at| at <= now))
                         {
+                            drop(entries);
                             entry.client.abort();
+                            drop(entry);
+                            entries = inner.entries();
                         }
                         entries.front().and_then(|entry| entry.expires)
                     };
@@ -217,6 +220,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// ```
     #[must_use = "use or return the checked-out connection"]
     pub fn take(&self, key: &K) -> Option<Client> {
+        let mut stale = Vec::new();
         let mut entries = self.inner.entries();
         let now = Instant::now();
         let mut index = 0;
@@ -226,15 +230,20 @@ impl<K: Eq + Send + 'static> Pool<K> {
                 index += 1;
             } else if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
                 if let Some(entry) = entries.remove(index) {
-                    entry.client.abort();
+                    stale.push(entry);
                 }
             } else if entry.client.is_idle() {
-                return entries.remove(index).map(|entry| entry.client);
+                break;
             } else {
                 index += 1;
             }
         }
-        None
+        let selected = entries.remove(index);
+        drop(entries);
+        for entry in stale {
+            entry.client.abort();
+        }
+        selected.map(|entry| entry.client)
     }
 
     /// Return a connection, evicting the oldest same-key entries first and then
@@ -252,35 +261,33 @@ impl<K: Eq + Send + 'static> Pool<K> {
             return;
         }
         let mut entries = self.inner.entries();
-        if let Some(limit) = options.key_capacity {
-            let mut count = entries.iter().filter(|entry| entry.key == key).count();
-            while count >= limit {
-                let Some(index) = entries.iter().position(|entry| entry.key == key) else {
-                    break;
-                };
-                if let Some(entry) = entries.remove(index) {
-                    entry.client.abort();
-                }
-                count -= 1;
-            }
-        }
-        if let Some(limit) = options.capacity {
-            while entries.len() >= limit {
-                let Some(entry) = entries.pop_front() else {
-                    break;
-                };
-                entry.client.abort();
-            }
-        }
         let expires = match options.expiration {
             Some(duration) => {
                 let Some(at) = Instant::now().checked_add(duration) else {
+                    drop(entries);
                     client.abort();
                     return;
                 };
                 Some(at)
             }
             None => None,
+        };
+        // One insertion can exceed either limit by at most one. Evicting a
+        // same-key entry also frees a global slot.
+        let same_key = options.key_capacity.and_then(|limit| {
+            let mut matching = entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.key == key);
+            let (first, _) = matching.next()?;
+            (1 + matching.count() >= limit).then_some(first)
+        });
+        let evicted = if let Some(index) = same_key {
+            entries.remove(index)
+        } else if options.capacity.is_some_and(|limit| entries.len() >= limit) {
+            entries.pop_front()
+        } else {
+            None
         };
         // Expirations are pushed in order, so only an empty queue moves the
         // earliest one. Removals at most wake the timer early, which rechecks.
@@ -290,8 +297,12 @@ impl<K: Eq + Send + 'static> Pool<K> {
             client,
             expires,
         });
+        drop(entries);
         if wake {
             self.inner.changed.notify_one();
+        }
+        if let Some(entry) = evicted {
+            entry.client.abort();
         }
     }
 
@@ -299,7 +310,8 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// leaves the cache usable. Checked-out connections are unaffected.
     /// No transport shutdown errors are returned: eviction uses hard abort.
     pub fn close(&self) {
-        for entry in self.inner.entries().drain(..) {
+        let entries = std::mem::take(&mut *self.inner.entries());
+        for entry in entries {
             entry.client.abort();
         }
         self.inner.changed.notify_one();

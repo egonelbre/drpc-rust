@@ -290,3 +290,47 @@ async fn concurrent_take_put_and_close_hand_each_connection_to_one_owner() {
         .count();
     assert_eq!(open, TASKS);
 }
+
+#[test]
+fn removed_keys_can_close_the_pool_on_drop() {
+    struct Key(Option<Pool<Key>>);
+    impl PartialEq for Key {
+        fn eq(&self, _: &Self) -> bool {
+            true
+        }
+    }
+    impl Eq for Key {}
+    impl Drop for Key {
+        fn drop(&mut self) {
+            if let Some(pool) = self.0.take() {
+                pool.close();
+            }
+        }
+    }
+
+    let (done, wait) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap()
+            .block_on(async {
+                let mut options = Options::default();
+                options.capacity = Some(1);
+                let pool = Pool::new(options).unwrap();
+                let (c, _peer) = client();
+                pool.put(Key(Some(pool.clone())), c);
+                let c = pool.take(&Key(None)).unwrap();
+                pool.put(Key(Some(pool.clone())), c);
+                let (next, _peer2) = client();
+                pool.put(Key(None), next.clone());
+                assert!(next.is_closed());
+                let (last, _peer3) = client();
+                pool.put(Key(Some(pool.clone())), last);
+                pool.close();
+            });
+        done.send(()).unwrap();
+    });
+    wait.recv_timeout(Duration::from_secs(3))
+        .expect("key destructor blocked in close");
+}
