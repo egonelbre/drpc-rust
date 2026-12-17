@@ -144,6 +144,7 @@ pub(super) struct Gate {
     pub(super) read_bytes: AtomicUsize,
     writes: Mutex<WriteState>,
     pub(super) blocked: tokio::sync::Notify,
+    pub(super) flushes: AtomicUsize,
     pub(super) flushed: tokio::sync::Notify,
     pub(super) dropped: AtomicBool,
 }
@@ -157,6 +158,7 @@ impl Gate {
                 waker: None,
             }),
             blocked: tokio::sync::Notify::new(),
+            flushes: AtomicUsize::new(0),
             flushed: tokio::sync::Notify::new(),
             dropped: AtomicBool::new(false),
         })
@@ -253,6 +255,7 @@ impl AsyncWrite for Gated {
         }
         let result = Pin::new(&mut self.io).poll_flush(cx);
         if matches!(result, Poll::Ready(Ok(()))) {
+            self.gate.flushes.fetch_add(1, Ordering::SeqCst);
             self.gate.flushed.notify_one();
         }
         result

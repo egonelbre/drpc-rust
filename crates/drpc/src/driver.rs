@@ -141,7 +141,7 @@ impl Opened {
 /// Unary needs no per-call command or message channels.
 pub(crate) struct Unary {
     request: Option<Bytes>,
-    close_send: bool,
+    request_flushed: bool,
     /// Taken when the first response is delivered; later ones are ignored.
     response: Option<oneshot::Sender<Result<Bytes, Error>>>,
     close: oneshot::Receiver<()>,
@@ -162,7 +162,7 @@ impl Unary {
     ) -> Self {
         Self {
             request: Some(request),
-            close_send: true,
+            request_flushed: false,
             response: Some(response),
             close,
             closing: false,
@@ -175,8 +175,7 @@ impl Unary {
         if let Some(request) = self.request.take() {
             return Some((Kind::Message, request));
         }
-        if self.close_send {
-            self.close_send = false;
+        if !self.request_flushed {
             return Some((Kind::CloseSend, Bytes::new()));
         }
         if self.response.is_none() && !self.closing {
@@ -196,7 +195,9 @@ impl Unary {
     }
     /// Record the reply a stream caller's command would have received.
     fn record(&mut self, kind: Kind, result: Result<(), Error>) {
-        if let Err(error) = result {
+        if kind == Kind::CloseSend && result.is_ok() {
+            self.request_flushed = true;
+        } else if let Err(error) = result {
             match kind {
                 Kind::Message | Kind::CloseSend => {
                     self.send_error.get_or_insert(error);
@@ -209,11 +210,11 @@ impl Unary {
         }
     }
     /// A peer status takes precedence over a failed send. If the call
-    /// ended before taking the request, report a send error.
+    /// ended before CloseSend flushed, the request is incomplete.
     fn finish(self, state: &CallState) {
         let send_error = self
             .send_error
-            .or_else(|| self.request.is_some().then(|| state.send_error()))
+            .or_else(|| (!self.request_flushed).then(|| state.error()))
             .map(|error| state.request_error(error));
         if let Some(reply) = self.response {
             let error = send_error.unwrap_or_else(|| match state.receive_end.get() {
@@ -828,14 +829,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             {
                 active.reply(pending, Err(reason.clone()));
             }
-            if let Some(reason) = cancel {
-                // Grace can let the final request frame flush successfully.
-                // Cancel still replaces the unary call's unsent CloseSend.
-                if let Call::Unary(unary) = &mut active.call
-                    && unary.close_send
-                {
-                    unary.record(Kind::CloseSend, Err(reason.clone()));
-                }
+            if cancel.is_some() {
                 let packet = active.packet(Kind::Cancel, Bytes::new())?;
                 self.transport
                     .as_mut()
@@ -944,6 +938,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 // Grace lets the writer reach a frame boundary. It must not
                 // let a later message or half-close decide the call result.
                 active.terminate(Err(reason.clone()));
+                // Grace can finish a partial CloseSend or fail with another
+                // error. Neither changes why we stopped the request.
+                if let Call::Unary(unary) = &mut active.call
+                    && !unary.request_flushed
+                {
+                    unary.send_error.get_or_insert(reason.clone());
+                }
                 active.soft_cancel = Some(SoftCancel {
                     reason,
                     deadline: timer,

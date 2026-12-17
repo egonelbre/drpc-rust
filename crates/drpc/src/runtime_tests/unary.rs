@@ -757,51 +757,126 @@ async fn unary_reports_cancellation_that_cuts_its_request_short() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn early_response_cannot_hide_cancellation_before_close_send() {
+async fn unary_cancellation_wins_until_close_send_flushes() {
     let _hang = hang_guard();
     for deadline in [false, true] {
-        let gate = Gate::new();
-        gate.allow(6 + 4); // Invoke and the request header, but no payload yet.
-        let (io, peer) = tokio::io::duplex(128);
-        let client = Client::attach(
-            Gated {
-                io,
-                gate: gate.clone(),
-            },
-            ConnectionOptions {
-                soft_cancel: true,
-                soft_cancel_grace: Duration::from_secs(2),
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut peer = Peer::new(peer);
-        let options = CallOptions {
-            deadline: deadline.then(|| tokio::time::Instant::now() + Duration::from_millis(10)),
-            ..Default::default()
-        };
-        let cancel = options.cancellation.clone();
-        let call = tokio::spawn(async move { client.unary("/s", options, "hello".into()).await });
+        for extra in [0, 6] {
+            for (early_reply, disconnect) in [(true, false), (true, true), (false, true)] {
+                let gate = Gate::new();
+                // Stop inside Message, or inside CloseSend.
+                gate.allow(6 + 4 + extra);
+                let (io, peer) = tokio::io::duplex(128);
+                let client = Client::attach(
+                    Gated {
+                        io,
+                        gate: gate.clone(),
+                    },
+                    ConnectionOptions {
+                        soft_cancel: true,
+                        soft_cancel_grace: Duration::from_secs(2),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+                let mut peer = Peer::new(peer);
+                let options = CallOptions {
+                    deadline: deadline
+                        .then(|| tokio::time::Instant::now() + Duration::from_millis(10)),
+                    ..Default::default()
+                };
+                let cancel = options.cancellation.clone();
+                let calling = client.clone();
+                let call =
+                    tokio::spawn(async move { calling.unary("/s", options, "hello".into()).await });
+                gate.blocked.notified().await;
+
+                assert_eq!(peer.recv().await.kind, Kind::Invoke);
+                if early_reply {
+                    peer.send(1, 1, Kind::Message, "ok").await;
+                }
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                if early_reply {
+                    assert_eq!(gate.read_bytes.load(Ordering::SeqCst), 6);
+                }
+
+                if !deadline {
+                    cancel.cancel();
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                if disconnect {
+                    drop(peer);
+                    assert!(client.wait_idle().await.is_err());
+                } else {
+                    gate.allow(usize::MAX);
+                    assert_eq!(peer.recv().await.kind, Kind::Message);
+                    if extra > 0 {
+                        assert_eq!(peer.recv().await.kind, Kind::CloseSend);
+                    }
+                    assert_eq!(peer.recv().await.kind, Kind::Cancel);
+                    client.wait_idle().await.unwrap();
+                }
+                let result = call.await.unwrap();
+                assert!(
+                    matches!(
+                        (deadline, &result),
+                        (true, Err(Error::Deadline)) | (false, Err(Error::Cancelled))
+                    ),
+                    "{result:?}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn hard_cancel_between_request_flush_and_close_send_discards_early_response() {
+    let _hang = hang_guard();
+    // Cancel from the pending read following the request flush. There is
+    // no pending write to fail and the caller already has its response.
+    struct CancelAfterFlush {
+        io: tokio::io::ReadHalf<Gated>,
+        gate: Arc<Gate>,
+        cancel: Cancellation,
+    }
+    impl AsyncRead for CancelAfterFlush {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.gate.flushes.load(Ordering::SeqCst) == 2 {
+                self.cancel.cancel();
+            }
+            Pin::new(&mut self.io).poll_read(cx, buf)
+        }
+    }
+
+    let (io, peer) = tokio::io::duplex(128);
+    let gate = Gate::new();
+    gate.allow(6);
+    let options = CallOptions::default();
+    let (reader, writer) = tokio::io::split(Gated {
+        io,
+        gate: gate.clone(),
+    });
+    let io = tokio::io::join(
+        CancelAfterFlush {
+            io: reader,
+            gate: gate.clone(),
+            cancel: options.cancellation.clone(),
+        },
+        writer,
+    );
+    let client = Client::attach(io, ConnectionOptions::default()).unwrap();
+    let mut peer = Peer::new(peer);
+    let (reply, ()) = tokio::join!(client.unary("/s", options, "x".into()), async {
         gate.blocked.notified().await;
         assert_eq!(peer.recv().await.kind, Kind::Invoke);
         peer.send(1, 1, Kind::Message, "ok").await;
         tokio::time::sleep(Duration::from_millis(1)).await;
-        assert_eq!(gate.read_bytes.load(Ordering::SeqCst), 6);
-
-        if !deadline {
-            cancel.cancel();
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
         gate.allow(usize::MAX);
         assert_eq!(peer.recv().await.kind, Kind::Message);
-        assert_eq!(peer.recv().await.kind, Kind::Cancel);
-        let result = call.await.unwrap();
-        assert!(
-            matches!(
-                (deadline, &result),
-                (true, Err(Error::Deadline)) | (false, Err(Error::Cancelled))
-            ),
-            "{result:?}"
-        );
-    }
+    });
+    assert!(matches!(reply, Err(Error::Cancelled)), "{reply:?}");
+    assert!(client.is_closed());
 }
