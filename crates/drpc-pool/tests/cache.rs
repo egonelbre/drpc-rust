@@ -372,3 +372,46 @@ async fn stale_lookup_only_visits_the_original_entries_once() {
         assert!(pool.take(&Key(false, None)).is_some());
     }
 }
+
+#[tokio::test]
+async fn unwinding_does_not_run_key_equality_again() {
+    use std::{
+        panic::{AssertUnwindSafe, catch_unwind},
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+    #[derive(Clone)]
+    struct Key(Arc<AtomicUsize>);
+    impl PartialEq for Key {
+        fn eq(&self, _: &Self) -> bool {
+            // Count a second invocation without aborting the test process.
+            if self.0.fetch_add(1, Ordering::SeqCst) == 0 {
+                panic!("equality failed");
+            }
+            false
+        }
+    }
+    impl Eq for Key {}
+
+    let mut options = Options::default();
+    options.key_capacity = Some(2);
+    let pool = Pool::new(options).unwrap();
+    let key = Key(Arc::new(AtomicUsize::new(0)));
+    let (a, _a) = client();
+    let (b, _b) = client();
+    let lease = pool
+        .acquire(key.clone(), |_| async { Ok(a) })
+        .await
+        .unwrap();
+    pool.put(key.clone(), b);
+    assert!(
+        catch_unwind(AssertUnwindSafe(|| {
+            let _held = lease;
+            pool.take(&key)
+        }))
+        .is_err()
+    );
+    assert_eq!(key.0.load(Ordering::SeqCst), 1);
+}

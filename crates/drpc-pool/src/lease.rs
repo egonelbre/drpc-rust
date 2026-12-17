@@ -4,6 +4,8 @@ use std::future::Future;
 use tokio::runtime::Handle;
 
 /// An exclusively checked-out connection, returned automatically on drop.
+/// During panic unwinding the connection is discarded to avoid invoking
+/// potentially panicking key comparisons again.
 ///
 /// Pass [`Self::client`] directly to a generated client's constructor.
 /// Active calls keep the connection out of the cache until they finish,
@@ -95,6 +97,9 @@ impl<K: Eq + Send + 'static> Drop for Lease<K> {
         let Some((key, client)) = self.value.take() else {
             return;
         };
+        if std::thread::panicking() {
+            return;
+        }
         if client.is_idle() || client.is_closed() {
             self.pool.put(key, client);
         } else {
