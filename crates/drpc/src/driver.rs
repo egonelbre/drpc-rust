@@ -512,6 +512,20 @@ pub(crate) struct Driver<T> {
     server: Option<Server>,
 }
 impl<T> Driver<T> {
+    fn reject_queued(&mut self, reason: Error) {
+        self.opens.close();
+        // The driver publishes its reason before taking this barrier. A caller
+        // with a reserved slot has either sent its open or will see the reason.
+        drop(
+            self.control
+                .open_gate
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        while let Ok(open) = self.opens.try_recv() {
+            open.reply.fail(self.control.rejection(reason.clone()));
+        }
+    }
     fn stop_reason(&self, reason: Error) -> Error {
         if self.shutdown_deadline.is_some() {
             Error::Shutdown
@@ -574,27 +588,22 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         let reason = self
             .control
             .reason
-            .get_or_init(|| result.err().unwrap_or(Error::Closed));
+            .get_or_init(|| result.err().unwrap_or(Error::Closed))
+            .clone();
         // Idle, orderly closure gives wrappers such as TLS a chance to send
         // close_notify. Do not extend an existing shutdown deadline, and never
         // flush a failed or cancelled active stream through this path.
-        if self.active.is_none()
-            && matches!(reason, Error::Closed | Error::Shutdown)
-            && let Some(transport) = &mut self.transport
-        {
+        if self.active.is_none() && matches!(reason, Error::Closed | Error::Shutdown) {
             let deadline = self.shutdown_deadline.as_ref().map_or_else(
                 || Instant::now() + self.options.shutdown_grace,
                 |timer| timer.future.deadline(),
             );
-            // Ordinary EOF bypasses graceful draining. Reject queued calls
-            // before closing the transport. Draining may yield to Tokio
-            // even when the transport itself needs no timer.
             if self.shutdown_deadline.is_none() {
-                self.opens.close();
-                while let Some(open) = self.opens.recv().await {
-                    open.reply.fail(reason.clone());
-                }
+                self.reject_queued(reason);
             }
+            let Some(transport) = &mut self.transport else {
+                return;
+            };
             // A plain transport can close synchronously on peer EOF.
             // Construct a timer only if shutdown needs to wait. Poll the
             // timer even if shutdown consumes the entire cooperative budget.
@@ -1298,7 +1307,7 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             Role::Server,
             Call::Stream(io),
         )?;
-        let draining = self.shutdown_deadline.is_some();
+        let draining = self.control.draining.is_cancelled();
         let handler = tokio::spawn(async move {
             if draining {
                 Err(Status::new(0, "server shutting down"))
@@ -1346,12 +1355,7 @@ impl<T> Drop for Driver<T> {
             }
             active.finish(&mut self.options.observer);
         }
-        self.opens.close();
-        // EOF can interrupt shutdown between batches of rejected opens.
-        // Only the active call was using the failed transport.
-        while let Ok(open) = self.opens.try_recv() {
-            open.reply.fail(self.stop_reason(reason.clone()));
-        }
+        self.reject_queued(reason.clone());
         if self.started {
             emit(
                 &mut self.options.observer,

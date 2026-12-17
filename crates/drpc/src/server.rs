@@ -122,7 +122,7 @@ pub async fn serve_connection<T>(io: T, mux: Arc<Mux>, options: ServerOptions) -
 where
     T: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let control = Control::new();
+    let control = Control::new(options.shutdown.0);
     let _abort = AbortOnDrop(control.clone());
     let owner = Arc::new(Owner {
         control: control.clone(),
@@ -134,16 +134,9 @@ where
         Arc::downgrade(&owner),
         mux,
     )?;
-    let mut task = tokio::spawn(driver.run());
+    let task = tokio::spawn(driver.run());
     control.set_driver(task.abort_handle());
-    let joined = tokio::select! {
-        biased;
-        _ = options.shutdown.cancelled() => {
-            control.draining.cancel();
-            task.await
-        }
-        result = &mut task => result,
-    };
+    let joined = task.await;
     // Drop records Closed even when the driver unwinds.
     if let Err(error) = joined {
         if error.is_panic() {

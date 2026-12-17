@@ -1215,3 +1215,85 @@ async fn check_queued_shutdown(peer: PeerState) {
     }
     assert!(dropped.load(Ordering::SeqCst));
 }
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_eof_rejects_queued_opens() {
+    let _hang = hang_guard();
+    struct Eof(Arc<Mutex<Option<Client>>>);
+    impl AsyncRead for Eof {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            cx: &mut Context<'_>,
+            _: &mut tokio::io::ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            let client = self.0.lock().unwrap().take();
+            if let Some(client) = client {
+                assert!(Box::pin(client.shutdown()).as_mut().poll(cx).is_pending());
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Pending
+        }
+    }
+    let activate = Arc::new(Mutex::new(None));
+    let client = Client::attach(
+        tokio::io::join(Eof(activate.clone()), tokio::io::sink()),
+        ConnectionOptions::default(),
+    )
+    .unwrap();
+    let mut stream = client
+        .open("/active", CallOptions::default())
+        .await
+        .unwrap();
+    let mut queued = Box::pin(client.open("/queued", CallOptions::default()));
+    std::future::poll_fn(|cx| {
+        assert!(queued.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+    *activate.lock().unwrap() = Some(client.clone());
+    let _ = stream.send("x".into()).await;
+    assert!(matches!(stream.finish().await, Err(Error::Closed)));
+    assert!(matches!(client.shutdown().await, Err(Error::Closed)));
+    assert!(matches!(queued.await, Err(Error::Shutdown)));
+}
+
+#[cfg(feature = "server")]
+#[tokio::test(start_paused = true)]
+async fn shutdown_before_admission_skips_the_buffered_handler() {
+    let _hang = hang_guard();
+    #[derive(Debug)]
+    struct CancelRead(Cancellation);
+    impl observe::Observer for CancelRead {
+        fn event(&self, ev: &observe::Event<'_>) {
+            if matches!(ev, observe::Event::Read { .. }) {
+                self.0.cancel()
+            }
+        }
+    }
+    let shutdown = Cancellation::new();
+    let mut mux = Mux::new();
+    let ran = Arc::new(AtomicBool::new(false));
+    let called = ran.clone();
+    mux.register("/first", move |_, _| {
+        called.store(true, Ordering::SeqCst);
+        async { Ok(()) }
+    })
+    .unwrap();
+    let (io, peer) = tokio::io::duplex(128);
+    let mut peer = Peer::new(peer);
+    peer.send(1, 1, Kind::Invoke, "/first").await;
+    serve_connection(
+        io,
+        Arc::new(mux),
+        ServerOptions {
+            connection: ConnectionOptions {
+                observer: Some(Arc::new(CancelRead(shutdown.clone()))),
+                ..Default::default()
+            },
+            shutdown,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(!ran.load(Ordering::SeqCst));
+}

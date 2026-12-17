@@ -173,6 +173,7 @@ pub struct CallOptions {
 
 pub(crate) struct Control {
     pub draining: CancellationToken,
+    pub open_gate: std::sync::Mutex<()>,
     pub finished: CancellationToken,
     pub reason: OnceLock<Error>,
     abort: OnceLock<AbortHandle>,
@@ -180,15 +181,23 @@ pub(crate) struct Control {
     idle: tokio::sync::Notify,
 }
 impl Control {
-    pub fn new() -> Arc<Self> {
+    pub fn new(draining: CancellationToken) -> Arc<Self> {
         Arc::new(Self {
-            draining: CancellationToken::new(),
+            draining,
+            open_gate: std::sync::Mutex::new(()),
             finished: CancellationToken::new(),
             reason: OnceLock::new(),
             abort: OnceLock::new(),
             pending: std::sync::atomic::AtomicUsize::new(0),
             idle: tokio::sync::Notify::new(),
         })
+    }
+    pub fn rejection(&self, reason: Error) -> Error {
+        if self.draining.is_cancelled() {
+            Error::Shutdown
+        } else {
+            reason
+        }
     }
     pub fn set_driver(&self, handle: AbortHandle) {
         self.abort.set(handle).expect("one driver per connection");
@@ -433,7 +442,7 @@ impl Client {
         tokio::runtime::Handle::try_current()
             .map_err(|_| Error::Configuration("attach requires a Tokio runtime"))?;
         let (opens, receiver) = mpsc::channel(options.open_capacity);
-        let control = Control::new();
+        let control = Control::new(CancellationToken::new());
         let owner = Arc::new(Owner {
             control: control.clone(),
         });
@@ -515,23 +524,27 @@ impl Client {
         tokio::pin!(wait_deadline);
         let operation = async {
             let permit = self.opens.reserve().await;
-            if self.owner.control.draining.is_cancelled() {
-                return Err(Error::Shutdown);
+            let control = &self.owner.control;
+            {
+                // A permit survives Receiver::close. Serialize publication with
+                // the driver's last drain so no reply can outlive its receiver.
+                let _gate = control
+                    .open_gate
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if control.draining.is_cancelled() {
+                    return Err(Error::Shutdown);
+                }
+                if let Some(reason) = control.reason.get() {
+                    return Err(reason.clone());
+                }
+                permit.map_err(|_| Error::Closed)?.send(Open {
+                    path,
+                    options,
+                    state: state.clone(),
+                    reply,
+                });
             }
-            let permit = permit.map_err(|_| {
-                self.owner
-                    .control
-                    .reason
-                    .get()
-                    .cloned()
-                    .unwrap_or(Error::Closed)
-            })?;
-            permit.send(Open {
-                path,
-                options,
-                state: state.clone(),
-                reply,
-            });
             receive.await.map_err(|_| state.error())?
         };
         let result = tokio::select! {
