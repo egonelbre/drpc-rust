@@ -38,6 +38,13 @@ impl Default for Options {
     }
 }
 
+fn deadline(timeout: Duration) -> Option<Instant> {
+    let at = Instant::now().checked_add(timeout)?;
+    // Tokio rounds up to the end of a millisecond when registering a timer.
+    at.checked_add(Duration::from_nanos(999_999))?;
+    Some(at)
+}
+
 struct State<T, const N: usize> {
     queue: Mutex<VecDeque<PrefixReader<T, N>>>,
     slots: Semaphore,
@@ -220,7 +227,7 @@ impl<T, const N: usize> Router<T, N> {
             || options.max_pending == 0
             || options.max_pending > Semaphore::MAX_PERMITS
             || options.timeout.is_zero()
-            || Instant::now().checked_add(options.timeout).is_none()
+            || deadline(options.timeout).is_none()
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -308,12 +315,18 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
     /// At most max_pending dispatches wait on each full route; further ones
     /// fail with QuotaExceeded. Requires a Tokio runtime with time enabled.
     pub async fn dispatch(&self, io: T) -> io::Result<()> {
-        self.dispatch_with(io, None).await
+        let at = deadline(self.inner.options.timeout).ok_or(io::ErrorKind::InvalidInput)?;
+        self.dispatch_with(io, None, at).await
     }
-    async fn dispatch_with(&self, io: T, reading: Option<OwnedSemaphorePermit>) -> io::Result<()> {
-        let deadline = Instant::now()
-            .checked_add(self.inner.options.timeout)
-            .ok_or(io::ErrorKind::InvalidInput)?;
+    async fn dispatch_with(
+        &self,
+        io: T,
+        reading: Option<OwnedSemaphorePermit>,
+        deadline: Instant,
+    ) -> io::Result<()> {
+        if Instant::now() >= deadline {
+            return Err(io::ErrorKind::TimedOut.into());
+        }
         let route = async {
             let mut probe = Probe::<_, N>::new(io);
             let prefix = *probe.read_prefix().await?;
@@ -413,11 +426,15 @@ impl<const N: usize> Router<tokio::net::TcpStream, N> {
                     break Err(error);
                 }
             };
+            // Start the timeout at acceptance, before the task can queue.
+            let Some(at) = deadline(self.inner.options.timeout) else {
+                continue;
+            };
             let router = self.clone();
             tasks.spawn(async move {
                 // A bad prefix, timeout or closed route drops this
                 // connection; it must not stop unrelated routes.
-                let _ = router.dispatch_with(io, permit).await;
+                let _ = router.dispatch_with(io, permit, at).await;
             });
         };
         self.close();
@@ -500,6 +517,40 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             PermissionDenied
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn dispatch_time_includes_the_delay_before_the_first_poll() {
+        let (router, _default) = Router::<_, 1>::new(Options::default()).unwrap();
+        let dispatch = router.dispatch_with(
+            b"x".as_slice(),
+            None,
+            deadline(Options::default().timeout).unwrap(),
+        );
+        tokio::time::advance(Options::default().timeout).await;
+        assert_eq!(dispatch.await.unwrap_err().kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn router_reserves_room_for_timer_rounding() {
+        let now = Instant::now();
+        let mut low = Duration::ZERO;
+        let mut high = Duration::MAX;
+        while high - low > Duration::from_nanos(1) {
+            let mid = low + (high - low) / 2;
+            if now.checked_add(mid).is_some() {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        let options = Options {
+            timeout: low,
+            ..Default::default()
+        };
+        assert!(
+            matches!(Router::<(), 1>::new(options), Err(e) if e.kind() == io::ErrorKind::InvalidInput)
         );
     }
 
