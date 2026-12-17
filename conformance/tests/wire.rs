@@ -54,6 +54,12 @@ fn encoded(packet: Packet, split: usize) -> Vec<u8> {
     }
     out
 }
+#[tokio::test]
+async fn wire_fixture_matches_go_encoder() {
+    assert_eq!(vectors().count(), 512);
+    support::oracle::check_oracle("vectors", include_bytes!("../vectors/wire.jsonl")).await;
+}
+
 #[test]
 fn go_golden_vectors_decode_with_every_chunk_size() {
     for v in vectors() {
@@ -178,11 +184,10 @@ fn status_and_strict_metadata_match_go() {
     map.insert(Bytes::from_static(b"a"), Bytes::from_static(b"b"));
     map.insert(Bytes::from_static(b"\xff"), Bytes::from_static(b"\0\xfe"));
     let valid = metadata::encode(&map).unwrap();
-    let mut cases = vec![
-        vec![],
-        valid.to_vec(),
-        [valid.as_ref(), valid.as_ref()].concat(),
-    ];
+    map.insert(Bytes::from_static(b"\xff"), Bytes::from_static(b"\xfe\0"));
+    let duplicate = [valid.as_ref(), &metadata::encode(&map).unwrap()].concat();
+    assert_eq!(metadata::decode(&duplicate, duplicate.len()).unwrap(), map);
+    let mut cases = vec![vec![], valid.to_vec(), duplicate];
     for cut in 1..valid.len() {
         cases.push(valid[..cut].to_vec());
     }
@@ -212,6 +217,14 @@ fn status_and_strict_metadata_match_go() {
         }
     }
 }
+fn go_packets(result: &Value) -> Vec<Packet> {
+    let packets: Vec<Expected> = result
+        .get("packets")
+        .map(|value| serde_json::from_value(value.clone()).unwrap())
+        .unwrap_or_default();
+    packets.iter().map(Expected::packet).collect()
+}
+
 #[test]
 fn malformed_corpus_matches_go_except_documented_strictness() {
     let Some(mut oracle) = Oracle::open() else {
@@ -230,9 +243,10 @@ fn malformed_corpus_matches_go_except_documented_strictness() {
         let mut reader = Reader::new(Limits::default()).unwrap();
         reader.feed(&input).unwrap();
         let mut error = false;
+        let mut packets = vec![];
         loop {
             match reader.next_packet() {
-                Ok(Some(_)) => {}
+                Ok(Some(packet)) => packets.push(packet),
                 Ok(None) => break,
                 Err(_) => {
                     error = true;
@@ -240,6 +254,7 @@ fn malformed_corpus_matches_go_except_documented_strictness() {
                 }
             }
         }
+        assert_eq!(packets, go_packets(&result), "{}", hex(&input));
         assert_eq!(
             error,
             result["error"].as_bool().unwrap_or(false),
@@ -265,7 +280,7 @@ fn extreme_ids_at_limit_and_overlong_headers_have_explicit_policy() {
                 control: false,
                 data: vec![42; size].into(),
             };
-            let bytes = encoded(packet, 8192);
+            let bytes = encoded(packet.clone(), 8192);
             for chunk in [1, 4096, 8192] {
                 let go =
                     oracle.query(json!({"op":"read","wire":hex(&bytes),"cap":4096,"chunk":chunk}));
@@ -276,11 +291,20 @@ fn extreme_ids_at_limit_and_overlong_headers_have_explicit_policy() {
                 })
                 .unwrap();
                 let mut error = false;
+                let mut packets = Vec::new();
                 for part in bytes.chunks(chunk) {
-                    if rust.feed(part).is_err() || rust.next_packet().is_err() {
-                        error = true;
-                        break;
+                    match rust.feed(part).and_then(|()| rust.next_packet()) {
+                        Ok(Some(packet)) => packets.push(packet),
+                        Ok(None) => {}
+                        Err(_) => {
+                            error = true;
+                            break;
+                        }
                     }
+                }
+                assert_eq!(packets, go_packets(&go));
+                if size == 4096 {
+                    assert_eq!(packets, std::slice::from_ref(&packet));
                 }
                 assert_eq!(error, size > 4096);
                 assert_eq!(go["error"].as_bool().unwrap_or(false), size > 4096);
@@ -346,5 +370,51 @@ fn unknown_rpc_quoting_matches_go_for_every_unicode_scalar_and_raw_bytes() {
             .filter_map(char::from_u32)
             .collect();
         check(path.as_bytes());
+    }
+}
+
+#[test]
+fn go_counts_coalesced_bytes_against_the_current_frame_limit() {
+    let Some(mut oracle) = Oracle::open() else {
+        return;
+    };
+    let packet = |message, size| Packet {
+        id: Id { stream: 1, message },
+        kind: Kind::Message,
+        control: false,
+        data: vec![42; size].into(),
+    };
+    let expected = [packet(1, 4096), packet(2, 64)];
+    let bytes = [
+        encoded(expected[0].clone(), 4096),
+        encoded(expected[1].clone(), 4096),
+    ]
+    .concat();
+    for chunk in [1, 4096] {
+        let go = oracle.query(json!({"op":"read","wire":hex(&bytes),"cap":4096,"chunk":chunk}));
+        assert_eq!(go["error"].as_bool().unwrap_or(false), chunk == 4096);
+        if chunk == 1 {
+            assert_eq!(go_packets(&go), expected);
+        }
+        let mut reader = Reader::new(Limits {
+            max_frame: 4096,
+            max_packet: 4096,
+            max_buffer: 4127,
+        })
+        .unwrap();
+        let mut packets = vec![];
+        for part in bytes.chunks(chunk) {
+            let mut input = part;
+            while !input.is_empty() {
+                let n = reader.available().min(input.len());
+                assert_ne!(n, 0);
+                reader.feed(&input[..n]).unwrap();
+                input = &input[n..];
+                while let Some(p) = reader.next_packet().unwrap() {
+                    packets.push(p);
+                }
+            }
+        }
+        assert_eq!(packets, expected);
     }
 }

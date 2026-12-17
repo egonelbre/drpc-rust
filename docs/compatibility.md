@@ -63,7 +63,7 @@ rather than wait only for peer cancellation.
 
 ## Wire parsing
 
-Canonical wire output matches Go. The following malformed-input cases differ:
+Canonical wire output matches Go. The readers differ in these cases:
 
 - Maximum frame overhead is 31 bytes for three full-width varints and a header.
   Go's buffer guard uses 28 bytes.
@@ -72,8 +72,10 @@ Canonical wire output matches Go. The following malformed-input cases differ:
 - Rust does not wrap the minimum message ID after `u64::MAX`. It accepts a new
   stream but rejects replay on the exhausted stream. Go wraps to zero.
 - Rust checks advertised frame lengths before reading the body and caps input
-  allocation. Go checks after appending, so read chunking can change which
-  malformed streams it accepts.
+  allocation. Go checks its entire read buffer before parsing. This can
+  reject valid packets when a read includes bytes from the next frame.
+  With a 4096-byte limit, two frames carrying 4096 and 64 bytes pass with
+  one-byte reads but fail in Go with 4096-byte reads.
 
 Metadata decoding uses the last value for duplicate keys. Encoding sorts keys;
 Go's randomized map order has the same meaning. Status messages stay as bytes,
