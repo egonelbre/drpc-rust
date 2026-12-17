@@ -44,6 +44,18 @@ impl<K: Eq + Clone + Send + 'static> Pool<K> {
 }
 
 impl<K: Eq + Send + 'static> Lease<K> {
+    // Move the client out before spawning the monitor. Runtime shutdown
+    // drops the monitor even if it has never run, bypassing Lease::drop.
+    pub(crate) fn into_return(mut self) -> impl Future<Output = ()> {
+        let (key, client) = self.value.take().expect("monitor takes a live lease");
+        let pool = self.pool.clone();
+        async move {
+            if client.wait_idle().await.is_ok() {
+                pool.put(key, client);
+            }
+        }
+    }
+
     /// Borrow the checked-out client. A generated client constructed with
     /// `EchoClient::new(lease.client())` and its clones borrow the lease.
     /// Cloning the raw [`Client`] bypasses that check. Stop using any raw

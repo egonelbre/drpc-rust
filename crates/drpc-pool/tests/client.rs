@@ -160,6 +160,12 @@ async fn check_dial_cleanup() {
 
 #[test]
 fn finish_reports_the_call_result_after_the_opening_runtime_shuts_down() {
+    for idle in [false, true] {
+        finish_after_shutdown(idle);
+    }
+}
+
+fn finish_after_shutdown(idle: bool) {
     let main = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
@@ -192,6 +198,15 @@ fn finish_reports_the_call_result_after_the_opening_runtime_shuts_down() {
             .await
             .unwrap()
     });
+    if idle {
+        main.block_on(async {
+            stream.close_send().await.unwrap();
+            tokio::time::timeout(Duration::from_secs(5), connection.wait_idle())
+                .await
+                .unwrap()
+                .unwrap();
+        });
+    }
     // Dropping the runtime drops the monitor task that would return the connection.
     drop(opener);
     main.block_on(async {

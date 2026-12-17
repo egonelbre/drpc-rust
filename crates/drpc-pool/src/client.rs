@@ -154,8 +154,9 @@ where
         let lease = self.acquire(&options).await?;
         let stream = lease.client().open(path, options).await?;
         let (returned, receiver) = tokio::sync::watch::channel(false);
+        let release = lease.into_return();
         tokio::spawn(async move {
-            let _ = lease.release().await;
+            release.await;
             let _ = returned.send(true);
         });
         Ok(PooledStream::new(stream, receiver))
