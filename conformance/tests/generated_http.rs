@@ -329,23 +329,8 @@ fn assert_typed_output(v: &Vector, actual: &[u8]) {
 #[tokio::test]
 async fn generated_http_matches_pinned_go_typed_service() {
     let cases = typed_cases(include_str!("../vectors/http-typed.jsonl"));
-    if let Some(binary) = support::oracle::oracle() {
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(30),
-            tokio::process::Command::new(binary)
-                .arg("http-typed")
-                .kill_on_drop(true)
-                .output(),
-        )
-        .await
-        .expect("Go http-typed timed out")
-        .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-        let live = typed_cases(std::str::from_utf8(&output.stdout).unwrap());
+    if let Some(output) = support::oracle::oracle_output("http-typed").await {
+        let live = typed_cases(std::str::from_utf8(&output).unwrap());
         for (v, go) in cases.iter().zip(live) {
             assert_eq!(go.content_type, v.content_type);
             assert_eq!(go.path, v.path);

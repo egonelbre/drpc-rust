@@ -27,8 +27,8 @@ pub fn oracle() -> Option<PathBuf> {
     Some(binary)
 }
 
-pub async fn check_oracle(mode: &str, expected: &[u8]) {
-    let Some(binary) = oracle() else { return };
+pub async fn oracle_output(mode: &str) -> Option<Vec<u8>> {
+    let binary = oracle()?;
     let output = tokio::time::timeout(
         Duration::from_secs(30),
         tokio::process::Command::new(binary)
@@ -44,8 +44,15 @@ pub async fn check_oracle(mode: &str, expected: &[u8]) {
         "{mode}: {}",
         String::from_utf8_lossy(&output.stderr)
     );
+    Some(output.stdout)
+}
+
+pub async fn check_oracle(mode: &str, expected: &[u8]) {
+    let Some(output) = oracle_output(mode).await else {
+        return;
+    };
     assert_eq!(
-        output.stdout, expected,
+        output, expected,
         "Go {mode} fixtures changed; review before regenerating"
     );
 }
