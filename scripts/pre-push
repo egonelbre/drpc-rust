@@ -3,20 +3,21 @@
 set -euo pipefail
 
 check_commit() (
-    # Keep builds warm but isolate the source and Go oracle from local edits.
-    export CARGO_TARGET_DIR="$PWD/target"
     source=${DRPC_GO_SOURCE:-../drpc}
     if [[ $source != /* ]]; then source="$PWD/$source"; fi
     export DRPC_GO_SOURCE="$source"
 
     stage=$(mktemp -d "${TMPDIR:-/tmp}/drpc-push.XXXXXXXX")
     trap 'rm -rf "$stage"' EXIT
-    # Give sources fresh mtimes even when pushing an older commit.
-    git archive "$1" | tar -xmf - -C "$stage"
+    git archive "$1" | tar -xf - -C "$stage"
     # Git sets repository variables for hooks. The Go checkout is a
     # separate repository and must resolve the pin in its own object store.
     unset $(git rev-parse --local-env-vars)
     cd "$stage"
+    # Cargo can reuse an archived test binary for older worktree sources.
+    # Keep each tip's build products private, including concurrent pushes.
+    export CARGO_TARGET_DIR="$PWD/target"
+    unset CARGO_BUILD_BUILD_DIR
     if [[ ! -x scripts/check.sh || ! -x scripts/soak.sh ]]; then
         echo "Cannot verify $1 on macOS. This commit lacks the executable check or soak script." >&2
         exit 1
@@ -29,7 +30,15 @@ check_commit() (
 checked=" "
 while read -r local_ref oid remote_ref remote_oid; do
     if [[ $oid =~ ^0+$ ]]; then continue; fi
-    commit=$(git rev-parse --verify "$oid^{commit}")
+    case "$remote_ref" in
+        refs/heads/*) commit=$(git rev-parse --verify "$oid^{commit}") ;;
+        refs/tags/*)
+            commit=$(git rev-parse --verify "$oid^{}")
+            type=$(git cat-file -t "$commit")
+            if [[ $type != commit ]]; then continue; fi
+            ;;
+        *) continue ;;
+    esac
     if [[ $checked == *" $commit "* ]]; then continue; fi
     echo "Running macOS checks for $local_ref ($commit)" >&2
     check_commit "$commit" </dev/null >&2

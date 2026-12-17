@@ -61,9 +61,11 @@ install -m 755 scripts/pre-push "$(git rev-parse --git-path hooks/pre-push)"
 Keep a Go DRPC checkout containing the pinned revision at `../drpc` or set
 `DRPC_GO_SOURCE` to its path. The hook runs `scripts/check.sh` and
 `scripts/soak.sh` from a temporary copy of each distinct outgoing commit
-at a branch or tag tip. Uncommitted edits stay out of the checks. Deleting a
-ref requires no tests. A failed check blocks the push, as does a tip that
-predates the two scripts.
+at a branch or tag tip. Each copy builds in its own temporary Cargo target
+directory so local edits and concurrent pushes cannot share test binaries.
+The hook skips deletions, tags pointing to trees or blobs, and other refs
+such as Git notes. A failed check blocks the push, as does a commit tip
+that predates the two scripts.
 
 Allow several minutes for the workspace checks, 20 lifecycle repetitions,
 million-call stress test and TCP resource checks. To run them directly, use
