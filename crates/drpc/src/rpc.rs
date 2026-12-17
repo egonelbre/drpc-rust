@@ -90,6 +90,7 @@ pub trait RpcStream: RpcSend + RpcRecv {
             let terminal = prior.or_else(|| result.filter(|e| !matches!(e, Error::Closed)));
             match (error, terminal) {
                 (Error::SendClosed, Some(reason)) => reason,
+                (error @ Error::Configuration(_), _) => error,
                 (error, terminal) => error.prefer_peer(terminal.as_ref()),
             }
         }

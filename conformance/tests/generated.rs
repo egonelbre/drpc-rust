@@ -474,19 +474,37 @@ async fn server_stream_closes_a_half_closed_adapter_before_waiting() {
 
 #[tokio::test(start_paused = true)]
 async fn server_stream_returns_local_send_errors_without_waiting_for_a_reply() {
-    let (io, _peer) = tokio::io::duplex(128);
-    let mut options = ConnectionOptions::default();
-    options.max_frame_size = 128;
-    options.max_message_size = 128;
-    let client = EchoClient::new(Client::attach(io, options).unwrap());
-    let input = Payload { body: vec![0; 256] };
-    let result = tokio::time::timeout(
-        std::time::Duration::from_secs(1),
-        client.server_stream(&input),
-    )
-    .await
-    .unwrap();
-    assert!(matches!(result, Err(drpc::Error::Configuration(_))));
+    use drpc::{Error, RpcConnection};
+    async fn reject<C: RpcConnection>(connection: C) {
+        let client = EchoClient::new(connection);
+        let input = Payload { body: vec![0; 256] };
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            client.server_stream(&input),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(result, Err(Error::Configuration(_))));
+    }
+    for pooled in [false, true] {
+        let (io, mut peer) = tokio::io::duplex(128);
+        let mut options = ConnectionOptions::default();
+        options.max_frame_size = 128;
+        options.max_message_size = 128;
+        let connection = Client::attach(io, options).unwrap();
+        if pooled {
+            let pool = drpc_pool::Pool::new(Default::default()).unwrap();
+            reject(pool.get("test", |_| std::future::ready(Ok(connection.clone())))).await;
+            assert!(pool.take(&"test").is_some());
+        } else {
+            reject(&connection).await;
+        }
+        assert!(connection.is_idle());
+        expect_packet(&mut peer, Kind::Invoke).await;
+        expect_packet(&mut peer, Kind::Close).await;
+        let mut next = connection.open("/again", Default::default()).await.unwrap();
+        next.close().await.unwrap();
+    }
 }
 
 #[tokio::test]

@@ -340,19 +340,8 @@ fn generate(
                                 Ok(()) => stream.close_send().await,
                                 Err(error) => Err(error),
                             };
-                            match sent {
-                                Err(error @ (
-                                    ::drpc::Error::SendClosed
-                                        | ::drpc::Error::Closed
-                                        | ::drpc::Error::Cancelled
-                                        | ::drpc::Error::Deadline
-                                        | ::drpc::Error::Shutdown
-                                        | ::drpc::Error::Transport(_)
-                                        | ::drpc::Error::Protocol(_)
-                                )) => {
-                                    return Err(stream.finish_failed_request(error).await);
-                                }
-                                result => result?,
+                            if let Err(error) = sent {
+                                return Err(stream.finish_failed_request(error).await);
                             }
                             let (_, inner) = stream.split();
                             Ok(#client_recv { inner })
