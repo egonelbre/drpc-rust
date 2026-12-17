@@ -313,3 +313,91 @@ fn route_wakeups_can_close_the_route_inline() {
             .expect("route wakeup blocked in close");
     }
 }
+
+#[tokio::test]
+async fn closing_route_can_be_replaced_from_an_accept_wakeup() {
+    use drpc_migrate::Route;
+    use std::{
+        sync::{Arc, Mutex},
+        task::{Context, Wake, Waker},
+    };
+    type Input = &'static [u8];
+    struct Register(Router<Input, 1>, Mutex<Option<Route<Input, 1>>>);
+    impl Wake for Register {
+        fn wake(self: Arc<Self>) {
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(
+                std::pin::pin!(self.0.dispatch(b"xfallback"))
+                    .as_mut()
+                    .poll(&mut cx),
+                std::task::Poll::Ready(Ok(()))
+            ));
+            *self.1.lock().unwrap() = Some(self.0.register(*b"x").unwrap());
+        }
+    }
+    let (router, default) = Router::<Input, 1>::new(Options::default()).unwrap();
+    let route = router.register(*b"x").unwrap();
+    let mut accept = std::pin::pin!(route.accept());
+    let register = Arc::new(Register(router.clone(), Mutex::new(None)));
+    let waker = Waker::from(register.clone());
+    assert!(
+        accept
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    route.close();
+    let new = register.1.lock().unwrap().take().unwrap();
+    router.dispatch(b"xabc").await.unwrap();
+    assert_eq!(read(new.accept().await.unwrap()).await, b"abc");
+    assert_eq!(read(default.accept().await.unwrap()).await, b"xfallback");
+}
+
+#[tokio::test]
+async fn admitted_dispatch_releases_wait_quota_before_wakeup() {
+    use drpc_migrate::Route;
+    use std::{
+        sync::Arc,
+        task::{Context, Poll, Wake, Waker},
+    };
+    type Input = &'static [u8];
+    struct Dispatch(Router<Input, 1>, Route<Input, 1>);
+    impl Wake for Dispatch {
+        fn wake(self: Arc<Self>) {
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(matches!(
+                std::pin::pin!(self.1.accept()).as_mut().poll(&mut cx),
+                Poll::Ready(Ok(_))
+            ));
+            assert!(matches!(
+                std::pin::pin!(self.0.dispatch(b"d")).as_mut().poll(&mut cx),
+                Poll::Ready(Ok(()))
+            ));
+            assert!(
+                std::pin::pin!(self.0.dispatch(b"c"))
+                    .as_mut()
+                    .poll(&mut cx)
+                    .is_pending()
+            );
+        }
+    }
+    let mut options = Options::default();
+    options.queue_capacity = 1;
+    options.max_pending = 1;
+    let (router, route) = Router::<Input, 1>::new(options).unwrap();
+    let mut cx = Context::from_waker(Waker::noop());
+    router.dispatch(b"a").await.unwrap();
+    let mut b = std::pin::pin!(router.dispatch(b"b"));
+    assert!(b.as_mut().poll(&mut cx).is_pending());
+    route.accept().await.unwrap();
+    let mut accept = std::pin::pin!(route.accept());
+    let waker = Waker::from(Arc::new(Dispatch(router.clone(), route.clone())));
+    assert!(
+        accept
+            .as_mut()
+            .poll(&mut Context::from_waker(&waker))
+            .is_pending()
+    );
+    b.await.unwrap();
+    assert_eq!(read(accept.await.unwrap()).await, b"d");
+}

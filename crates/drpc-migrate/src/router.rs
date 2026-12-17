@@ -97,7 +97,7 @@ struct Owner<T, const N: usize> {
 }
 impl<T, const N: usize> Owner<T, N> {
     fn close(&self) {
-        let queue = self.state.close();
+        // A waiter can register a replacement as soon as close wakes it.
         if let Some(router) = self.router.upgrade() {
             let mut routes = router.routes.lock().unwrap_or_else(PoisonError::into_inner);
             if routes
@@ -107,8 +107,8 @@ impl<T, const N: usize> Owner<T, N> {
                 routes.remove(&self.key);
             }
         }
-        // A queued transport's destructor can call close on this route.
-        drop(queue);
+        // Wake waiters and drop queued transports outside both locks.
+        drop(self.state.close());
     }
 }
 impl<T, const N: usize> Drop for Owner<T, N> {
@@ -342,11 +342,12 @@ impl<T: AsyncRead + Unpin, const N: usize> Router<T, N> {
                 Err(TryAcquireError::Closed) => return Err(closed()),
                 Err(TryAcquireError::NoPermits) => {}
             }
-            let _waiting = state
+            let waiting = state
                 .waiting
                 .try_acquire()
                 .map_err(|_| io::Error::from(io::ErrorKind::QuotaExceeded))?;
             let permit = state.slots.acquire().await.map_err(|_| closed())?;
+            drop(waiting);
             state.deliver(permit, io, deadline)
         };
         tokio::select! {
