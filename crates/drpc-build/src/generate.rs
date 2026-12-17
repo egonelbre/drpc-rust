@@ -581,7 +581,7 @@ fn generate(
                     }
                 } else {
                     quote! {
-                        mux.register(#constant, move |ctx, encoding, input| {
+                        mux.register_with_limit(#constant, move |ctx, encoding, input, limit| {
                             let service = service.clone();
                             async move {
                                 let input: #input = http_decode::<#input, C>(input, encoding)?;
@@ -591,7 +591,7 @@ fn generate(
                                 };
                                 let output =
                                     <T as self::#trait_name>::#name(&*service, ctx, input).await?;
-                                http_encode::<#output, C>(&output, encoding)
+                                http_encode::<#output, C>(&output, encoding, limit)
                                     .map_err(::core::convert::Into::into)
                             }
                         })?;
@@ -654,12 +654,11 @@ fn generate(
             fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
                 message: &M,
                 encoding: ::drpc_http::protocol::Encoding,
+                limit: ::drpc_http::service::ResponseLimit,
             ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
                 match encoding {
                     ::drpc_http::protocol::Encoding::Protobuf => {
-                        if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                            return Err(::drpc::Status::new(0, "message too large"));
-                        }
+                        limit.check(message.encoded_len())?;
                         Ok(encode(message))
                     }
                     ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -949,6 +948,7 @@ fn http_send_wrapper(name: &syn::Ident, inner: &syn::Ident, message: &syn::Type)
                 encode: fn(
                     &#message,
                     ::drpc_http::protocol::Encoding,
+                    ::drpc_http::service::ResponseLimit,
                 ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status>,
             },
         }
@@ -969,10 +969,12 @@ fn http_send_wrapper(name: &syn::Ident, inner: &syn::Ident, message: &syn::Type)
                         sender,
                         encoding,
                         encode,
-                    } => sender
-                        .send_with(|| encode(message, *encoding).map_err(::core::convert::Into::into))
-                        .await
-                        .map_err(|error| ::drpc::Status::new(error.code, error.message)),
+                    } => {
+                        let limit = sender.response_limit();
+                        sender.send_with(|| encode(message, *encoding, limit).map_err(::core::convert::Into::into))
+                            .await
+                            .map_err(|error| ::drpc::Status::new(error.code, error.message))
+                    }
                 }
             }
             #[doc = "Half-close DRPC output. The driver completes an accepted close even if"]

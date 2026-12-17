@@ -96,7 +96,7 @@ impl Default for Options {
     }
 }
 type HandlerFuture = Pin<Box<dyn Future<Output = Result<Bytes, RpcError>> + Send>>;
-type UnaryHandler = dyn Fn(Context, Encoding, Bytes) -> HandlerFuture + Send + Sync;
+type UnaryHandler = dyn Fn(Context, Encoding, Bytes, ResponseLimit) -> HandlerFuture + Send + Sync;
 type StreamingHandler = dyn Fn(Context, Encoding, Bytes, crate::stream::Sender) -> crate::stream::HandlerFuture
     + Send
     + Sync;
@@ -115,16 +115,26 @@ enum Dispatch {
     Streaming(Body),
 }
 
-pub(crate) fn check_response_size(len: usize, maximum: usize, twirp: bool) -> Result<(), RpcError> {
-    // Twirp accepts exactly 4 MiB. grpc-web requires a smaller payload.
-    let limit = crate::grpc_web::MAX_MESSAGE_SIZE;
-    if len > limit || (!twirp && len == limit) {
-        return Err(RpcError::new(0, "message too large"));
+/// Encoded message limit for this HTTP handler and protocol.
+#[derive(Clone, Copy, Debug)]
+pub struct ResponseLimit {
+    maximum: usize,
+    pub(crate) twirp: bool,
+}
+impl ResponseLimit {
+    /// Check the encoded size before allocating a response buffer.
+    pub fn check(self, len: usize) -> Result<(), drpc::Status> {
+        let wire = crate::grpc_web::MAX_MESSAGE_SIZE;
+        // Only grpc-web rejects equality. A smaller application limit takes
+        // precedence when a message crosses both bounds.
+        if !self.twirp && self.maximum >= wire && len >= wire {
+            return Err(drpc::Status::new(0, "message too large"));
+        }
+        if len > self.maximum.min(wire) {
+            return Err(drpc::Status::new(0, "response message too large"));
+        }
+        Ok(())
     }
-    if len > maximum {
-        return Err(RpcError::new(0, "response message too large"));
-    }
-    Ok(())
 }
 
 /// Register handlers before sharing the router. Handlers receive decoded
@@ -185,10 +195,26 @@ impl Mux {
         F: Fn(Context, Encoding, Bytes) -> Fut + Send + Sync + 'static,
         Fut: Future<Output = Result<Bytes, RpcError>> + Send + 'static,
     {
+        self.register_with_limit(path, move |ctx, encoding, bytes, _| {
+            handler(ctx, encoding, bytes)
+        })
+    }
+
+    /// Register a unary handler that can check the encoded response size
+    /// before allocating its output buffer. The mux also checks the result.
+    pub fn register_with_limit<F, Fut>(
+        &mut self,
+        path: impl Into<Bytes>,
+        handler: F,
+    ) -> Result<(), drpc::Error>
+    where
+        F: Fn(Context, Encoding, Bytes, ResponseLimit) -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = Result<Bytes, RpcError>> + Send + 'static,
+    {
         self.insert(
             path.into(),
-            Handler::Unary(Box::new(move |ctx, encoding, bytes| {
-                Box::pin(handler(ctx, encoding, bytes))
+            Handler::Unary(Box::new(move |ctx, encoding, bytes, limit| {
+                Box::pin(handler(ctx, encoding, bytes, limit))
             })),
         )
     }
@@ -273,16 +299,18 @@ impl Mux {
                 metadata,
                 cancellation,
             };
-            let twirp = matches!(protocol, Protocol::Twirp(_));
+            let limit = ResponseLimit {
+                maximum: self.options.response_bytes,
+                twirp: matches!(protocol, Protocol::Twirp(_)),
+            };
             let output = match handler {
                 Handler::Unary(handler) => {
-                    let output = handler(ctx, protocol.encoding(), input).await?;
-                    check_response_size(output.len(), self.options.response_bytes, twirp)?;
+                    let output = handler(ctx, protocol.encoding(), input, limit).await?;
+                    limit.check(output.len())?;
                     output
                 }
                 Handler::Streaming(handler) => {
-                    let (sender, mut receiver) =
-                        crate::stream::Sender::channel(self.options.response_bytes, twirp);
+                    let (sender, mut receiver) = crate::stream::Sender::channel(limit);
                     let future = handler(ctx, protocol.encoding(), input, sender);
                     match protocol {
                         Protocol::GrpcWeb { text, .. } => {

@@ -363,12 +363,11 @@ mod __echo_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -389,7 +388,7 @@ mod __echo_drpc {
             mux.register_group(|mux| {
                 {
                     let service = service.clone();
-                    mux.register(UNARY_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(UNARY_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Payload =
@@ -399,7 +398,7 @@ mod __echo_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::Echo>::unary(&*service, ctx, input).await?;
-                            http_encode::<super::super::Payload, C>(&output, encoding)
+                            http_encode::<super::super::Payload, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
@@ -442,7 +441,7 @@ mod __echo_drpc {
                 })?;
                 {
                     let service = service.clone();
-                    mux.register(TYPE_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(TYPE_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Payload =
@@ -452,7 +451,7 @@ mod __echo_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::Echo>::r#type(&*service, ctx, input).await?;
-                            http_encode::<super::super::Payload, C>(&output, encoding)
+                            http_encode::<super::super::Payload, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
@@ -488,6 +487,7 @@ mod __echo_drpc {
                 encode: fn(
                     &super::super::Payload,
                     ::drpc_http::protocol::Encoding,
+                    ::drpc_http::service::ResponseLimit,
                 )
                     -> ::core::result::Result<::bytes::Bytes, ::drpc::Status>,
             },
@@ -511,12 +511,16 @@ mod __echo_drpc {
                         sender,
                         encoding,
                         encode,
-                    } => sender
-                        .send_with(|| {
-                            encode(message, *encoding).map_err(::core::convert::Into::into)
-                        })
-                        .await
-                        .map_err(|error| ::drpc::Status::new(error.code, error.message)),
+                    } => {
+                        let limit = sender.response_limit();
+                        sender
+                            .send_with(|| {
+                                encode(message, *encoding, limit)
+                                    .map_err(::core::convert::Into::into)
+                            })
+                            .await
+                            .map_err(|error| ::drpc::Status::new(error.code, error.message))
+                    }
                 }
             }
             ///Half-close DRPC output. The driver completes an accepted close even if
@@ -968,12 +972,11 @@ mod __other_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -994,7 +997,7 @@ mod __other_drpc {
             mux.register_group(|mux| {
                 {
                     let service = service.clone();
-                    mux.register(NEW_RPC_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(NEW_RPC_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Payload =
@@ -1004,46 +1007,53 @@ mod __other_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::Other>::new_rpc(&*service, ctx, input).await?;
-                            http_encode::<super::super::Payload, C>(&output, encoding)
+                            http_encode::<super::super::Payload, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(NEW_RPC_RPC_RPC, move |ctx, encoding, input| {
-                        let service = service.clone();
-                        async move {
-                            let input: super::super::Payload =
-                                http_decode::<super::super::Payload, C>(input, encoding)?;
-                            let ctx = ::drpc::Ctx {
-                                metadata: ctx.metadata,
-                                cancellation: ctx.cancellation,
-                            };
-                            let output =
-                                <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
-                            http_encode::<super::super::Payload, C>(&output, encoding)
-                                .map_err(::core::convert::Into::into)
-                        }
-                    })?;
+                    mux.register_with_limit(
+                        NEW_RPC_RPC_RPC,
+                        move |ctx, encoding, input, limit| {
+                            let service = service.clone();
+                            async move {
+                                let input: super::super::Payload =
+                                    http_decode::<super::super::Payload, C>(input, encoding)?;
+                                let ctx = ::drpc::Ctx {
+                                    metadata: ctx.metadata,
+                                    cancellation: ctx.cancellation,
+                                };
+                                let output =
+                                    <T as self::Other>::new_rpc_rpc(&*service, ctx, input).await?;
+                                http_encode::<super::super::Payload, C>(&output, encoding, limit)
+                                    .map_err(::core::convert::Into::into)
+                            }
+                        },
+                    )?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(WITH_OPTIONS_RPC_RPC, move |ctx, encoding, input| {
-                        let service = service.clone();
-                        async move {
-                            let input: super::super::Payload =
-                                http_decode::<super::super::Payload, C>(input, encoding)?;
-                            let ctx = ::drpc::Ctx {
-                                metadata: ctx.metadata,
-                                cancellation: ctx.cancellation,
-                            };
-                            let output =
-                                <T as self::Other>::with_options_rpc(&*service, ctx, input).await?;
-                            http_encode::<super::super::Payload, C>(&output, encoding)
-                                .map_err(::core::convert::Into::into)
-                        }
-                    })?;
+                    mux.register_with_limit(
+                        WITH_OPTIONS_RPC_RPC,
+                        move |ctx, encoding, input, limit| {
+                            let service = service.clone();
+                            async move {
+                                let input: super::super::Payload =
+                                    http_decode::<super::super::Payload, C>(input, encoding)?;
+                                let ctx = ::drpc::Ctx {
+                                    metadata: ctx.metadata,
+                                    cancellation: ctx.cancellation,
+                                };
+                                let output =
+                                    <T as self::Other>::with_options_rpc(&*service, ctx, input)
+                                        .await?;
+                                http_encode::<super::super::Payload, C>(&output, encoding, limit)
+                                    .map_err(::core::convert::Into::into)
+                            }
+                        },
+                    )?;
                 }
                 Ok(())
             })

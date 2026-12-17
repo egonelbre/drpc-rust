@@ -1,7 +1,7 @@
 //! Bounded output for HTTP server-streaming handlers.
 use crate::{
     body::Data,
-    service::{Cancel, RpcError, check_response_size, grpc_trailer_data},
+    service::{Cancel, ResponseLimit, RpcError, grpc_trailer_data},
 };
 use bytes::Bytes;
 use std::{
@@ -22,24 +22,27 @@ pub(crate) type HandlerFuture = Pin<Box<dyn Future<Output = Result<(), RpcError>
 /// matching Go; grpc-web emits each message as a separate frame.
 pub struct Sender {
     sender: mpsc::Sender<Bytes>,
-    maximum: usize,
-    twirp: bool,
+    limit: ResponseLimit,
     sent: bool,
     encoding_error: Option<RpcError>,
 }
 impl Sender {
-    pub(crate) fn channel(maximum: usize, twirp: bool) -> (Self, mpsc::Receiver<Bytes>) {
+    pub(crate) fn channel(limit: ResponseLimit) -> (Self, mpsc::Receiver<Bytes>) {
         let (sender, receiver) = mpsc::channel(1);
         (
             Self {
                 sender,
-                maximum,
-                twirp,
+                limit,
                 sent: false,
                 encoding_error: None,
             },
             receiver,
         )
+    }
+    /// The size bound applied to each encoded message.
+    #[must_use]
+    pub fn response_limit(&self) -> ResponseLimit {
+        self.limit
     }
     /// Queue one already-encoded response message. Encodings live at the service
     /// edge. Size limits are checked before waiting or transferring ownership.
@@ -58,15 +61,15 @@ impl Sender {
         if let Some(error) = &self.encoding_error {
             return Err(error.clone());
         }
-        if self.twirp && self.sent {
+        if self.limit.twirp && self.sent {
             return Err(RpcError::new(0, "EOF"));
         }
         let message = encode().inspect_err(|error| {
-            if self.twirp {
+            if self.limit.twirp {
                 self.encoding_error = Some(error.clone());
             }
         })?;
-        check_response_size(message.len(), self.maximum, self.twirp)?;
+        self.limit.check(message.len())?;
         self.sender
             .send(message)
             .await

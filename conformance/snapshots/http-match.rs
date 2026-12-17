@@ -178,12 +178,11 @@ mod __match_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -206,7 +205,7 @@ mod __match_drpc {
             mux.register_group(|mux| {
                 {
                     let service = service.clone();
-                    mux.register(TYPE_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(TYPE_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::super::shared::outer::Inner =
@@ -218,14 +217,14 @@ mod __match_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::Match>::r#type(&*service, ctx, input).await?;
-                            http_encode::<::prost_types::Timestamp, C>(&output, encoding)
+                            http_encode::<::prost_types::Timestamp, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(SELF_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(SELF_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Type =
@@ -235,7 +234,7 @@ mod __match_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::Match>::self_(&*service, ctx, input).await?;
-                            http_encode::<super::super::Type, C>(&output, encoding)
+                            http_encode::<super::super::Type, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
@@ -659,12 +658,11 @@ mod __edge_cases_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -704,7 +702,7 @@ mod __edge_cases_drpc {
                 })?;
                 {
                     let service = service.clone();
-                    mux.register(RPC123_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(RPC123_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Type =
@@ -715,14 +713,14 @@ mod __edge_cases_drpc {
                             };
                             let output =
                                 <T as self::EdgeCases>::_123(&*service, ctx, input).await?;
-                            http_encode::<super::super::Type, C>(&output, encoding)
+                            http_encode::<super::super::Type, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(BOOL_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(BOOL_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: bool = http_decode::<bool, C>(input, encoding)?;
@@ -732,14 +730,14 @@ mod __edge_cases_drpc {
                             };
                             let output =
                                 <T as self::EdgeCases>::bool(&*service, ctx, input).await?;
-                            http_encode::<bool, C>(&output, encoding)
+                            http_encode::<bool, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(INT_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(INT_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: i32 = http_decode::<i32, C>(input, encoding)?;
@@ -748,14 +746,14 @@ mod __edge_cases_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::EdgeCases>::int(&*service, ctx, input).await?;
-                            http_encode::<u64, C>(&output, encoding)
+                            http_encode::<u64, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(FLOAT_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(FLOAT_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: f32 = http_decode::<f32, C>(input, encoding)?;
@@ -765,14 +763,14 @@ mod __edge_cases_drpc {
                             };
                             let output =
                                 <T as self::EdgeCases>::float(&*service, ctx, input).await?;
-                            http_encode::<f64, C>(&output, encoding)
+                            http_encode::<f64, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
                 {
                     let service = service.clone();
-                    mux.register(BYTES_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(BYTES_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::__edge_cases_drpc_type_0 =
@@ -785,8 +783,10 @@ mod __edge_cases_drpc {
                             };
                             let output =
                                 <T as self::EdgeCases>::bytes(&*service, ctx, input).await?;
-                            http_encode::<::prost::alloc::string::String, C>(&output, encoding)
-                                .map_err(::core::convert::Into::into)
+                            http_encode::<::prost::alloc::string::String, C>(
+                                &output, encoding, limit,
+                            )
+                            .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -1226,12 +1226,11 @@ mod __rpc_123_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -1252,7 +1251,7 @@ mod __rpc_123_drpc {
             mux.register_group(|mux| {
                 {
                     let service = service.clone();
-                    mux.register(RPC123_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(RPC123_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Type =
@@ -1262,7 +1261,7 @@ mod __rpc_123_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::_123>::_123(&*service, ctx, input).await?;
-                            http_encode::<super::super::Type, C>(&output, encoding)
+                            http_encode::<super::super::Type, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
@@ -1398,12 +1397,11 @@ mod __c_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -1424,7 +1422,7 @@ mod __c_drpc {
             mux.register_group(|mux| {
                 {
                     let service = service.clone();
-                    mux.register(ECHO_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(ECHO_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Type =
@@ -1434,7 +1432,7 @@ mod __c_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::C>::echo(&*service, ctx, input).await?;
-                            http_encode::<super::super::Type, C>(&output, encoding)
+                            http_encode::<super::super::Type, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
@@ -1570,12 +1568,11 @@ mod __t_drpc {
         fn http_encode<M: ::prost::Message, C: ::drpc_http::encoding::JsonCodec<M>>(
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
+            limit: ::drpc_http::service::ResponseLimit,
         ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    if message.encoded_len() > ::drpc_http::grpc_web::MAX_MESSAGE_SIZE {
-                        return Err(::drpc::Status::new(0, "message too large"));
-                    }
+                    limit.check(message.encoded_len())?;
                     Ok(encode(message))
                 }
                 ::drpc_http::protocol::Encoding::Json => C::encode(message),
@@ -1596,7 +1593,7 @@ mod __t_drpc {
             mux.register_group(|mux| {
                 {
                     let service = service.clone();
-                    mux.register(ECHO_RPC, move |ctx, encoding, input| {
+                    mux.register_with_limit(ECHO_RPC, move |ctx, encoding, input, limit| {
                         let service = service.clone();
                         async move {
                             let input: super::super::Type =
@@ -1606,7 +1603,7 @@ mod __t_drpc {
                                 cancellation: ctx.cancellation,
                             };
                             let output = <T as self::T>::echo(&*service, ctx, input).await?;
-                            http_encode::<super::super::Type, C>(&output, encoding)
+                            http_encode::<super::super::Type, C>(&output, encoding, limit)
                                 .map_err(::core::convert::Into::into)
                         }
                     })?;
