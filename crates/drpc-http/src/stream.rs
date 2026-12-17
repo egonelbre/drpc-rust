@@ -126,13 +126,19 @@ impl StreamBody {
             self.receiver.close();
             self.cancel.0.cancel();
         }
-        if let Some(bytes) = std::task::ready!(self.receiver.poll_recv(cx)) {
-            return Poll::Ready(Some(Data::framed(bytes, 0, self.text)));
-        }
+        // Once the handler returns, drain only accepted messages. A pending
+        // send in another task may retain a permit indefinitely, even after
+        // close, and poll_recv would wait for that permit before returning EOF.
         match &self.phase {
-            // The handler may drop its sender before returning a status.
-            Phase::Running(_) => Poll::Pending,
+            Phase::Running(_) => match std::task::ready!(self.receiver.poll_recv(cx)) {
+                Some(bytes) => Poll::Ready(Some(Data::framed(bytes, 0, self.text))),
+                // The handler may drop its sender before returning a status.
+                None => Poll::Pending,
+            },
             Phase::Draining(result) => {
+                if let Ok(bytes) = self.receiver.try_recv() {
+                    return Poll::Ready(Some(Data::framed(bytes, 0, self.text)));
+                }
                 let trailer = grpc_trailer_data(result.as_ref().err(), self.error_limit, self.text);
                 self.phase = Phase::Done;
                 Poll::Ready(Some(trailer))

@@ -354,3 +354,39 @@ async fn twirp_can_retry_after_an_encoder_preflight() {
     assert_eq!(response.status(), 200);
     assert_eq!(next(response.body_mut()).await.unwrap(), b"small");
 }
+
+#[tokio::test]
+async fn pending_send_outliving_handler_does_not_delay_trailers() {
+    let mut mux = Mux::new();
+    let (keep, mut retained) = tokio::sync::mpsc::channel(1);
+    mux.register_stream("/stream", move |_, _, _, mut sender| {
+        let keep = keep.clone();
+        async move {
+            sender.send("first".into()).await?;
+            let mut pending = Box::pin(async move { sender.send("second".into()).await });
+            tokio::select! {
+                biased;
+                result = &mut pending => panic!("unexpected send {result:?}"),
+                _ = std::future::ready(()) => {}
+            }
+            keep.send(pending).await.unwrap();
+            tokio::task::yield_now().await;
+            Ok(())
+        }
+    })
+    .unwrap();
+    let mut body = mux
+        .handle(request("application/grpc-web+proto"))
+        .await
+        .unwrap()
+        .into_body();
+    assert_eq!(&next(&mut body).await.unwrap()[5..], b"first");
+    let pending = retained.recv().await.unwrap();
+    let trailer = tokio::time::timeout(std::time::Duration::from_secs(1), next(&mut body))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&trailer[5..], b"grpc-status: 0\r\n");
+    assert!(pending.await.is_err());
+    assert!(next(&mut body).await.is_none());
+}
