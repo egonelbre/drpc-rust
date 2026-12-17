@@ -82,11 +82,17 @@ impl Mux {
     pub(crate) fn contains(&self, path: &[u8]) -> bool {
         self.handlers.contains_key(path)
     }
-    pub(crate) fn call(&self, path: &[u8], ctx: Ctx, stream: RawStream) -> HandlerFuture {
+    pub(crate) fn call(
+        &self,
+        path: &[u8],
+        ctx: Ctx,
+        stream: RawStream,
+        status_limit: usize,
+    ) -> HandlerFuture {
         match self.handlers.get(path) {
             Some(handler) => handler(ctx, stream),
             None => {
-                let status = Status::unknown_rpc(path);
+                let status = Status::unknown_rpc_bounded(path, status_limit);
                 Box::pin(async { Err(status) })
             }
         }

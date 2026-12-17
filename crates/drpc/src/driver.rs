@@ -1385,11 +1385,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             Call::Stream(io),
         )?;
         let draining = self.control.draining.is_cancelled();
+        let status_limit = self.options.max_message_size - 8;
         let handler = tokio::spawn(async move {
             if draining {
                 Err(Status::new(0, "server shutting down"))
             } else {
-                mux.call(&path, ctx, stream).await
+                mux.call(&path, ctx, stream, status_limit).await
             }
         });
         self.last_stream = packet.id.stream;

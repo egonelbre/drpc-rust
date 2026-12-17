@@ -43,8 +43,14 @@ impl Status {
     /// assert_eq!(status.message, r#"protocol error: unknown rpc: "/x\n""#);
     /// ```
     pub fn unknown_rpc(path: &[u8]) -> Self {
+        Self::unknown_rpc_bounded(path, usize::MAX)
+    }
+
+    pub(crate) fn unknown_rpc_bounded(path: &[u8], limit: usize) -> Self {
         let mut message = b"protocol error: unknown rpc: ".to_vec();
-        go_quote(&mut message, path);
+        go_quote(&mut message, path, limit);
+        // A byte limit can split a UTF-8 character or an escape sequence.
+        message.truncate(limit);
         Self::new(0, message)
     }
 
@@ -62,11 +68,14 @@ impl Status {
 }
 
 /// Go's `%q` for a string, using the oracle's printable classification.
-fn go_quote(out: &mut Vec<u8>, input: &[u8]) {
+fn go_quote(out: &mut Vec<u8>, input: &[u8], limit: usize) {
     use std::io::Write;
     out.push(b'"');
     for chunk in input.utf8_chunks() {
         for c in chunk.valid().chars() {
+            if out.len() >= limit {
+                return;
+            }
             let _ = match c {
                 '"' | '\\' => write!(out, "\\{c}"),
                 '\x07' => write!(out, "\\a"),
@@ -85,6 +94,9 @@ fn go_quote(out: &mut Vec<u8>, input: &[u8]) {
             };
         }
         for byte in chunk.invalid() {
+            if out.len() >= limit {
+                return;
+            }
             let _ = write!(out, "\\x{byte:02x}");
         }
     }
@@ -199,6 +211,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn unknown_rpc_quotes_only_the_status_prefix() {
+        let path = vec![0xff; 65536];
+        let status = Status::unknown_rpc_bounded(&path, 64);
+        assert!(Vec::from(status.message).capacity() < 256);
+    }
+
+    #[test]
     fn unknown_rpc_quotes_paths_like_go() {
         // Expected values come from Go's fmt.Sprintf("%q", path).
         for (path, quoted) in [
@@ -220,6 +239,10 @@ mod tests {
             assert_eq!(status.code, 0);
             let expected = format!("protocol error: unknown rpc: {quoted}");
             assert_eq!(status.message, expected.as_bytes());
+            for limit in 0..=expected.len() {
+                let bounded = Status::unknown_rpc_bounded(path, limit);
+                assert_eq!(bounded.message, &expected.as_bytes()[..limit]);
+            }
         }
     }
 }
