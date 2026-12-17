@@ -84,7 +84,7 @@ impl PackageTypes {
 /// receive deterministic suffixes. RPC wire paths always retain their proto names.
 /// The returned source is unformatted; Prost formats package output.
 pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
-    generate(service, false, &mut HashSet::new(), false)
+    generate(service, false, Scope::Standalone)
 }
 
 /// Generate opt-in HTTP registration alongside the normal DRPC bindings.
@@ -92,7 +92,7 @@ pub fn generate_service(service: &prost_build::Service) -> syn::Result<String> {
 /// HTTP paths explicitly return code 12. JSON conversion is supplied by a codec.
 /// The returned source is unformatted; Prost formats package output.
 pub fn generate_service_with_http(service: &prost_build::Service) -> syn::Result<String> {
-    generate(service, true, &mut HashSet::new(), false)
+    generate(service, true, Scope::Standalone)
 }
 
 pub(crate) fn generate_package_service(
@@ -100,7 +100,7 @@ pub(crate) fn generate_package_service(
     http: bool,
     modules: &mut HashSet<String>,
 ) -> syn::Result<String> {
-    generate(service, http, modules, true)
+    generate(service, http, Scope::Package(modules))
 }
 
 // Reserve the same identifiers that the wrapper templates interpolate.
@@ -144,13 +144,16 @@ impl StreamNames {
     }
 }
 
-/// Generate one service whose module name avoids `modules`, the top-level
-/// module names already used in the same package, and record the chosen name.
+enum Scope<'a> {
+    Standalone,
+    // Service modules in one package must avoid each other's names.
+    Package(&'a mut HashSet<String>),
+}
+
 fn generate(
     service: &prost_build::Service,
     http: bool,
-    modules: &mut HashSet<String>,
-    wrapped: bool,
+    mut scope: Scope<'_>,
 ) -> syn::Result<String> {
     // Prost normalizes an all-underscore service to an empty name.
     let service_name = if service.name.trim_matches('_').is_empty() {
@@ -164,10 +167,13 @@ fn generate(
         if module_name.starts_with(|c: char| c.is_ascii_digit()) {
             module_name.insert_str(0, "rpc_");
         }
-        if modules.insert(module_name.clone()) {
-            break module_name;
+        if let Scope::Package(modules) = &mut scope
+            && !modules.insert(module_name.clone())
+        {
+            candidate.push_str("_rpc");
+            continue;
         }
-        candidate.push_str("_rpc");
+        break module_name;
     };
     let module = ident(&module_name)?;
     let trait_name = ident(service_name)?;
@@ -197,10 +203,9 @@ fn generate(
     let mut constants = Vec::new();
     let mut package = PackageTypes {
         module: module.clone(),
-        parent: if wrapped {
-            syn::parse_quote!(super::super)
-        } else {
-            syn::parse_quote!(super)
+        parent: match scope {
+            Scope::Standalone => syn::parse_quote!(super),
+            Scope::Package(_) => syn::parse_quote!(super::super),
         },
         names: HashMap::new(),
         aliases: TokenStream::new(),
@@ -742,7 +747,7 @@ fn generate(
         }
     };
     let aliases = package.aliases;
-    if !wrapped {
+    if matches!(scope, Scope::Standalone) {
         return Ok(quote!(#aliases #tokens).to_string());
     }
     // A private module per service lets multiple generated files share a
