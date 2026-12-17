@@ -5,6 +5,7 @@ import (
 	"context"
 	"drpc-rust-conformance/generated"
 	"errors"
+	"google.golang.org/protobuf/encoding/protowire"
 	"io"
 	"storj.io/drpc"
 	"storj.io/drpc/drpcmetadata"
@@ -35,8 +36,7 @@ func (typedEcho) ServerStream(in *generated.Payload, stream generated.DRPCEcho_S
 			return err
 		}
 		if i == 0 && metadata["pause-after-first"] == "true" {
-			<-stream.Context().Done()
-			return stream.Context().Err()
+			return observeCancel(stream.Context(), "download")
 		}
 	}
 	return nil
@@ -51,6 +51,12 @@ func (typedEcho) ClientStream(stream generated.DRPCEcho_ClientStreamStream) erro
 		}
 		if err != nil {
 			return err
+		}
+		// The reply contains one bytes field. Bound its encoded length
+		// before extending the aggregate, even across many small messages.
+		size := len(out.Body) + len(in.Body)
+		if protowire.SizeTag(1)+protowire.SizeBytes(size) > 4<<20 {
+			return errors.New("upload too large")
 		}
 		out.Body = append(out.Body, in.Body...)
 		if metadata["return-after-first"] == "true" {

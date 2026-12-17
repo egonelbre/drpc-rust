@@ -103,7 +103,12 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         let mut stream=client.open("/echo",CallOptions::default()).await.unwrap();
         for n in 0..10 {let input=Bytes::from(vec![n;100]);stream.send(input.clone()).await.unwrap();assert_eq!(stream.recv().await.unwrap().unwrap(),input);}
         stream.close_send().await.unwrap();assert!(stream.recv().await.unwrap().is_none());stream.finish().await.unwrap();
-        let stream=client.open("/wait",CallOptions::default()).await.unwrap();stream.cancel();assert!(matches!(stream.finish().await,Err(Error::Cancelled)));
+        let stream = client.open("/wait", CallOptions::default()).await.unwrap();
+        assert_eq!(output.next_line().await.unwrap().as_deref(), Some("wait ready"));
+        stream.cancel();
+        assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
+        // A later Invoke would itself cancel the previous stream in Go.
+        assert_eq!(output.next_line().await.unwrap().as_deref(), Some("wait cancelled"));
         assert_eq!(client.unary("/echo",CallOptions::default(),Bytes::from_static(b"reused")).await.unwrap(),"reused");
         for code in [0, 1, 12, 77, 1 << 63, u64::MAX] {
             let result = client.unary(Bytes::from(format!("/status/{code}")), CallOptions::default(), Bytes::new()).await;
@@ -163,10 +168,26 @@ async fn rust_client_calls_go_server_and_reuses_after_soft_cancel() {
         // The Go handler remains active until cancellation. Drop the owned
         // generated receive stream without consuming EOF or waiting for finish.
         drop(early);
+        assert_eq!(output.next_line().await.unwrap().as_deref(), Some("download cancelled"));
         assert_eq!(typed.unary(&input).await.unwrap(), input);
+        // Each message fits. The encoded aggregate exceeds the cap by
+        // the size of the protobuf field tag and length.
+        let mut upload = typed.client_stream().await.unwrap();
+        let chunk = Payload { body: vec![1; 2 << 20] };
+        upload.send(&chunk).await.unwrap();
+        upload.send(&chunk).await.unwrap();
+        assert!(matches!(upload.finish().await, Err(Error::Remote(status))
+            if status.message == "upload too large"));
+        // Drain the final CloseSend before closing the TCP socket.
+        let mut last = typed.server_stream(&input).await.unwrap();
+        for _ in 0..3 {
+            assert_eq!(last.recv().await.unwrap().unwrap(), input);
+        }
+        assert!(last.recv().await.unwrap().is_none());
+        last.finish().await.unwrap();
         client.shutdown().await.unwrap();
+        assert!(child.wait().await.unwrap().success());
     }).await.expect("Go/Rust RPC conformance timed out");
-    child.kill().await.unwrap();
 }
 
 #[tokio::test]

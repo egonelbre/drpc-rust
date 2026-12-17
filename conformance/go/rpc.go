@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"maps"
 	"net"
@@ -52,8 +53,10 @@ func (echoHandler) HandleRPC(stream drpc.Stream, path string) error {
 		}
 		return stream.MsgSend(&data, rawEncoding{})
 	case "/wait":
-		<-stream.Context().Done()
-		return stream.Context().Err()
+		if _, err := fmt.Fprintln(os.Stdout, "wait ready"); err != nil {
+			return err
+		}
+		return observeCancel(stream.Context(), "wait")
 	case "/error":
 		return drpcerr.WithCode(errors.New("remote error"), 12)
 	case "/echo":
@@ -74,20 +77,45 @@ func (echoHandler) HandleRPC(stream drpc.Stream, path string) error {
 		return drpc.ProtocolError.New("unknown rpc: %q", path)
 	}
 }
+
+// The next Invoke also cancels a previous call. Let the Rust client wait
+// for this signal before sending any further packets.
+func observeCancel(ctx context.Context, call string) error {
+	<-ctx.Done()
+	if _, err := fmt.Fprintln(os.Stdout, call, "cancelled"); err != nil {
+		return err
+	}
+	return ctx.Err()
+}
+
 func serveRPC() {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	listener, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		panic(err)
 	}
-	defer listener.Close()
-	_ = json.NewEncoder(os.Stdout).Encode(map[string]string{"address": listener.Addr().String()})
-	server := drpcserver.New(typedHandler())
-	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			return
-		}
-		go func() { _ = server.ServeOne(context.Background(), conn) }()
+	deadline := time.Now().Add(30 * time.Second)
+	if err := listener.SetDeadline(deadline); err != nil {
+		panic(err)
+	}
+	if err := json.NewEncoder(os.Stdout).Encode(map[string]string{"address": listener.Addr().String()}); err != nil {
+		panic(err)
+	}
+	// A single client runs all scenarios over the same connection.
+	conn, err := listener.Accept()
+	listener.Close()
+	if err != nil {
+		panic(err)
+	}
+	defer conn.Close()
+	if err := conn.SetDeadline(deadline); err != nil {
+		panic(err)
+	}
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	// The Rust client ends the test by closing the transport. ServeOne
+	// returns the underlying read error on disconnect.
+	if err := drpcserver.New(typedHandler()).ServeOne(ctx, conn); err != nil && !errors.Is(err, io.EOF) {
+		panic(err)
 	}
 }
 
