@@ -60,6 +60,24 @@ async fn response_limits_reject_before_allocating_an_encoded_copy() {
         serde_json::from_slice(&collect(response.into_body()).await).unwrap();
     assert_eq!(error["msg"], "response message too large");
 
+    // pbjson creates a base64 string for the bytes field even in the
+    // counting pass. Allow that temporary but no second encoded copy.
+    let size = 1 << 20;
+    register_http::<_, SerdeJson>(&mut mux, Arc::new(Oversized(size))).unwrap();
+    for path in [UNARY_RPC, SERVER_STREAM_RPC] {
+        let request = http::Request::builder()
+            .uri(path)
+            .header("content-type", "application/json")
+            .body("{}".to_owned())
+            .unwrap();
+        let region = Region::new(GLOBAL);
+        let response = mux.handle(request).await.unwrap();
+        let data = collect(response.into_body()).await;
+        assert!(region.change().bytes_allocated < 3 * size);
+        let error: serde_json::Value = serde_json::from_slice(&data).unwrap();
+        assert_eq!(error["msg"], "response message too large");
+    }
+
     for (twirp, limit, size, expected) in [
         (
             false,

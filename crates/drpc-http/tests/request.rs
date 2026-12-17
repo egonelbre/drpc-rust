@@ -64,6 +64,20 @@ async fn text_accepts_separately_padded_header_and_payload() {
 }
 
 #[tokio::test]
+async fn padding_inside_payload_is_independent_of_transport_chunking() {
+    // Padded segments encode [header], "a", "bcdef". Go accepts one-byte
+    // chunks but rejects the same data in a single large decoder batch.
+    let wire = b"AAAAAAY=YQ==YmNkZWY=";
+    for capacity in [1, wire.len()] {
+        let (mut sender, input) = tokio::io::duplex(capacity);
+        let mut reader = RequestReader::new(input, grpc(true), Limits::default());
+        let (sent, received) = tokio::join!(sender.write_all(wire), reader.read());
+        sent.unwrap();
+        assert_eq!(received.unwrap().unwrap(), b"abcdef".as_slice());
+    }
+}
+
+#[tokio::test]
 async fn twirp_waits_for_eof_and_rejects_oversize_instead_of_truncating() {
     let (mut sender, input) = tokio::io::duplex(64);
     let mut reader = RequestReader::new(input, Protocol::Twirp(Encoding::Json), {

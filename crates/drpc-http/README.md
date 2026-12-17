@@ -7,7 +7,9 @@ The crate does not own a listener or spawn handler tasks.
 ## Handlers
 
 `Mux::handle` takes an `http::Request<B>` where
-`B: http_body::Body<Data = Bytes>` and returns `http::Response<body::Body>`.
+`B: http_body::Body<Data = Bytes> + Unpin` and
+`B::Error: std::error::Error + Send + Sync + 'static`. Awaiting it returns
+`std::io::Result<http::Response<body::Body>>`.
 Byte handlers receive a context and an `Encoding`. The application provides the
 HTTP server, request concurrency limits and timeouts. Hyper is used in tests.
 
@@ -68,7 +70,10 @@ default implementation checks the encoded bytes.
 
 `SerdeJson` counts bytes before
 reserving the output buffer and checks the limit again while writing. Custom
-serializers run twice. JSON whitespace, key order and parse errors can differ
+serializers run twice. The bound covers the JSON output buffer. Serializers
+can allocate temporary storage even during the counting pass. For example,
+pbjson encodes a bytes field into a temporary base64 string before passing
+it to Serde. JSON whitespace, key order and parse errors can differ
 from Go; tests compare JSON values.
 
 ## Requests and limits
@@ -80,7 +85,10 @@ server-streaming request handling.
 `service::Options::request` holds `service::Limits`. Payloads are limited to
 4 MiB or a smaller configured cap. Oversized Twirp bodies fail instead of being
 truncated as in Go. Text input has a separate 8 MiB default cap, including
-CR/LF. Base64 accepts nonzero unused padding bits, as Go does. The caller sets
+CR/LF. Base64 accepts nonzero unused padding bits, as Go does. Rust also
+accepts separately padded segments within a payload regardless of read
+boundaries. Go can reject those segments when data after padding reaches
+its decoder in the same batch. The caller sets
 deadlines. The decoder yields periodically, even when an input of endless
 whitespace is always ready.
 
