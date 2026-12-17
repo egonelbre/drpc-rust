@@ -38,6 +38,18 @@ fn main() {
                 assert_eq!(stats.allocations, 0);
                 assert_eq!(stats.reallocations, 0);
                 println!("pool: 10,000 warmed acquire/drop cycles, expiration={expiration:?}, zero allocations/reallocations");
+                let next = pool.take(&1).unwrap();
+                let (io, _stale_peer) = tokio::io::duplex(256);
+                let stale = Client::attach(io, ConnectionOptions::default()).unwrap();
+                pool.put(1, stale.clone());
+                stale.abort();
+                let region = Region::new(GLOBAL);
+                assert!(pool.take(&1).is_none());
+                assert_eq!(region.change().allocations, 0, "discarding stale clients");
+                pool.close();
+                let region = Region::new(GLOBAL);
+                pool.put(1, next);
+                assert_eq!(region.change().allocations, 0, "refilling a closed pool");
                 pool.close();
             }
         });

@@ -220,30 +220,25 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// ```
     #[must_use = "use or return the checked-out connection"]
     pub fn take(&self, key: &K) -> Option<Client> {
-        let mut stale = Vec::new();
-        let mut entries = self.inner.entries();
-        let now = Instant::now();
-        let mut index = 0;
-        while index < entries.len() {
-            let entry = &entries[index];
-            if &entry.key != key {
-                index += 1;
-            } else if entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed() {
-                if let Some(entry) = entries.remove(index) {
-                    stale.push(entry);
+        loop {
+            let mut entries = self.inner.entries();
+            let now = Instant::now();
+            let (index, stale) = entries.iter().enumerate().find_map(|(index, entry)| {
+                if &entry.key != key {
+                    return None;
                 }
-            } else if entry.client.is_idle() {
-                break;
-            } else {
-                index += 1;
+                let stale = entry.expires.is_some_and(|at| at <= now) || entry.client.is_closed();
+                (stale || entry.client.is_idle()).then_some((index, stale))
+            })?;
+            let entry = entries.remove(index)?;
+            drop(entries);
+            if stale {
+                entry.client.abort();
+                // Dropping the stale key can mutate the pool. Search again.
+                continue;
             }
+            return Some(entry.client);
         }
-        let selected = entries.remove(index);
-        drop(entries);
-        for entry in stale {
-            entry.client.abort();
-        }
-        selected.map(|entry| entry.client)
     }
 
     /// Return a connection, evicting the oldest same-key entries first and then
@@ -310,7 +305,7 @@ impl<K: Eq + Send + 'static> Pool<K> {
     /// leaves the cache usable. Checked-out connections are unaffected.
     /// No transport shutdown errors are returned: eviction uses hard abort.
     pub fn close(&self) {
-        let entries = std::mem::take(&mut *self.inner.entries());
+        let entries: Vec<_> = self.inner.entries().drain(..).collect();
         for entry in entries {
             entry.client.abort();
         }
