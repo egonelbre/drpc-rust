@@ -534,7 +534,7 @@ impl<T> Driver<T> {
         }
     }
     fn stop_reason(&self, reason: Error) -> Error {
-        if self.shutdown_deadline.is_some() {
+        if self.control.draining.is_cancelled() {
             Error::Shutdown
         } else {
             reason
@@ -847,7 +847,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                     reply: None,
                 });
                 active.state.send_closed.store(true, Ordering::Release);
-                active.terminate(Err(reason));
                 active.remote_stop = false;
             }
         }
@@ -942,6 +941,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
                 };
                 let mut timer = Signal::new(Box::pin(tokio::time::sleep(grace)));
                 let _ = timer.poll(&self.signals); // Register even if the first Cancel write never wakes.
+                // Grace lets the writer reach a frame boundary. It must not
+                // let a later message or half-close decide the call result.
+                active.terminate(Err(reason.clone()));
                 active.soft_cancel = Some(SoftCancel {
                     reason,
                     deadline: timer,
@@ -1100,10 +1102,13 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         // then writes nothing. Read what has arrived first to keep that order.
         if kind == Kind::Close {
             for _ in 0..64 {
-                match self.poll_read(cx) {
-                    Poll::Ready(Ok(())) => {}
-                    Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
-                    Poll::Pending => break,
+                let read = self.poll_read(cx)?;
+                if self.check_cancellation()? {
+                    answer(reply, Ok(()));
+                    return Poll::Ready(Ok(()));
+                }
+                if read.is_pending() {
+                    break;
                 }
             }
         }

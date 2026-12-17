@@ -54,6 +54,8 @@ Before Invoke finishes, cancellation closes the connection. With soft cancel
 off it always closes. With soft cancel on and zero grace, a busy write closes;
 an idle Cancel write and flush use `cancel_write_timeout` (100 ms by default).
 
+Cancellation fixes the call result before grace starts. Messages already in
+the receive queue remain readable. Later replies and half-closes are ignored.
 Positive grace stops new writes, lets the current frame finish, discards the
 unsent suffix and sends Cancel with a new message ID. Grace covers this whole
 operation. Timeout or write failure closes the transport. Cancellation of a

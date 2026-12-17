@@ -581,3 +581,89 @@ async fn cancel_flush_must_finish_by_its_absolute_deadline() {
         assert!(client.is_closed());
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_from_close_read_keeps_connection_reusable() {
+    struct Reader {
+        cancellation: Cancellation,
+        remaining: Arc<AtomicUsize>,
+    }
+    impl AsyncRead for Reader {
+        fn poll_read(
+            self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            _: &mut ReadBuf<'_>,
+        ) -> Poll<std::io::Result<()>> {
+            if self.remaining.fetch_sub(1, Ordering::SeqCst) == 1 {
+                self.cancellation.cancel();
+            }
+            Poll::Pending
+        }
+    }
+    // Cancel on the outer read or the read inside Close.
+    for read in 1..=2 {
+        let options = CallOptions::default();
+        let remaining = Arc::new(AtomicUsize::new(usize::MAX));
+        let reader = Reader {
+            cancellation: options.cancellation.clone(),
+            remaining: remaining.clone(),
+        };
+        let client = Client::attach(
+            tokio::io::join(reader, tokio::io::sink()),
+            ConnectionOptions {
+                soft_cancel: true,
+                soft_cancel_grace: Duration::from_secs(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut stream = client.open("/rpc", options).await.unwrap();
+        remaining.store(read, Ordering::SeqCst);
+        stream.close().await.unwrap();
+        assert!(matches!(stream.finish().await, Err(Error::Cancelled)));
+        assert!(client.is_idle());
+    }
+}
+
+#[tokio::test]
+async fn shutdown_precedes_cancellation_in_the_same_write() {
+    impl std::fmt::Debug for BeginShutdown {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("BeginShutdown")
+        }
+    }
+    struct BeginShutdown(Cancellation, Mutex<Option<Client>>);
+    impl observe::Observer for BeginShutdown {
+        fn event(&self, ev: &observe::Event<'_>) {
+            if matches!(ev, observe::Event::Written { .. })
+                && let Some(client) = self.1.lock().unwrap().take()
+            {
+                let mut shutdown = std::pin::pin!(client.shutdown());
+                assert!(
+                    shutdown
+                        .as_mut()
+                        .poll(&mut Context::from_waker(std::task::Waker::noop()))
+                        .is_pending()
+                );
+                self.0.cancel();
+            }
+        }
+    }
+    let options = CallOptions::default();
+    let observer = Arc::new(BeginShutdown(
+        options.cancellation.clone(),
+        Mutex::new(None),
+    ));
+    let (io, _peer) = tokio::io::duplex(128);
+    let client = Client::attach(
+        io,
+        ConnectionOptions {
+            observer: Some(observer.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    *observer.1.lock().unwrap() = Some(client.clone());
+    assert!(client.open("/x", options).await.is_err());
+    client.shutdown().await.unwrap();
+}
