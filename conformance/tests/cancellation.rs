@@ -1,0 +1,218 @@
+//! Exercise the same transport races through raw and generated clients.
+use drpc::{
+    CallOptions, Cancellation, Client, ConnectionOptions, Error,
+    wire::{Kind, parse_frame},
+};
+use drpc_conformance::generated::matrix::{
+    Payload,
+    echo_drpc::{EchoClient, UNARY_RPC},
+};
+use std::{
+    pin::Pin,
+    task::{Context, Poll},
+    time::Duration,
+};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, DuplexStream, ReadBuf},
+    sync::oneshot,
+};
+
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+enum Interrupt {
+    InvokeFlush,
+    RequestWrite,
+    BetweenFrames,
+    CancelFlush,
+}
+
+struct Transport {
+    io: DuplexStream,
+    at: Interrupt,
+    cancel: Cancellation,
+    invoked: bool,
+    written: usize,
+    resume: oneshot::Receiver<()>,
+}
+impl AsyncRead for Transport {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        // A pending read and the next ready write can share a driver poll.
+        if self.at == Interrupt::BetweenFrames && self.written == 36 {
+            self.cancel.cancel();
+        }
+        Pin::new(&mut self.io).poll_read(cx, buf)
+    }
+}
+impl AsyncWrite for Transport {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let n = std::task::ready!(Pin::new(&mut self.io).poll_write(cx, buf))?;
+        if self.invoked {
+            self.written += n;
+            if matches!(self.at, Interrupt::RequestWrite | Interrupt::CancelFlush) {
+                self.cancel.cancel();
+            }
+        }
+        Poll::Ready(Ok(n))
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        if self.at == Interrupt::InvokeFlush {
+            self.cancel.cancel();
+        }
+        if self.invoked && self.at == Interrupt::CancelFlush {
+            std::task::ready!(Pin::new(&mut self.resume).poll(cx)).unwrap();
+        }
+        self.invoked = true;
+        Pin::new(&mut self.io).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.io).poll_shutdown(cx)
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancellation_at_transport_boundaries() {
+    for generated in [false, true] {
+        for at in [
+            Interrupt::InvokeFlush,
+            Interrupt::RequestWrite,
+            Interrupt::BetweenFrames,
+            Interrupt::CancelFlush,
+        ] {
+            tokio::time::timeout(Duration::from_secs(2), run(generated, at))
+                .await
+                .expect("cancellation stalled");
+        }
+    }
+}
+
+async fn run(generated: bool, at: Interrupt) {
+    use prost::Message as _;
+    let (io, mut peer) = tokio::io::duplex(512);
+    let (release, resume) = oneshot::channel();
+    let options = CallOptions::default();
+    let transport = Transport {
+        io,
+        at,
+        cancel: options.cancellation.clone(),
+        invoked: false,
+        written: 0,
+        resume,
+    };
+    let mut config = ConnectionOptions::default();
+    config.soft_cancel = true;
+    config.split_size = 32;
+    config.soft_cancel_grace = if at == Interrupt::CancelFlush {
+        Duration::from_micros(100)
+    } else {
+        Duration::from_secs(1)
+    };
+    let client = Client::attach(transport, config).unwrap();
+    let input = Payload { body: vec![0; 100] };
+    let call = async {
+        if generated {
+            EchoClient::new(&client)
+                .with_options(options)
+                .unary(&input)
+                .await
+                .map(drop)
+        } else {
+            client
+                .unary(UNARY_RPC, options, input.encode_to_vec().into())
+                .await
+                .map(drop)
+        }
+    };
+    let (result, ()) = tokio::join!(call, async {
+        if at == Interrupt::CancelFlush {
+            // Wait for Invoke, one request frame and Cancel before resuming the flush.
+            peer.read_exact(&mut [0; UNARY_RPC.len() + 4 + 36 + 4])
+                .await
+                .unwrap();
+            tokio::time::advance(Duration::from_micros(500)).await;
+            let _ = release.send(());
+        }
+    });
+    assert!(matches!(result, Err(Error::Cancelled)));
+    if at == Interrupt::CancelFlush {
+        assert!(client.is_closed());
+        return;
+    }
+    let mut buf = [0; 512];
+    let n = peer.read(&mut buf).await.unwrap();
+    let mut bytes = &buf[..n];
+    let mut kinds = Vec::new();
+    while !bytes.is_empty() {
+        let (frame, n) = parse_frame(bytes, 128).unwrap().unwrap();
+        kinds.push(frame.kind);
+        bytes = &bytes[n..];
+    }
+    if at == Interrupt::InvokeFlush {
+        assert_eq!(kinds, [Kind::Invoke]);
+        assert!(client.is_closed());
+    } else {
+        assert_eq!(
+            kinds,
+            [Kind::Invoke, Kind::Message, Kind::Cancel],
+            "{at:?} generated={generated}"
+        );
+        assert!(client.is_idle());
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_during_eof_rejects_queued_opens() {
+    use std::sync::{Arc, Mutex};
+    tokio::time::timeout(Duration::from_secs(2), async {
+        struct Eof(Arc<Mutex<Option<Client>>>);
+        impl AsyncRead for Eof {
+            fn poll_read(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                _: &mut tokio::io::ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                let client = self.0.lock().unwrap().take();
+                if let Some(client) = client {
+                    assert!(Box::pin(client.shutdown()).as_mut().poll(cx).is_pending());
+                    return Poll::Ready(Ok(()));
+                }
+                Poll::Pending
+            }
+        }
+        let activate = Arc::new(Mutex::new(None));
+        let client = Client::attach(
+            tokio::io::join(Eof(activate.clone()), tokio::io::sink()),
+            ConnectionOptions::default(),
+        )
+        .unwrap();
+        let mut stream = client
+            .open("/active", CallOptions::default())
+            .await
+            .unwrap();
+        let mut queued = Box::pin(client.open("/queued", CallOptions::default()));
+        let echo = EchoClient::new(&client);
+        let input = Payload::default();
+        let mut generated = Box::pin(echo.unary(&input));
+        std::future::poll_fn(|cx| {
+            assert!(generated.as_mut().poll(cx).is_pending());
+            assert!(queued.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        *activate.lock().unwrap() = Some(client.clone());
+        let _ = stream.send("x".into()).await;
+        assert!(matches!(stream.finish().await, Err(Error::Closed)));
+        assert!(matches!(client.shutdown().await, Err(Error::Closed)));
+        assert!(matches!(queued.await, Err(Error::Shutdown)));
+        assert!(matches!(generated.await, Err(Error::Shutdown)));
+        assert!(client.is_closed());
+    })
+    .await
+    .expect("queued calls stalled during shutdown");
+}

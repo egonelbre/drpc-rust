@@ -652,6 +652,12 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
             let mut progressed = false;
             for offset in 0..3 {
                 let action = (self.turn + offset) % 3;
+                // Even a Pending read can fire cancellation. Return to tick
+                // to discard the unsent suffix before starting another frame.
+                if offset != 0 && action != 2 && self.check_cancellation()? {
+                    progressed = true;
+                    break;
+                }
                 let result = match action {
                     0 => self.poll_command(cx),
                     1 => self.poll_write(cx),

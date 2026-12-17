@@ -94,8 +94,8 @@ establishes an implementation bug.
 | `BeginSend`, `Enqueue`, `DropSend`, `StartCommand` | `SendHalf::command`; `Driver::poll_command`; the oneshot reply does not own the accepted command; unary calls start theirs from `Unary::next` without a queue | `dropped_operations_waiting_for_command_capacity_do_not_reach_the_peer`, `dropped_send_future_still_delivers_accepted_message` |
 | `StartSetup`, `BeginFrame`, `EndFrame`, `Flushed` | `Driver::poll_command`, `Driver::poll_write`; `Transport::poll_write`; wire writer position | `open_waits_for_invoke_flush_after_metadata`, `terminal_results_do_not_release_a_pending_flush` |
 | `PeerTerminal`, `Terminal` | `Active::transition`, `Active::terminate`, `CallState::terminate` | `remote_terminal_during_flush_preserves_the_send_outcome`, terminal state fixtures |
-| `Cancel`, `WriteCancel`, `DiscardRemote` | `Driver::tick`; `Transport::can_discard_packet` | `grace_finishes_only_current_frame_then_sends_cancel_and_reuses`, `interrupted_message_flushes_its_prefix_before_reuse` |
-| `CancelTimeout` | `SoftCancel::deadline` in `Driver::tick` | `grace_bounds_a_cancel_write_that_never_wakes`, `soft_cancel_flush_timeout_drops_the_transport` |
+| `Cancel`, `WriteCancel`, `DiscardRemote` | `Driver::check_cancellation`, `Driver::tick`, `Transport::can_discard_packet` | `grace_finishes_only_current_frame_then_sends_cancel_and_reuses`, `interrupted_message_flushes_its_prefix_before_reuse` |
+| `CancelTimeout` | `SoftCancel::deadline` in `Driver::check_cancellation` | `grace_bounds_a_cancel_write_that_never_wakes`, `soft_cancel_flush_timeout_drops_the_transport` |
 | `TransportError`, `DropTransport`, `FinishStopped` | `Driver::run` and `Driver::drop` teardown ordering | `hard_teardown_drops_transport_before_publishing_call_completion` |
 | `Finish`, `released` | `Driver::tick` completion check; `CallState::mark_finished`; `Lease::release` waits for idle accounting | `idle_waiters_wait_for_cancel_flush_and_release_only_once`, pooled finish/reuse tests |
 
@@ -135,12 +135,12 @@ error or a completed success handshake. It does not model receive messages,
 every RPC shape or individual operation replies. `released` means the call is
 ready for pool return; cache lookup, dialing, expiration and eviction are absent.
 
-Driver steps follow `tick` priority: cancellation and finish precede I/O, and
-interruption at a frame boundary precedes further writes. The driver checks
-cancellation and timers at the start of each wakeup and before sleeping, so a
-request made during a busy wakeup takes effect at its end; the model treats
-that as a later request. A check polls only new signals and those whose waker
-has fired since they were last polled. The model assumes
+Driver steps follow the priority in `tick`. Cancellation and finish precede
+I/O, and interruption at a frame boundary precedes further writes. The driver
+checks cancellation between writes, after pending reads before more output,
+and before acknowledging a flush. It compares call and Cancel deadlines
+with the clock even before Tokio wakes the timer. A check polls only new
+signals and those whose waker has fired since the last poll. The model assumes
 enabled driver steps, ready I/O and configured timers are eventually polled.
 Responsive configurations also assume a peer result. Stalled configurations
 allow setup, then block later I/O at the chosen phase and rely on deadlines
