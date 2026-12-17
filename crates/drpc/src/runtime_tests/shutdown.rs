@@ -1124,11 +1124,19 @@ async fn teardown_replies_to_a_pending_close_before_publishing_finish() {
 #[tokio::test(start_paused = true)]
 async fn shutdown_rejects_all_queued_opens_before_transport_close() {
     let _hang = hang_guard();
-    check_queued_shutdown(false).await;
-    check_queued_shutdown(true).await;
+    check_queued_shutdown(PeerState::Open).await;
+    check_queued_shutdown(PeerState::IdleEof).await;
+    check_queued_shutdown(PeerState::ActiveEof).await;
 }
 
-async fn check_queued_shutdown(eof: bool) {
+enum PeerState {
+    Open,
+    IdleEof,
+    ActiveEof,
+}
+
+async fn check_queued_shutdown(peer: PeerState) {
+    let active = matches!(peer, PeerState::ActiveEof);
     let (io, _peer) = tokio::io::duplex(64);
     let called = Arc::new(AtomicBool::new(false));
     let dropped = Arc::new(AtomicBool::new(false));
@@ -1143,23 +1151,38 @@ async fn check_queued_shutdown(eof: bool) {
         shutdown_grace: Duration::from_secs(60),
         ..Default::default()
     };
-    let client = if eof {
+    let readable = Arc::new(AtomicBool::new(false));
+    let client = if !matches!(peer, PeerState::Open) {
         // Unlike DuplexStream, this reader can report EOF with no budget left.
-        struct Eof;
+        struct Eof(Arc<AtomicBool>);
         impl AsyncRead for Eof {
             fn poll_read(
                 self: Pin<&mut Self>,
                 _: &mut Context<'_>,
                 _: &mut ReadBuf<'_>,
             ) -> Poll<std::io::Result<()>> {
-                Poll::Ready(Ok(()))
+                if self.0.load(Ordering::SeqCst) {
+                    Poll::Ready(Ok(()))
+                } else {
+                    Poll::Pending
+                }
             }
         }
-        Client::attach(tokio::io::join(Eof, probe), options)
+        Client::attach(tokio::io::join(Eof(readable.clone()), probe), options)
     } else {
         Client::attach(probe, options)
     }
     .unwrap();
+    let stream = if active {
+        Some(
+            client
+                .open("/active", CallOptions::default())
+                .await
+                .unwrap(),
+        )
+    } else {
+        None
+    };
     let mut opens: Vec<_> = (0..256)
         .map(|_| Box::pin(client.open("/q", CallOptions::default())))
         .collect();
@@ -1169,13 +1192,14 @@ async fn check_queued_shutdown(eof: bool) {
         for req in &mut opens {
             assert!(req.as_mut().poll(cx).is_pending());
         }
+        readable.store(true, Ordering::SeqCst);
         assert!(draining.as_mut().poll(cx).is_pending());
         Poll::Ready(())
     }))
     .await;
     tokio::time::sleep(Duration::from_millis(1)).await;
-    assert!(called.load(Ordering::SeqCst));
-    assert!(!dropped.load(Ordering::SeqCst));
+    assert_eq!(called.load(Ordering::SeqCst), !active);
+    assert_eq!(dropped.load(Ordering::SeqCst), active);
     for (i, req) in opens.into_iter().enumerate() {
         let rejected = tokio::time::timeout(Duration::from_millis(10), req).await;
         assert!(
@@ -1183,6 +1207,11 @@ async fn check_queued_shutdown(eof: bool) {
             "open {i} was not rejected promptly"
         );
     }
-    draining.await.unwrap();
+    if let Some(stream) = stream {
+        assert!(matches!(stream.finish().await, Err(Error::Closed)));
+        assert!(matches!(draining.await, Err(Error::Closed)));
+    } else {
+        draining.await.unwrap();
+    }
     assert!(dropped.load(Ordering::SeqCst));
 }

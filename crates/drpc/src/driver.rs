@@ -511,6 +511,15 @@ pub(crate) struct Driver<T> {
     #[cfg(feature = "server")]
     server: Option<Server>,
 }
+impl<T> Driver<T> {
+    fn stop_reason(&self, reason: Error) -> Error {
+        if self.shutdown_deadline.is_some() {
+            Error::Shutdown
+        } else {
+            reason
+        }
+    }
+}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
     pub fn client(
         io: T,
@@ -660,13 +669,6 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> Driver<T> {
         }
         cx.waker().wake_by_ref();
         Poll::Pending
-    }
-    fn stop_reason(&self, reason: Error) -> Error {
-        if self.shutdown_deadline.is_some() {
-            Error::Shutdown
-        } else {
-            reason
-        }
     }
     /// Advance call state. With `signals`, also poll timers, cancellation and
     /// handler completion, and report whether any of them changed state.
@@ -1342,8 +1344,10 @@ impl<T> Drop for Driver<T> {
             active.finish(&mut self.options.observer);
         }
         self.opens.close();
+        // EOF can interrupt shutdown between batches of rejected opens.
+        // Only the active call was using the failed transport.
         while let Ok(open) = self.opens.try_recv() {
-            open.reply.fail(reason.clone());
+            open.reply.fail(self.stop_reason(reason.clone()));
         }
         if self.started {
             emit(
