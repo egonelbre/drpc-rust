@@ -66,7 +66,7 @@ impl<T, const N: usize> State<T, N> {
     }
 }
 struct Owner<T, const N: usize> {
-    receiver: Mutex<mpsc::Receiver<PrefixReader<T, N>>>,
+    receiver: Mutex<Option<mpsc::Receiver<PrefixReader<T, N>>>>,
     state: Arc<State<T, N>>,
     router: Weak<Inner<T, N>>,
     key: Option<[u8; N]>,
@@ -79,10 +79,11 @@ impl<T, const N: usize> Owner<T, N> {
             .delivery
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut receiver = self.receiver.lock().unwrap_or_else(PoisonError::into_inner);
-        receiver.close();
-        while receiver.try_recv().is_ok() {}
-        drop(receiver);
+        let queue = self
+            .receiver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
         drop(delivery);
         if let Some(router) = self.router.upgrade() {
             let mut routes = router.routes.lock().unwrap_or_else(PoisonError::into_inner);
@@ -93,6 +94,8 @@ impl<T, const N: usize> Owner<T, N> {
                 routes.remove(&self.key);
             }
         }
+        // A queued transport's destructor can call close on this route.
+        drop(queue);
     }
 }
 impl<T, const N: usize> Drop for Owner<T, N> {
@@ -166,7 +169,7 @@ impl<T, const N: usize> Route<T, N> {
                 if self.closed.is_cancelled() || self.owner.state.closed.is_cancelled() {
                     return Err(stopped());
                 }
-                match receiver.try_recv() {
+                match receiver.as_mut().ok_or_else(stopped)?.try_recv() {
                     Ok(io) => return Ok(io),
                     Err(mpsc::error::TryRecvError::Disconnected) => return Err(stopped()),
                     Err(mpsc::error::TryRecvError::Empty) => {}
@@ -254,7 +257,7 @@ impl<T, const N: usize> Router<T, N> {
             waiting: Semaphore::new(self.inner.options.max_pending),
         });
         let owner = Arc::new(Owner {
-            receiver: Mutex::new(receiver),
+            receiver: Mutex::new(Some(receiver)),
             state: state.clone(),
             router: Arc::downgrade(&self.inner),
             key,
@@ -487,6 +490,30 @@ mod tests {
                 .kind(),
             PermissionDenied
         );
+    }
+
+    #[tokio::test]
+    async fn queued_transport_can_close_its_route_on_drop() {
+        struct Transport(Route<Self, 1>);
+        impl Drop for Transport {
+            fn drop(&mut self) {
+                // Fail immediately instead of blocking on a recursive lock.
+                assert!(self.0.owner.state.delivery.try_lock().is_ok());
+                assert!(self.0.owner.receiver.try_lock().is_ok());
+                self.0.close();
+            }
+        }
+
+        let (_router, route) = Router::<Transport, 1>::new(Options::default()).unwrap();
+        let state = &route.owner.state;
+        state
+            .sender
+            .reserve()
+            .await
+            .unwrap()
+            .send(PrefixReader::without_prefix(Transport(route.clone())));
+        route.close();
+        assert!(route.accept().await.is_err());
     }
 
     #[tokio::test]
