@@ -36,6 +36,7 @@ pub struct RpcError {
     pub twirp_code: Option<Bytes>,
     /// Error message as arbitrary Go string bytes.
     pub message: Bytes,
+    pub(crate) size_limit: bool,
 }
 impl RpcError {
     /// Create an error without a named Twirp code.
@@ -44,6 +45,7 @@ impl RpcError {
         Self {
             code,
             twirp_code: None,
+            size_limit: false,
             message: message.into(),
         }
     }
@@ -119,19 +121,42 @@ enum Dispatch {
 #[derive(Clone, Copy, Debug)]
 pub struct ResponseLimit {
     maximum: usize,
-    pub(crate) twirp: bool,
+    message: &'static str,
 }
 impl ResponseLimit {
+    fn new(protocol: Protocol, maximum: usize) -> Self {
+        let wire = crate::grpc_web::MAX_MESSAGE_SIZE;
+        if matches!(protocol, Protocol::GrpcWeb { .. }) && maximum >= wire {
+            // Only grpc-web rejects equality at the wire limit.
+            Self {
+                maximum: wire - 1,
+                message: "message too large",
+            }
+        } else {
+            Self {
+                maximum: maximum.min(wire),
+                message: "response message too large",
+            }
+        }
+    }
+
+    /// Largest permitted encoded response, in bytes.
+    pub fn maximum(self) -> usize {
+        self.maximum
+    }
+
+    /// Reject a response before allocation. The sender can still try a smaller message.
+    pub fn exceeded(self) -> RpcError {
+        RpcError {
+            size_limit: true,
+            ..RpcError::new(0, self.message)
+        }
+    }
+
     /// Check the encoded size before allocating a response buffer.
     pub fn check(self, len: usize) -> Result<(), drpc::Status> {
-        let wire = crate::grpc_web::MAX_MESSAGE_SIZE;
-        // Only grpc-web rejects equality. A smaller application limit takes
-        // precedence when a message crosses both bounds.
-        if !self.twirp && self.maximum >= wire && len >= wire {
-            return Err(drpc::Status::new(0, "message too large"));
-        }
-        if len > self.maximum.min(wire) {
-            return Err(drpc::Status::new(0, "response message too large"));
+        if len > self.maximum {
+            return Err(drpc::Status::new(0, self.message));
         }
         Ok(())
     }
@@ -299,10 +324,7 @@ impl Mux {
                 metadata,
                 cancellation,
             };
-            let limit = ResponseLimit {
-                maximum: self.options.response_bytes,
-                twirp: matches!(protocol, Protocol::Twirp(_)),
-            };
+            let limit = ResponseLimit::new(protocol, self.options.response_bytes);
             let output = match handler {
                 Handler::Unary(handler) => {
                     let output = handler(ctx, protocol.encoding(), input, limit).await?;
@@ -310,7 +332,7 @@ impl Mux {
                     output
                 }
                 Handler::Streaming(handler) => {
-                    let (sender, mut receiver) = crate::stream::Sender::channel(limit);
+                    let (sender, mut receiver) = crate::stream::Sender::channel(protocol, limit);
                     let future = handler(ctx, protocol.encoding(), input, sender);
                     match protocol {
                         Protocol::GrpcWeb { text, .. } => {

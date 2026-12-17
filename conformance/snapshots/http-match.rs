@@ -179,13 +179,15 @@ mod __match_drpc {
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
             limit: ::drpc_http::service::ResponseLimit,
-        ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
+        ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    limit.check(message.encoded_len())?;
+                    if message.encoded_len() > limit.maximum() {
+                        return Err(limit.exceeded());
+                    }
                     Ok(encode(message))
                 }
-                ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                ::drpc_http::protocol::Encoding::Json => C::encode_with_limit(message, limit),
             }
         }
         ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
@@ -218,7 +220,6 @@ mod __match_drpc {
                             };
                             let output = <T as self::Match>::r#type(&*service, ctx, input).await?;
                             http_encode::<::prost_types::Timestamp, C>(&output, encoding, limit)
-                                .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -235,7 +236,6 @@ mod __match_drpc {
                             };
                             let output = <T as self::Match>::self_(&*service, ctx, input).await?;
                             http_encode::<super::super::Type, C>(&output, encoding, limit)
-                                .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -693,13 +693,15 @@ mod __edge_cases_drpc {
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
             limit: ::drpc_http::service::ResponseLimit,
-        ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
+        ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    limit.check(message.encoded_len())?;
+                    if message.encoded_len() > limit.maximum() {
+                        return Err(limit.exceeded());
+                    }
                     Ok(encode(message))
                 }
-                ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                ::drpc_http::protocol::Encoding::Json => C::encode_with_limit(message, limit),
             }
         }
         ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
@@ -748,7 +750,6 @@ mod __edge_cases_drpc {
                             let output =
                                 <T as self::EdgeCases>::_123(&*service, ctx, input).await?;
                             http_encode::<super::super::Type, C>(&output, encoding, limit)
-                                .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -770,7 +771,6 @@ mod __edge_cases_drpc {
                             http_encode::<super::super::__edge_cases_drpc_type_0, C>(
                                 &output, encoding, limit,
                             )
-                            .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -791,7 +791,6 @@ mod __edge_cases_drpc {
                             http_encode::<super::super::__edge_cases_drpc_type_2, C>(
                                 &output, encoding, limit,
                             )
-                            .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -813,7 +812,6 @@ mod __edge_cases_drpc {
                             http_encode::<super::super::__edge_cases_drpc_type_4, C>(
                                 &output, encoding, limit,
                             )
-                            .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -835,7 +833,6 @@ mod __edge_cases_drpc {
                             http_encode::<::prost::alloc::string::String, C>(
                                 &output, encoding, limit,
                             )
-                            .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -1276,13 +1273,15 @@ mod __rpc_123_drpc {
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
             limit: ::drpc_http::service::ResponseLimit,
-        ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
+        ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    limit.check(message.encoded_len())?;
+                    if message.encoded_len() > limit.maximum() {
+                        return Err(limit.exceeded());
+                    }
                     Ok(encode(message))
                 }
-                ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                ::drpc_http::protocol::Encoding::Json => C::encode_with_limit(message, limit),
             }
         }
         ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
@@ -1311,7 +1310,6 @@ mod __rpc_123_drpc {
                             };
                             let output = <T as self::_123>::_123(&*service, ctx, input).await?;
                             http_encode::<super::super::Type, C>(&output, encoding, limit)
-                                .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -1447,13 +1445,15 @@ mod __c_drpc {
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
             limit: ::drpc_http::service::ResponseLimit,
-        ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
+        ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    limit.check(message.encoded_len())?;
+                    if message.encoded_len() > limit.maximum() {
+                        return Err(limit.exceeded());
+                    }
                     Ok(encode(message))
                 }
-                ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                ::drpc_http::protocol::Encoding::Json => C::encode_with_limit(message, limit),
             }
         }
         ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
@@ -1482,7 +1482,6 @@ mod __c_drpc {
                             };
                             let output = <T as self::C>::echo(&*service, ctx, input).await?;
                             http_encode::<super::super::Type, C>(&output, encoding, limit)
-                                .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }
@@ -1618,13 +1617,15 @@ mod __t_drpc {
             message: &M,
             encoding: ::drpc_http::protocol::Encoding,
             limit: ::drpc_http::service::ResponseLimit,
-        ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
+        ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError> {
             match encoding {
                 ::drpc_http::protocol::Encoding::Protobuf => {
-                    limit.check(message.encoded_len())?;
+                    if message.encoded_len() > limit.maximum() {
+                        return Err(limit.exceeded());
+                    }
                     Ok(encode(message))
                 }
-                ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                ::drpc_http::protocol::Encoding::Json => C::encode_with_limit(message, limit),
             }
         }
         ///Register unary and server-streaming HTTP paths with the supplied JSON codec.
@@ -1653,7 +1654,6 @@ mod __t_drpc {
                             };
                             let output = <T as self::T>::echo(&*service, ctx, input).await?;
                             http_encode::<super::super::Type, C>(&output, encoding, limit)
-                                .map_err(::core::convert::Into::into)
                         }
                     })?;
                 }

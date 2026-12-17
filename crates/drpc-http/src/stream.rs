@@ -1,6 +1,7 @@
 //! Bounded output for HTTP server-streaming handlers.
 use crate::{
     body::Data,
+    protocol::Protocol,
     service::{Cancel, ResponseLimit, RpcError, grpc_trailer_data},
 };
 use bytes::Bytes;
@@ -22,16 +23,21 @@ pub(crate) type HandlerFuture = Pin<Box<dyn Future<Output = Result<(), RpcError>
 /// matching Go; grpc-web emits each message as a separate frame.
 pub struct Sender {
     sender: mpsc::Sender<Bytes>,
+    protocol: Protocol,
     limit: ResponseLimit,
     sent: bool,
     encoding_error: Option<RpcError>,
 }
 impl Sender {
-    pub(crate) fn channel(limit: ResponseLimit) -> (Self, mpsc::Receiver<Bytes>) {
+    pub(crate) fn channel(
+        protocol: Protocol,
+        limit: ResponseLimit,
+    ) -> (Self, mpsc::Receiver<Bytes>) {
         let (sender, receiver) = mpsc::channel(1);
         (
             Self {
                 sender,
+                protocol,
                 limit,
                 sent: false,
                 encoding_error: None,
@@ -52,8 +58,8 @@ impl Sender {
     /// Encode and queue one response. Twirp checks for a previous send before
     /// invoking the encoder, matching Go's EOF precedence. A Twirp encoding
     /// failure is retained and returned on later sends without encoding again.
-    /// Dropping a pending
-    /// future does not enqueue its message; the encoder may already have run.
+    /// Size rejections allow a smaller retry. Dropping a pending future
+    /// does not enqueue its message, though the encoder may already have run.
     pub async fn send_with(
         &mut self,
         encode: impl FnOnce() -> Result<Bytes, RpcError>,
@@ -61,11 +67,11 @@ impl Sender {
         if let Some(error) = &self.encoding_error {
             return Err(error.clone());
         }
-        if self.limit.twirp && self.sent {
+        if matches!(self.protocol, Protocol::Twirp(_)) && self.sent {
             return Err(RpcError::new(0, "EOF"));
         }
         let message = encode().inspect_err(|error| {
-            if self.limit.twirp {
+            if matches!(self.protocol, Protocol::Twirp(_)) && !error.size_limit {
                 self.encoding_error = Some(error.clone());
             }
         })?;

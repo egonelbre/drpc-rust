@@ -61,7 +61,12 @@ set. Plain Serde derives do not implement the full protobuf JSON mapping.
 Well-known types also need matching pbjson types and Prost extern paths.
 The conformance build script has an example.
 
-`SerdeJson` limits input and output to 4 MiB. Encoding counts bytes before
+`SerdeJson` limits input and output to 4 MiB. Generated handlers also apply
+the configured response limit during encoding. Custom codecs can override
+`JsonCodec::encode_with_limit` to check the bound before allocation. The
+default implementation checks the encoded bytes.
+
+`SerdeJson` counts bytes before
 reserving the output buffer and checks the limit again while writing. Custom
 serializers run twice. JSON whitespace, key order and parse errors can differ
 from Go; tests compare JSON values.
@@ -79,7 +84,9 @@ CR/LF. Base64 accepts nonzero unused padding bits, as Go does. The caller sets
 deadlines. The decoder yields periodically, even when an input of endless
 whitespace is always ready.
 
-Outgoing messages must fit the configured cap, up to 4 MiB. grpc-web messages
+Twirp handlers can retry a smaller first response after a size rejection.
+A codec failure ends further sends, and a second send after success returns
+EOF. Outgoing messages must fit the configured cap, up to 4 MiB. grpc-web messages
 must be strictly smaller than 4 MiB. Error caps below 256 bytes are invalid.
 If an error message is too large, the mux replaces its text while keeping the
 code; if the code name itself will not fit, it sends a generic error.

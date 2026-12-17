@@ -299,3 +299,50 @@ async fn generated_http_matches_pinned_go_typed_service() {
         }
     }
 }
+
+#[tokio::test]
+async fn twirp_can_retry_a_smaller_response_after_size_rejection() {
+    struct Fallback;
+    impl Echo for Fallback {
+        async fn server_stream(
+            &self,
+            _: drpc::Ctx,
+            _: Payload,
+            mut out: ServerStreamServerSend,
+        ) -> Result<(), drpc::Status> {
+            for size in [64, drpc_http::grpc_web::MAX_MESSAGE_SIZE] {
+                let error = out
+                    .send(&Payload {
+                        body: vec![0; size],
+                    })
+                    .await
+                    .unwrap_err();
+                assert_eq!(error.message, "response message too large");
+            }
+            out.send(&Payload { body: vec![1] }).await?;
+            let error = out.send(&Payload { body: vec![0; 64] }).await.unwrap_err();
+            assert_eq!(error.message, "EOF");
+            Ok(())
+        }
+    }
+    let mut options = drpc_http::service::Options::default();
+    options.response_bytes = 24;
+    let mut mux = Mux::with_options(options).unwrap();
+    register_http::<_, SerdeJson>(&mut mux, Arc::new(Fallback)).unwrap();
+    for (content, body) in [("application/proto", ""), ("application/json", "{}")] {
+        let request = http::Request::builder()
+            .uri(SERVER_STREAM_RPC)
+            .header("content-type", content)
+            .body(body.to_owned())
+            .unwrap();
+        let response = mux.handle(request).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let wire = collect(response.into_body()).await;
+        let payload = if content == "application/json" {
+            SerdeJson::decode(&wire).unwrap()
+        } else {
+            Payload::decode(wire.as_slice()).unwrap()
+        };
+        assert_eq!(payload.body, [1]);
+    }
+}

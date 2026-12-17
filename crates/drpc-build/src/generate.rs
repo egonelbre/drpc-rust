@@ -580,7 +580,6 @@ fn generate(
                                 let output =
                                     <T as self::#trait_name>::#name(&*service, ctx, input).await?;
                                 http_encode::<#output, C>(&output, encoding, limit)
-                                    .map_err(::core::convert::Into::into)
                             }
                         })?;
                     }
@@ -643,13 +642,15 @@ fn generate(
                 message: &M,
                 encoding: ::drpc_http::protocol::Encoding,
                 limit: ::drpc_http::service::ResponseLimit,
-            ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status> {
+            ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError> {
                 match encoding {
                     ::drpc_http::protocol::Encoding::Protobuf => {
-                        limit.check(message.encoded_len())?;
+                        if message.encoded_len() > limit.maximum() {
+                            return Err(limit.exceeded());
+                        }
                         Ok(encode(message))
                     }
-                    ::drpc_http::protocol::Encoding::Json => C::encode(message),
+                    ::drpc_http::protocol::Encoding::Json => C::encode_with_limit(message, limit),
                 }
             }
             #[doc = "Register unary and server-streaming HTTP paths with the supplied JSON codec."]
@@ -937,7 +938,7 @@ fn http_send_wrapper(name: &syn::Ident, inner: &syn::Ident, message: &syn::Type)
                     &#message,
                     ::drpc_http::protocol::Encoding,
                     ::drpc_http::service::ResponseLimit,
-                ) -> ::core::result::Result<::bytes::Bytes, ::drpc::Status>,
+                ) -> ::core::result::Result<::bytes::Bytes, ::drpc_http::service::RpcError>,
             },
         }
         #[doc = "Typed server output over DRPC or HTTP, preserving the service method signature."]
@@ -959,7 +960,7 @@ fn http_send_wrapper(name: &syn::Ident, inner: &syn::Ident, message: &syn::Type)
                         encode,
                     } => {
                         let limit = sender.response_limit();
-                        sender.send_with(|| encode(message, *encoding, limit).map_err(::core::convert::Into::into))
+                        sender.send_with(|| encode(message, *encoding, limit))
                             .await
                             .map_err(|error| ::drpc::Status::new(error.code, error.message))
                     }

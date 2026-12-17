@@ -36,7 +36,30 @@ impl Echo for Oversized {
 }
 
 #[tokio::test]
-async fn protobuf_limits_reject_before_allocating_an_encoded_copy() {
+async fn response_limits_reject_before_allocating_an_encoded_copy() {
+    // Measure both encodings in one test so allocator counts stay isolated.
+    let mut options = Options::default();
+    options.response_bytes = 24;
+    let mut mux = Mux::with_options(options).unwrap();
+    mux.register_with_limit("/json", |_, _, _, limit| async move {
+        use drpc_http::encoding::JsonCodec;
+        let message = "x".repeat(1 << 20);
+        let region = Region::new(GLOBAL);
+        let result = SerdeJson::encode_with_limit(&message, limit);
+        assert!(region.change().bytes_allocated < message.len());
+        result
+    })
+    .unwrap();
+    let request = http::Request::builder()
+        .uri("/json")
+        .header("content-type", "application/json")
+        .body("{}".to_owned())
+        .unwrap();
+    let response = mux.handle(request).await.unwrap();
+    let error: serde_json::Value =
+        serde_json::from_slice(&collect(response.into_body()).await).unwrap();
+    assert_eq!(error["msg"], "response message too large");
+
     for (twirp, limit, size, expected) in [
         (
             false,
