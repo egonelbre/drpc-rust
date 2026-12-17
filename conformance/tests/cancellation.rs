@@ -222,6 +222,12 @@ async fn shutdown_during_eof_rejects_queued_opens() {
 
 #[tokio::test(start_paused = true)]
 async fn late_replies_cannot_win_during_cancel_grace() {
+    tokio::time::timeout(Duration::from_secs(3), late_replies())
+        .await
+        .expect("late_replies stalled");
+}
+
+async fn late_replies() {
     use tokio::{
         io::AsyncWriteExt,
         time::{Instant, sleep},
@@ -306,6 +312,12 @@ async fn late_replies_cannot_win_during_cancel_grace() {
 
 #[tokio::test(start_paused = true)]
 async fn generated_cancellation_distinguishes_queued_and_admitted_calls() {
+    tokio::time::timeout(Duration::from_secs(3), queued_and_admitted())
+        .await
+        .expect("queued_and_admitted stalled");
+}
+
+async fn queued_and_admitted() {
     let (io, mut peer) = tokio::io::duplex(128);
     let mut config = ConnectionOptions::default();
     config.soft_cancel = true;
@@ -346,6 +358,12 @@ async fn generated_cancellation_distinguishes_queued_and_admitted_calls() {
 
 #[tokio::test]
 async fn generated_cancellation_at_call_start_prevents_invoke() {
+    tokio::time::timeout(Duration::from_secs(3), cancel_at_start())
+        .await
+        .expect("cancel_at_start stalled");
+}
+
+async fn cancel_at_start() {
     #[derive(Debug)]
     struct CancelAtStart(Cancellation);
     impl drpc::observe::Observer for CancelAtStart {
@@ -372,4 +390,48 @@ async fn generated_cancellation_at_call_start_prevents_invoke() {
     ));
     assert!(client.is_closed());
     assert_eq!(peer.read(&mut [0; 1]).await.unwrap(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_invoke_reports_deadline_through_shutdown() {
+    use drpc::observe::{CancelOutcome, Event, Observer};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    #[derive(Debug, Default)]
+    struct Observed(AtomicBool);
+    impl Observer for Observed {
+        fn event(&self, event: &Event<'_>) {
+            if matches!(
+                event,
+                Event::SoftCancelled {
+                    outcome: CancelOutcome::BeforeInvoke,
+                    ..
+                }
+            ) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+    }
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        let before = Arc::new(Observed::default());
+        let (io, _peer) = tokio::io::duplex(1);
+        let mut policy = ConnectionOptions::default();
+        policy.soft_cancel = true;
+        policy.observer = Some(before.clone());
+        let client = Client::attach(io, policy).unwrap();
+        let mut options = CallOptions::default();
+        options.deadline = Some(tokio::time::Instant::now() + Duration::from_millis(100));
+        assert!(matches!(
+            client.open("/wait", options).await,
+            Err(Error::Deadline)
+        ));
+        assert!(matches!(client.wait_idle().await, Err(Error::Deadline)));
+        assert!(before.0.load(Ordering::SeqCst));
+        assert!(matches!(client.shutdown().await, Err(Error::Deadline)));
+    })
+    .await
+    .expect("stalled Invoke did not terminate");
 }

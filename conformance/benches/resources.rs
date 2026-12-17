@@ -2,7 +2,7 @@
 use bytes::Bytes;
 use drpc::{
     CallOptions, Client, ConnectionOptions, Error, ServerOptions,
-    observe::{Event, Observer},
+    observe::{CancelOutcome, Event, Observer},
     serve_connection,
 };
 use drpc_conformance::fixture::raw_router;
@@ -11,7 +11,7 @@ use std::{
     alloc::System,
     sync::{
         Arc,
-        atomic::{AtomicIsize, Ordering},
+        atomic::{AtomicBool, AtomicIsize, Ordering},
     },
     time::Duration,
 };
@@ -27,6 +27,7 @@ struct Active {
     handlers: AtomicIsize,
     deadline_started: AtomicIsize,
     deadline_early: AtomicIsize,
+    before_invoke: AtomicBool,
 }
 struct Handler(Arc<Active>);
 impl Handler {
@@ -44,6 +45,12 @@ impl Drop for Handler {
 impl Observer for Active {
     fn event(&self, event: &Event<'_>) {
         match event {
+            Event::SoftCancelled {
+                outcome: CancelOutcome::BeforeInvoke,
+                ..
+            } => {
+                self.before_invoke.store(true, Ordering::SeqCst);
+            }
             Event::Connected => {
                 self.connections.fetch_add(1, Ordering::SeqCst);
             }
@@ -135,9 +142,10 @@ async fn connections(
                 .unwrap(),
             payload
         );
-        let mut early_deadline = false;
+        let mut pre_invoke_close = false;
         if index == 99 {
-            match client
+            active.before_invoke.store(false, Ordering::SeqCst);
+            let early_deadline = match client
                 .open("/wait", {
                     let mut options = CallOptions::default();
                     options.deadline =
@@ -152,20 +160,29 @@ async fn connections(
                         entry = started.recv() => { entry.expect("handler entry channel closed"); true }
                         result = stream.finish() => { assert!(matches!(result, Err(Error::Deadline))); false }
                     };
-                    early_deadline = !entered;
                     assert!(matches!(stream.finish().await, Err(Error::Deadline)));
+                    !entered
                 }
-                Err(Error::Deadline) => early_deadline = true,
+                Err(Error::Deadline) => true,
                 other => panic!("deadline setup failed: {:?}", other.err()),
-            }
+            };
             if early_deadline {
                 active.deadline_early.fetch_add(1, Ordering::SeqCst);
             } else {
                 active.deadline_started.fetch_add(1, Ordering::SeqCst);
             }
-            // Before Invoke, a deadline may hard-close the connection. Only
-            // observed handler entry establishes the in-flight reuse contract.
-            if !early_deadline || !client.is_closed() {
+            // The caller can time out before the driver observes its deadline.
+            // Allow hard teardown only if the driver confirms Invoke was incomplete.
+            match client.wait_idle().await {
+                Ok(()) => {}
+                Err(Error::Deadline)
+                    if early_deadline && active.before_invoke.load(Ordering::SeqCst) =>
+                {
+                    pre_invoke_close = true;
+                }
+                other => panic!("unexpected deadline cleanup: {other:?}"),
+            }
+            if !pre_invoke_close {
                 assert_eq!(
                     client
                         .unary("/echo", CallOptions::default(), payload.clone())
@@ -189,12 +206,17 @@ async fn connections(
             client.abort();
             assert!(stream.finish().await.is_err());
         }
-        client.shutdown().await.unwrap();
+        if pre_invoke_close {
+            assert!(matches!(client.shutdown().await, Err(Error::Deadline)));
+        } else {
+            client.shutdown().await.unwrap();
+        }
         let served = server.await.unwrap();
         while started.try_recv().is_ok() {}
-        if index % 3 == 1 || early_deadline {
+        if index % 3 == 1 || pre_invoke_close {
             match served {
                 Ok(()) | Err(Error::Closed | Error::Transport(_)) => {}
+                Err(Error::Protocol("truncated packet")) if pre_invoke_close => {}
                 other => panic!("unexpected abrupt teardown result: {other:?}"),
             }
         } else {
