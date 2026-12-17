@@ -77,9 +77,12 @@ async fn payload_stats_match_go_client_and_server() {
                 .await
                 .unwrap();
         }
-        assert!(client.unary("/error", options, Bytes::new()).await.is_err());
+        assert!(matches!(
+            client.unary("/error", options, Bytes::new()).await,
+            Err(drpc::Error::Remote(status)) if status == Status::new(12, "remote error")
+        ));
         client.shutdown().await.unwrap();
-        let _ = server.await.unwrap();
+        server.await.unwrap().unwrap();
         assert_eq!(snapshot(&client_stats), expected["client"]);
         assert_eq!(snapshot(&server_stats), expected["server"]);
         assert_eq!(

@@ -40,7 +40,11 @@ async fn repeated_calls_cancel_and_reconnect() {
                         assert_eq!(stream.recv().await.unwrap(), Some(payload.clone()));
                     }
                     stream.cancel();
-                    assert!(stream.finish().await.is_err());
+                    let result = stream.finish().await;
+                    assert!(
+                        matches!(result, Err(drpc::Error::Cancelled)),
+                        "connection {connection}, call {call}: {result:?}"
+                    );
                 } else {
                     assert_eq!(
                         client
